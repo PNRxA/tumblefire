@@ -50,6 +50,9 @@ bitflags::bitflags! {
         const SPAWN_SHIELD = 1 << 3;
         /// Inputs are ignored (countdown).
         const FROZEN = 1 << 4;
+        /// Joined too late for this round; will be in the next one. Never set together with
+        /// `ALIVE`. `pos` is meaningless.
+        const WAITING = 1 << 5;
     }
 }
 

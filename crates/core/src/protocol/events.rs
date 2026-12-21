@@ -33,7 +33,8 @@ pub enum GameEvent {
         winner: Option<PlayerId>,
         scores: Vec<(PlayerId, u8)>,
     },
-    /// With `PhaseChanged(CardPick)`: who is choosing, so that others can be shown waiting.
+    /// With `PhaseChanged(CardPick)`: who is choosing, so that others can be shown waiting. Sent
+    /// again, replacing the earlier list, when somebody joins in the middle of the phase.
     PicksStarted {
         pickers: Vec<PlayerId>,
     },

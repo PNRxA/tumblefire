@@ -87,6 +87,7 @@ pub struct Sim {
     rng: StdRng,
     /// Reported in `Died` events; whoever drives the sim does the actual respawning.
     pub respawn_ticks: Option<u16>,
+    closing: f32,
 }
 
 impl Sim {
@@ -104,6 +105,7 @@ impl Sim {
             events: vec![],
             rng: StdRng::seed_from_u64(seed),
             respawn_ticks: None,
+            closing: 0.0,
         };
         sim.build_level(map);
         sim
@@ -159,7 +161,27 @@ impl Sim {
             self.sense_blob(id);
         }
         self.ring_out(&ids);
+        self.burn_outside(&ids);
         self.drop_lost_props();
+    }
+
+    /// Sudden death: how far (0..=1) the arena has closed in.
+    pub fn set_closing(&mut self, amount: f32) {
+        self.closing = amount;
+    }
+
+    // Stand-in; the simulation proper replaces it.
+    fn burn_outside(&mut self, ids: &[PlayerId]) {
+        if self.closing <= 0.0 || !self.tick.is_multiple_of(15) {
+            return;
+        }
+        let safe = self.map.def.safe_half_size(self.closing);
+        for &id in ids {
+            let Some(pos) = self.blob_pos(id) else { continue };
+            if pos.x.abs() > safe.x || pos.y.abs() > safe.y {
+                self.damage_blob(id, 8.0, None, DamageKind::SuddenDeath, -pos);
+            }
+        }
     }
 
     fn ring_out(&mut self, ids: &[PlayerId]) {

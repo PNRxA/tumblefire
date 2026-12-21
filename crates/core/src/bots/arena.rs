@@ -1,0 +1,342 @@
+//! What a bot knows about the level: solid shapes, hazards and bounce pads as signed distance
+//! fields, at one moment. Built from protocol types only, so it works on either side of a
+//! connection.
+
+use crate::Vec2;
+use crate::math::vec2;
+use crate::protocol::*;
+
+/// Everything happening in the arena on one tick.
+pub struct Arena<'a> {
+    pub map: &'a MapInstance,
+    pub tick: Tick,
+    pub closing: f32,
+    pub players: &'a [PlayerState],
+    pub bullets: &'a [BulletState],
+    pub solids: Vec<Solid<'a>>,
+    pub hazards: Vec<Solid<'a>>,
+}
+
+/// A placed shape, drifting at constant velocity (good enough for a second or two).
+pub struct Solid<'a> {
+    shape: &'a Shape,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    sin_cos: (f32, f32),
+    /// Radius of a circle around `pos` that contains the shape.
+    reach: f32,
+    pub one_way: bool,
+    pub prop: bool,
+    pub moving: bool,
+}
+
+/// A circle touching something.
+#[derive(Clone, Copy)]
+pub struct Touch {
+    /// From the shape's surface to the point asked about; negative inside.
+    pub dist: f32,
+    /// Away from the shape.
+    pub normal: Vec2,
+    pub index: usize,
+}
+
+impl<'a> Solid<'a> {
+    fn new(shape: &'a Shape, pos: Vec2, rot: f32) -> Self {
+        let reach = match shape {
+            Shape::Ball { radius } => *radius,
+            Shape::Box { half } => half.length(),
+            Shape::Poly { points } => points.iter().map(|p| p.length()).fold(0.0, f32::max),
+        };
+        Self {
+            shape,
+            pos,
+            vel: Vec2::ZERO,
+            sin_cos: rot.sin_cos(),
+            reach,
+            one_way: false,
+            prop: false,
+            moving: false,
+        }
+    }
+
+    fn scripted(shape: &'a Shape, pos: Vec2, rot: f32, motion: Option<MotionDef>, t: f32) -> Self {
+        let Some(m) = motion else { return Self::new(shape, pos, rot) };
+        let (now, rot_now) = m.pose(pos, rot, t);
+        let (soon, _) = m.pose(pos, rot, t + 0.4);
+        let mut solid = Self::new(shape, now, rot_now);
+        solid.vel = (soon - now) * (1.0 / 0.4);
+        solid.moving = true;
+        solid
+    }
+
+    /// Distance from `p` to the surface `t` seconds from now, if it is less than `near`.
+    fn touch(&self, p: Vec2, t: f32, near: f32) -> Option<(f32, Vec2)> {
+        let d = p - self.pos - self.vel * t;
+        let limit = self.reach + near;
+        if d.dot(d) > limit * limit {
+            return None;
+        }
+        let (s, c) = self.sin_cos;
+        let (dist, n) = signed_distance(self.shape, vec2(d.x * c + d.y * s, d.y * c - d.x * s));
+        (dist < near).then(|| (dist, vec2(n.x * c - n.y * s, n.x * s + n.y * c)))
+    }
+}
+
+/// Distance and outward normal in the shape's own frame.
+fn signed_distance(shape: &Shape, p: Vec2) -> (f32, Vec2) {
+    const UP: Vec2 = vec2(0.0, -1.0);
+    match shape {
+        Shape::Ball { radius } => (p.length() - radius, p.normalize_or(UP)),
+        Shape::Box { half } => {
+            let sign = vec2(1f32.copysign(p.x), 1f32.copysign(p.y));
+            let q = vec2(p.x.abs() - half.x, p.y.abs() - half.y);
+            if q.x > 0.0 && q.y > 0.0 {
+                let n = q.normalize_or(UP);
+                (q.length(), vec2(n.x * sign.x, n.y * sign.y))
+            } else if q.x > q.y {
+                (q.x, vec2(sign.x, 0.0))
+            } else {
+                (q.y, vec2(0.0, sign.y))
+            }
+        }
+        Shape::Poly { points } => {
+            let edges = || (0..points.len()).map(|i| (points[i], points[(i + 1) % points.len()]));
+            let area: f32 = edges().map(|(a, b)| a.x * b.y - a.y * b.x).sum();
+            // Deepest edge while inside, nearest point of the outline while outside.
+            let (mut inside, mut outside) = ((f32::MIN, UP), (f32::MAX, UP));
+            for (a, b) in edges() {
+                let e = b - a;
+                let n = (vec2(e.y, -e.x) * area.signum()).normalize_or(UP);
+                let depth = (p - a).dot(n);
+                if depth > inside.0 {
+                    inside = (depth, n);
+                }
+                let k = ((p - a).dot(e) / e.dot(e).max(1e-9)).clamp(0.0, 1.0);
+                let off = p - (a + e * k);
+                if off.length() < outside.0 {
+                    outside = (off.length(), off.normalize_or(n));
+                }
+            }
+            if inside.0 > 0.0 { outside } else { inside }
+        }
+    }
+}
+
+/// Where a shot went.
+pub struct Trace {
+    /// Closest the bullet's surface came to the target's, and how long that took.
+    pub miss: f32,
+    pub time: f32,
+}
+
+impl<'a> Arena<'a> {
+    /// `props` pairs each prop with its definition.
+    pub fn new(
+        map: &'a MapInstance,
+        tick: Tick,
+        closing: f32,
+        players: &'a [PlayerState],
+        bullets: &'a [BulletState],
+        props: impl Iterator<Item = (PropState, &'a PropDef)>,
+    ) -> Self {
+        let t = map.time_at(tick as f64);
+        let mut solids: Vec<Solid> = map
+            .def
+            .statics
+            .iter()
+            .map(|s| {
+                let mut solid = Solid::scripted(&s.shape, s.pos, s.rot, s.motion, t);
+                solid.one_way = s.one_way;
+                solid
+            })
+            .collect();
+        // Chains are too thin and wobbly to stand on or hide behind.
+        for (state, def) in props.filter(|(_, d)| d.kind != PropKind::ChainLink) {
+            let mut solid = Solid::new(&def.shape, state.pos.get(), state.rot.get());
+            solid.prop = true;
+            solids.push(solid);
+        }
+        let hazards = map
+            .def
+            .hazards
+            .iter()
+            .map(|h| Solid::scripted(&h.shape, h.pos, h.rot, h.motion, t))
+            .collect();
+        Self { map, tick, closing, players, bullets, solids, hazards }
+    }
+
+    pub fn player(&self, id: PlayerId) -> Option<&'a PlayerState> {
+        self.players.iter().find(|p| p.id == id)
+    }
+
+    /// Nearest solid within `near` of `p`, `t` seconds from now, among those `filter` accepts.
+    pub fn nearest(
+        &self,
+        p: Vec2,
+        t: f32,
+        near: f32,
+        filter: impl Fn(&Solid) -> bool,
+    ) -> Option<Touch> {
+        let mut best: Option<Touch> = None;
+        for (index, solid) in self.solids.iter().enumerate() {
+            let near = best.map_or(near, |b| b.dist);
+            if let Some((dist, normal)) = solid.touch(p, t, near).filter(|_| filter(solid)) {
+                best = Some(Touch { dist, normal, index });
+            }
+        }
+        best
+    }
+
+    /// Calls `f` for every solid within `near` of `p`.
+    pub fn each_touch(&self, p: Vec2, t: f32, near: f32, mut f: impl FnMut(Touch, &Solid)) {
+        for (index, solid) in self.solids.iter().enumerate() {
+            if let Some((dist, normal)) = solid.touch(p, t, near) {
+                f(Touch { dist, normal, index }, solid);
+            }
+        }
+    }
+
+    /// Whether a circle here would be hurt by a hazard.
+    pub fn in_hazard(&self, p: Vec2, t: f32, radius: f32) -> bool {
+        self.hazards.iter().any(|h| h.touch(p, t, radius).is_some())
+    }
+
+    /// Distance straight down to something to stand on; `None` over a pit or a hazard.
+    pub fn floor_below(&self, p: Vec2, radius: f32) -> Option<f32> {
+        let mut y = p.y;
+        let bottom = self.map.def.half_size.y + self.map.def.kill_margin;
+        while y < bottom {
+            let at = vec2(p.x, y);
+            if self.in_hazard(at, 0.0, radius * 0.8) {
+                return None;
+            }
+            match self.nearest(at, 0.0, 1.5, |_| true) {
+                Some(t) if t.dist < radius * 0.7 => return Some(y - p.y),
+                Some(t) => y += (t.dist - radius * 0.6).max(0.1),
+                None => y += 1.0,
+            }
+        }
+        None
+    }
+
+    /// Whether a circle of `radius` could travel straight from `a` to `b`.
+    pub fn clear(&self, a: Vec2, b: Vec2, radius: f32) -> bool {
+        let (total, dir) = (a.distance(b), (b - a).normalize_or(Vec2::ZERO));
+        let mut gone = 0.0;
+        while gone < total {
+            let gap = self.nearest(a + dir * gone, 0.0, 3.0, |_| true).map_or(3.0, |t| t.dist);
+            if gap < radius {
+                return false;
+            }
+            gone += (gap - radius).max(0.08);
+        }
+        true
+    }
+
+    /// Follows a bullet, including drop and bounces, and reports how close it gets to `target`
+    /// (a circle moving at constant velocity).
+    pub fn trace_shot(&self, shot: &Shot, target: Vec2, target_vel: Vec2, radius: f32) -> Trace {
+        let (mut pos, mut vel) = (shot.from, Vec2::from_angle(shot.angle) * shot.speed);
+        let (mut bounces, mut t) = (shot.bounces, 0.0);
+        let mut best = Trace { miss: f32::MAX, time: 0.0 };
+        while t < shot.max_time && !self.map.def.is_out(pos) {
+            let to_target = pos.distance(target + target_vel * t) - radius - shot.radius;
+            if to_target < best.miss {
+                best = Trace { miss: to_target, time: t };
+            }
+            if to_target <= 0.0 {
+                break;
+            }
+            let wall = self.nearest(pos, t, 3.0, |_| true);
+            let gap = wall.map_or(3.0, |w| w.dist - shot.radius);
+            if let Some(w) = wall.filter(|w| gap <= 0.02 && vel.dot(w.normal) < 0.0) {
+                if bounces == 0 || self.solids[w.index].prop {
+                    break;
+                }
+                bounces -= 1;
+                vel = vel - w.normal * (2.0 * vel.dot(w.normal));
+            }
+            let speed = vel.length().max(1.0);
+            let dt = (gap.min(to_target).max(0.12) / speed).min(0.05);
+            vel.y += shot.gravity * dt;
+            pos += vel * dt;
+            t += dt;
+        }
+        best
+    }
+
+    /// How far outside the safe area of sudden death a point is; 0 when safe or not closing.
+    pub fn outside(&self, p: Vec2, ahead: f32) -> f32 {
+        if self.closing <= 0.0 {
+            return 0.0;
+        }
+        let safe = self.map.def.safe_half_size((self.closing + ahead).min(1.0));
+        (p.x.abs() - safe.x).max(p.y.abs() - safe.y).max(0.0)
+    }
+}
+
+/// A hypothetical bullet.
+pub struct Shot {
+    pub from: Vec2,
+    pub angle: f32,
+    pub speed: f32,
+    pub gravity: f32,
+    pub radius: f32,
+    pub bounces: u8,
+    pub max_time: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distances() {
+        let near = |(d, n): (f32, Vec2), dist: f32, normal: Vec2| {
+            assert!((d - dist).abs() < 1e-4 && n.distance(normal) < 1e-3, "{d} {n:?}");
+        };
+        let rect = Shape::rect(4.0, 2.0);
+        near(signed_distance(&rect, vec2(0.0, -3.0)), 2.0, vec2(0.0, -1.0));
+        near(signed_distance(&rect, vec2(1.8, 0.0)), -0.2, vec2(1.0, 0.0));
+        let ccw = vec![vec2(-2.0, -1.0), vec2(2.0, -1.0), vec2(2.0, 1.0), vec2(-2.0, 1.0)];
+        let cw = ccw.iter().rev().copied().collect();
+        for points in [ccw, cw] {
+            let poly = Shape::Poly { points };
+            near(signed_distance(&poly, vec2(0.0, -3.0)), 2.0, vec2(0.0, -1.0));
+            near(signed_distance(&poly, vec2(1.8, 0.0)), -0.2, vec2(1.0, 0.0));
+            near(signed_distance(&poly, vec2(5.0, 5.0)), 5.0, vec2(0.6, 0.8));
+        }
+    }
+
+    #[test]
+    fn shots_bounce_and_stop() {
+        let def = MapDef {
+            half_size: vec2(16.0, 9.0),
+            statics: vec![
+                StaticDef::block(0.0, 5.0, 30.0, 1.0),
+                StaticDef::block(0.0, 0.0, 1.0, 9.0),
+            ],
+            ..Default::default()
+        };
+        let map = MapInstance { started: 0, def };
+        let arena = Arena::new(&map, 0, 0.0, &[], &[], std::iter::empty());
+        assert!(!arena.clear(vec2(-5.0, 0.0), vec2(5.0, 0.0), 0.1));
+        assert!(arena.clear(vec2(-5.0, 0.0), vec2(-1.0, 0.0), 0.1));
+        assert!(arena.floor_below(vec2(4.0, 0.0), 0.5).is_some_and(|d| (d - 4.0).abs() < 0.4));
+        assert!(arena.floor_below(vec2(15.8, 0.0), 0.5).is_none());
+        // Down onto the floor and up again, on the same side of the wall.
+        let mut shot = Shot {
+            from: vec2(-9.0, 2.0),
+            angle: std::f32::consts::FRAC_PI_4,
+            speed: 20.0,
+            gravity: 0.0,
+            radius: 0.1,
+            bounces: 1,
+            max_time: 2.0,
+        };
+        let target = vec2(-4.4, 2.0);
+        assert!(arena.trace_shot(&shot, target, Vec2::ZERO, 0.5).miss <= 0.0);
+        shot.bounces = 0;
+        assert!(arena.trace_shot(&shot, target, Vec2::ZERO, 0.5).miss > 0.5);
+    }
+}
