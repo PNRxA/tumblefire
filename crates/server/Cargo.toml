@@ -1,0 +1,17 @@
+[package]
+name = "tumblefire-server"
+description = "Tumblefire dedicated server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+tumblefire-core.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+rand.workspace = true
