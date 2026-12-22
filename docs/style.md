@@ -123,5 +123,6 @@ A frame of a fight must stay about as cheap as it was before all this. So:
   engine copy the whole screen otherwise. The grain never reads it.
 - Tinted areas (water, zones, light) go to the `dots` and `wash` layers, where the opacity of a vertex
   is the size of the dots.
-- `--net-debug` also logs how many pictures were drawn so far. In a fight that number grows by six per
-  second for the wall and by a few for the strip; if it grows with every frame, something is wrong.
+- `--net-debug` also logs how many pictures were drawn so far. That number grows by 12 per second of the
+  game for the wall (two pictures, six times) and by up to 10 for the strip, at any frame rate. If it
+  grows with every frame, something is wrong.
