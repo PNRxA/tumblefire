@@ -108,3 +108,24 @@ fn final_zone_is_standable() {
         assert!(spawns.next().is_some() || map.name == "Proving Ground", "{}", map.name);
     }
 }
+
+/// Whoever joins in the middle of a round falls in from above, everywhere into the arena.
+#[test]
+fn dropping_in_is_safe() {
+    for map in maps::all() {
+        for (i, spawn) in map.spawns.iter().enumerate() {
+            let mut sim = Sim::new(map.clone(), 1);
+            sim.add_blob(0, Stats::default());
+            let top = Vec2 { x: spawn.x, y: -map.half_size.y - 1.0 };
+            sim.spawn_blob(0, top, 120, SpawnKind::DropIn);
+            // The shield does not help against leaving the arena.
+            for tick in 0..120 {
+                sim.step();
+                assert!(sim.blobs()[&0].alive(), "{} spawn {i}: dead after {tick}", map.name);
+            }
+            let at = sim.blob_pos(0).unwrap();
+            let inside = at.x.abs() < map.half_size.x && at.y.abs() < map.half_size.y;
+            assert!(inside, "{} spawn {i}: {at:?}", map.name);
+        }
+    }
+}

@@ -167,11 +167,11 @@ fn a_held_match_can_be_dropped() {
     g.until(Phase::Warmup);
     let host = g.ids[0];
     let last = |g: &Game| {
-        let phases = g.log[&host].iter().filter_map(|e| match e {
+        let mut phases = g.log[&host].iter().filter_map(|e| match e {
             GameEvent::PhaseChanged(p) => Some(p.round),
             _ => None,
         });
-        phases.last()
+        phases.next_back()
     };
     g.tick();
     assert_eq!((g.room.phase().round, last(&g)), (2, Some(2)));
