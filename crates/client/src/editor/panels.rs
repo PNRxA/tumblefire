@@ -79,6 +79,12 @@ fn picture(pen: &mut Pen, studio: &mut Studio, make: Make, theme: Theme, r: Rect
                 *length = 2.2;
             }
         }
+        part.beams.iter_mut().for_each(|b| b.off = 0.0);
+        if make == Make::Button {
+            let s = &mut part.statics[0];
+            s.pos = part.plates[0].pos - tumblefire_core::Vec2 { x: 0.0, y: 1.0 };
+            s.shape = Shape::rect(1.5, 0.4);
+        }
         if make == Make::Portals {
             for (e, x) in part.portals[0].ends.iter_mut().zip([-1.0, 1.0]) {
                 e.pos.x = x;
@@ -139,7 +145,11 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     y += 66.0;
 
     // As tall as fits, however many there are.
-    let links = |title: &str| if title == "CONTRAPTIONS" { &Link::ALL[..] } else { &[] };
+    let links = |title: &str| match title {
+        "CONTRAPTIONS" => &Link::JOINTS[..],
+        "TROUBLE" => &[Link::Wire],
+        _ => &[],
+    };
     let rows: usize = GROUPS.iter().map(|(t, m)| (m.len() + links(t).len()).div_ceil(4)).sum();
     let free = r.position.y + r.size.y - 12.0 - y - GROUPS.len() as f32 * 32.0;
     let h = (free / rows as f32 - 8.0).clamp(40.0, 68.0);
@@ -185,12 +195,14 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
                     make.info()
                 }
                 Tool::Link(link) => {
-                    let name = match link {
-                        Link::Pin => "pin",
-                        Link::Rope => "rope",
-                        Link::Glue => "glue",
-                    };
-                    sign(pen, name, photo.position + photo.size / 2.0, 15.0, rgb(YELLOW), base);
+                    sign(
+                        pen,
+                        link.sign(),
+                        photo.position + photo.size / 2.0,
+                        15.0,
+                        rgb(YELLOW),
+                        base,
+                    );
                     link.info()
                 }
                 Tool::Select => continue,
@@ -440,7 +452,7 @@ fn compact(id: Id) -> bool {
 }
 
 fn properties(desk: &mut Desk, pen: &mut Pen) {
-    let checks = 318.0;
+    let checks = 372.0;
     let r = rect(RIGHT.position.x, RIGHT.position.y, RIGHT.size.x, RIGHT.size.y - checks - 16.0);
     panel(pen, &mut desk.im, r);
     let title = fields::title(desk.ed.map(), &desk.ed.doc.sel);
@@ -851,7 +863,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     // How full the map is.
     let meters = desk.report.meters.clone();
     let w = (r.size.x - 28.0 - 16.0) / 3.0;
-    let top = r.position.y + r.size.y - 100.0;
+    let top = r.position.y + r.size.y - 10.0 - meters.len().div_ceil(3) as f32 * 30.0;
     for (i, m) in meters.iter().enumerate() {
         let p = v2(r.position.x + 14.0 + (i % 3) as f32 * (w + 8.0), top + (i / 3) as f32 * 30.0);
         let share = m.used as f32 / m.max as f32;
@@ -898,6 +910,9 @@ fn hint(desk: &mut Desk, pen: &mut Pen) {
                 "Drag to draw it, or click to place one.  Shift: more of them.  Esc: never mind"
             }
             Tool::Make(_) => "Click to place it.  Shift: more of them.  Esc: never mind",
+            Tool::Link(Link::Wire) => {
+                "Drag from a button to a platform.  Once more: takes the wire away"
+            }
             Tool::Link(Link::Rope) => "Drag from a loose thing to where the rope should end",
             Tool::Link(_) => "Click on a loose thing",
             Tool::Select if ed.busy() => "Shift: straight, or both sides.  Alt: off the grid",

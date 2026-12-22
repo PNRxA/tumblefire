@@ -625,7 +625,10 @@ mod tests {
                 assert_eq!((a.recent[0].place as usize, a.ranked.matches), (place + 1, 1));
                 let off = a.ranked.damage as i64 - mine.damage as i64;
                 assert!(off.abs() <= 2 + mine.damage as i64 / 20, "{off} of {}", mine.damage);
-                assert!(a.ranked.shots > 0 && offers > 0);
+                assert!(a.ranked.shots > 0, "no shots");
+                // Whoever wins a round gets no card.
+                let lost = a.ranked.rounds - a.ranked.round_wins;
+                assert!(offers > 0 || lost <= 1, "lost {lost} without an offer");
                 let picked: u32 = a.cards.values().map(|c| c.picked).sum();
                 let seen: u32 = a.cards.values().map(|c| c.seen).sum();
                 assert!(picked as usize == a.recent[0].cards.len() && seen >= 3 * picked);

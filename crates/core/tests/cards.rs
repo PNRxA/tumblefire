@@ -59,6 +59,14 @@ fn cards_tell_the_truth() {
                 "pulse cooldown" => (base.pulse_cooldown, s.pulse_cooldown),
                 "damage per bounce" => (1.0, 1.0 + s.bounce_damage),
                 "damage per metre flown (max +150%)" => (1.0, 1.0 + s.distance_damage),
+                // Those that depend on something are checked with the prose.
+                what if what.starts_with("of bullets ")
+                    || what.starts_with("damage for ")
+                    || what.starts_with("damage to ")
+                    || what.starts_with("damage from ") =>
+                {
+                    continue;
+                }
                 "damage and fire rate below 40% health" => (1.0, 1.0 + s.rage),
                 _ => panic!("{}: what is {what:?}?", card.name),
             };
@@ -69,6 +77,10 @@ fn cards_tell_the_truth() {
         // Upsides are up, downsides are down.
         for &(line, good) in card.lines {
             let Some((share, what)) = percentage(line) else { continue };
+            if what.starts_with("damage from ") {
+                assert_eq!(good, share < 0.0, "{}: {line}", card.name);
+                continue;
+            }
             let bad_to_have = ["size", "damage taken", "reload time", "recoil", "pulse cooldown"];
             let less = bad_to_have.contains(&what) || what == "gravity";
             assert_eq!(good, (share > 0.0) != less, "{}: {line}", card.name);
@@ -97,6 +109,28 @@ fn prose_tells_the_truth() {
         ("Molasses", "2.5 s", |s| s.molasses),
         ("Understudy", "35 damage", |s| s.decoy),
         ("Spare Self", "25% health", |_| 25.0),
+        ("Group Hug", "12 health", |s| s.pulse_heal),
+        ("Umbrella Policy", "16 damage", |s| s.pulse_shield),
+        ("Campfire Stories", "2.5 health", |s| s.aura),
+        ("Get Well Card", "15 health", |s| s.ally_heal),
+        ("Air Mail", "+40% damage", |s| s.air_damage * 100.0),
+        ("Couch Cannon", "+60% damage", |s| s.still_damage * 100.0),
+        ("Mullet", "+1 bullet out", |s| s.back_shots as f32),
+        ("Cow Launcher", "6 m/s", |s| s.lift),
+        ("Butterfingers", "1 bullet", |s| s.fumble as f32),
+        ("Demolition Permit", "x3 damage to", |s| s.wreck),
+        ("Welding Mask", "-50% damage", |s| (1.0 - s.hazard_taken) * 100.0),
+        ("Frequent Flyer", "2.5 s", |s| s.travel_frenzy),
+        ("Coin Flip", "2.4 times", |s| 1.0 + s.gamble),
+        ("Self-Checkout", "3 health", |s| s.toll),
+        ("Static Cling", "40% of", |s| s.arc * 100.0),
+        ("Sticky Note", "25% more", |s| s.mark * 100.0),
+        ("Cactus Hug", "18 damage", |s| s.prickle),
+        ("Opening Act", "+90% damage", |s| s.first_shot * 100.0),
+        ("Cold Shoulder", "35%", |s| s.pulse_chill * 100.0),
+        ("Wet Soap", "15% of", |s| s.slippery * 100.0),
+        ("Old Score", "+45% damage", |s| s.grudge * 100.0),
+        ("Low Blow", "+50% damage", |s| s.finisher * 100.0),
     ];
     for &(name, words, value) in claims {
         let card = CARDS.iter().find(|c| c.name == name).expect(name);
@@ -156,6 +190,8 @@ fn exercise(owned: &[CardId], map: MapDef, seconds: f32) -> (Vec<GameEvent>, usi
             props: sim.prop_states(),
             gadgets: sim.gadget_states(),
             crumbles: sim.crumble_states(),
+            plates: sim.plate_states(),
+            bricks: sim.brick_states(),
             ..Default::default()
         };
         let bytes = encode(&snapshot);
@@ -231,6 +267,10 @@ fn headline(card: &CardDef, events: &[GameEvent], n: usize) {
         (s.ghost, BulletFlags::GHOST),
         (s.tether > 0.0, BulletFlags::TETHER),
         (s.prop_fuse > 0.0, BulletFlags::FUSE),
+        (s.wobble > 0.0, BulletFlags::WOBBLY),
+        (s.arc > 0.0, BulletFlags::ARCING),
+        (s.mark > 0.0, BulletFlags::MARKING),
+        (s.ally_heal > 0.0, BulletFlags::KIND),
     ] {
         assert!(!on || kinds(flag), "{name}: {flag:?}");
     }

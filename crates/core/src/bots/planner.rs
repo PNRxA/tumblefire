@@ -209,6 +209,17 @@ impl Body {
                 }
             }
         }
+        let now = arena.map.time_at(arena.tick as f64) + t;
+        for cannon in &arena.map.def.cannons {
+            let left = (1.0 - cannon.charge_at(now)) * cannon.period;
+            let out = Vec2::from_angle(cannon.facing_at(now + left));
+            let leaving = self.vel.length() > cannon.power * 0.6;
+            if self.pos.distance(cannon.pos) < CannonDef::REACH && !leaving {
+                // As if there were no wait.
+                (self.pos, self.vel) = (cannon.pos + out * CannonDef::REACH, out * cannon.power);
+                self.grounded = false;
+            }
+        }
         if self.grounded {
             self.air_jumps = self.max_air_jumps;
         }

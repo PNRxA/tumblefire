@@ -17,22 +17,36 @@ pub enum Tool {
     Link(Link),
 }
 
-/// Joints that are made by pointing at props.
+/// Joints, which are made by pointing at props, and wires between buttons and platforms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
     Pin,
     Rope,
     Glue,
+    Wire,
 }
 
 impl Link {
-    pub const ALL: [Link; 3] = [Link::Pin, Link::Rope, Link::Glue];
+    pub const JOINTS: [Link; 3] = [Link::Pin, Link::Rope, Link::Glue];
+
+    /// The name of its sign.
+    pub fn sign(self) -> &'static str {
+        match self {
+            Link::Pin => "pin",
+            Link::Rope => "rope",
+            Link::Glue => "glue",
+            Link::Wire => "wire",
+        }
+    }
 
     pub fn info(self) -> palette::Info {
         let (name, blurb) = match self {
             Link::Pin => ("Pin", "Click a thing to nail it to the sky, or to what lies under it."),
             Link::Rope => ("Rope", "Drag from a thing to another one, or to anywhere."),
             Link::Glue => ("Glue", "Click where two things overlap."),
+            Link::Wire => {
+                ("Wire", "Drag from a button to a platform that it should move, or let go.")
+            }
         };
         palette::Info { name, blurb, drawn_out: false, stands: false }
     }
@@ -55,8 +69,10 @@ pub enum Handle {
     /// Middle of an edge of a shape, to be made a new corner.
     Edge(usize),
     Turn,
-    /// Where a platform travels to.
+    /// Where a platform travels to, by itself or when its button is pressed.
     Travel,
+    /// The same for one of the platforms of a button.
+    Door(usize),
     /// Direction and strength of a bounce pad or wind.
     Aim,
     /// An end of a joint.
@@ -226,6 +242,9 @@ impl Editor {
         let solid = items.iter().filter(|i| !matches!(i, Item::Joint(_)));
         let Some((lo, hi)) = model::bounds_of(part, solid) else { return };
         let mut by = self.align(lo, hi);
+        if let Some(b) = part.beams.first() {
+            by = self.snapped(b.from) - b.from;
+        }
         if !part.spawns.is_empty() {
             by.x = self.round(part.spawns[0].x) - part.spawns[0].x;
         }
@@ -281,7 +300,7 @@ impl Editor {
                 self.gesture = Gesture::Draw { make, base };
                 return self.drag(at, reach, mods);
             }
-            Tool::Link(Link::Rope) => {
+            Tool::Link(Link::Rope | Link::Wire) => {
                 self.gesture = Gesture::Rope;
                 return;
             }
@@ -402,6 +421,7 @@ impl Editor {
                     self.tool = Tool::Select;
                 }
             }
+            Gesture::Rope if self.tool == Tool::Link(Link::Wire) => self.wire(self.start, at),
             Gesture::Rope => self.tie(self.start, at),
             _ => self.doc.finish(),
         }
@@ -431,6 +451,11 @@ impl Editor {
                     (by.x, shift.x) = (0.0, 0.0);
                 }
             }
+            // Lasers are thin, and it is their ends that count.
+            if let [Item::Beam(i)] = items.iter().copied().collect::<Vec<_>>()[..] {
+                let to = map.beams[i].from + by;
+                shift = self.snapped(to) - to;
+            }
             if let [Item::Spawn(i)] = items.iter().copied().collect::<Vec<_>>()[..] {
                 let x = map.spawns[i].x + by.x;
                 shift.x = self.round(x) - x;
@@ -439,7 +464,7 @@ impl Editor {
             // Things that stand on the floor should do so afterwards.
             let loose = |i: &Item| match *i {
                 Item::Prop(p) => !base.joints.iter().any(|j| model::holds(j).any(|h| h == p)),
-                Item::Spawn(_) | Item::Pad(_) => true,
+                Item::Spawn(_) | Item::Pad(_) | Item::Plate(_) => true,
                 _ => false,
             };
             if self.snapping() && items.iter().all(loose) && !self.mods.shift {
@@ -490,7 +515,36 @@ impl Editor {
         if let Some(m) = motion.filter(|m| m.period > 0.0) {
             add(Handle::Travel, pos + m.offset);
         }
+        if let Item::Static(i) = item
+            && let Some((p, d)) = model::door_of(map, i)
+        {
+            add(Handle::Travel, pos + map.plates[p].doors[d].offset);
+        }
         match item {
+            Item::Beam(i) => {
+                add(Handle::Anchor(0), map.beams[i].from);
+                add(Handle::Anchor(1), map.beams[i].to);
+                return out;
+            }
+            Item::Cannon(i) => {
+                let c = &map.cannons[i];
+                add(Handle::Aim, pos + Vec2::from_angle(c.facing) * (c.power * LAUNCH_ARROW));
+                return out;
+            }
+            Item::Magnet(i) => {
+                for (x, y) in [(1i8, 0i8), (-1, 0), (0, 1), (0, -1)] {
+                    let at = pos + vec2(x as f32, y as f32) * map.magnets[i].radius;
+                    add(Handle::Size(x, y), at);
+                }
+                return out;
+            }
+            Item::Plate(i) => {
+                for (d, door) in map.plates[i].doors.iter().enumerate() {
+                    if let Some(s) = map.statics.get(door.piece as usize) {
+                        add(Handle::Door(d), s.pos + door.offset);
+                    }
+                }
+            }
             Item::Joint(i) => {
                 let (a, b) = model::anchors(map, i);
                 add(Handle::Anchor(0), a);
@@ -617,6 +671,21 @@ impl Editor {
             Handle::Corner(i) | Handle::Edge(i) => {
                 fine = self.reshape(map, item, handle, i).is_some();
             }
+            Handle::Travel | Handle::Door(_)
+                if matches!(handle, Handle::Door(_))
+                    || matches!(item, Item::Static(i) if model::door_of(map, i).is_some()) =>
+            {
+                let door = match (handle, item) {
+                    (Handle::Door(d), Item::Plate(p)) => Some((p, d)),
+                    (_, Item::Static(i)) => model::door_of(map, i),
+                    _ => None,
+                };
+                let Some((p, d)) = door else { return };
+                let from = map.statics[map.plates[p].doors[d].piece as usize].pos;
+                let grid = self.straight(self.snapped(self.pointer - from));
+                map.plates[p].doors[d].offset = grid;
+            }
+            Handle::Door(_) => {}
             Handle::Travel => {
                 let motion = match item {
                     Item::Static(i) => &mut map.statics[i].motion,
@@ -624,16 +693,7 @@ impl Editor {
                     _ => return,
                 };
                 if let Some(m) = motion {
-                    let grid = self.snapped(p - pos);
-                    m.offset = if self.mods.shift {
-                        if grid.x.abs() > grid.y.abs() {
-                            vec2(grid.x, 0.0)
-                        } else {
-                            vec2(0.0, grid.y)
-                        }
-                    } else {
-                        grid
-                    };
+                    m.offset = self.straight(self.snapped(p - pos));
                 }
             }
             Handle::Aim => {
@@ -647,6 +707,11 @@ impl Editor {
                     Vec2::from_angle(angle) * size.clamp(lo, hi)
                 };
                 match item {
+                    Item::Cannon(i) => {
+                        let (lo, hi) = (limits::CANNON_POWER.start(), limits::CANNON_POWER.end());
+                        let c = &mut map.cannons[i];
+                        (c.power, c.facing) = (aim(LAUNCH_ARROW, 1.0, *lo, *hi).length(), angle);
+                    }
                     Item::Pad(i) => map.bounce_pads[i].launch = aim(LAUNCH_ARROW, 1.0, 4.0, 40.0),
                     Item::Zone(i) => {
                         if let ZoneKind::Wind { push, .. } = &mut map.zones[i].kind {
@@ -656,12 +721,30 @@ impl Editor {
                     _ => {}
                 }
             }
-            Handle::Anchor(end) => {
-                let Item::Joint(i) = item else { return };
-                self.reattach(map, i, end);
-            }
+            Handle::Anchor(end) => match item {
+                Item::Joint(i) => self.reattach(map, i, end),
+                Item::Beam(i) => {
+                    let to = self.snapped(self.pointer);
+                    let b = &mut map.beams[i];
+                    let (held, pulled) =
+                        if end == 0 { (b.to, &mut b.from) } else { (b.from, &mut b.to) };
+                    if limits::BEAM_LENGTH.contains(&held.distance(to)) {
+                        *pulled = to;
+                    }
+                }
+                _ => {}
+            },
         });
         fine.then_some(map)
+    }
+
+    /// Only sideways or only up and down while Shift is held.
+    fn straight(&self, by: Vec2) -> Vec2 {
+        match (self.mods.shift, by.x.abs() > by.y.abs()) {
+            (false, _) => by,
+            (_, true) => vec2(by.x, 0.0),
+            (_, false) => vec2(0.0, by.y),
+        }
     }
 
     /// Angles snap to steps of 15 degrees.
@@ -685,7 +768,8 @@ impl Editor {
                 half.clamp(*limits::PORTAL_HALF.start(), *limits::PORTAL_HALF.end());
             return;
         }
-        if let Some(Shape::Ball { .. }) = model::shape(map, item) {
+        let ball = matches!(model::shape(map, item), Some(Shape::Ball { .. }));
+        if ball || matches!(item, Item::Magnet(_)) {
             let d = (self.pointer - pos).length();
             let r = if self.snapping() { (d * 10.0).round() / 10.0 } else { d };
             return fields::set(map, &[item].into(), Id::Radius, Value::Number(r.max(0.1)));
@@ -936,6 +1020,71 @@ impl Editor {
         });
     }
 
+    /// Connects a button with a platform, or takes the wire away if there is one.
+    fn wire(&mut self, from: Vec2, to: Vec2) {
+        let map = self.map().clone();
+        let button = |at: Vec2| {
+            let near = |i: &usize| map.plates[*i].pos.distance(at) < 0.7;
+            (0..map.plates.len())
+                .find(|&i| model::contains(&model::outline(&map, Item::Plate(i)), at) || near(&i))
+        };
+        let platform = |at: Vec2| {
+            (0..map.statics.len())
+                .rev()
+                .find(|&i| model::contains(&model::outline(&map, Item::Static(i)), at))
+        };
+        let ends = button(from).zip(platform(to)).or_else(|| button(to).zip(platform(from)));
+        let Some((plate, piece)) = ends else {
+            self.say = Some("Drag from a button to a platform".into());
+            return;
+        };
+        let s = &map.statics[piece];
+        if s.motion.is_some() || s.crumble.is_some() || s.brick.is_some() {
+            self.say =
+                Some("A platform that moves, crumbles or breaks cannot have a button".into());
+            return;
+        }
+        let connected = model::door_of(&map, piece).is_some_and(|(p, _)| p == plate);
+        if !connected && map.plates[plate].doors.len() >= limits::DOORS {
+            self.say = Some("That is enough for one button".into());
+            return;
+        }
+        // Out of its own way: doors go up, floors to the side.
+        let half = model::half_size(&map, Item::Static(piece));
+        let offset = match half.y > half.x {
+            true => vec2(0.0, -half.y * 2.0),
+            false => vec2(half.x * 2.0 * if s.pos.x > 0.0 { -1.0 } else { 1.0 }, 0.0),
+        };
+        let mut changes = vec![(plate, piece, offset)];
+        if self.mirror {
+            let flipped = model::mirrored(&map);
+            let twin = |item| model::twin(&map, &flipped, item);
+            if let (Some(Item::Plate(p)), Some(Item::Static(s))) =
+                (twin(Item::Plate(plate)), twin(Item::Static(piece)))
+                && s != piece
+            {
+                changes.push((p, s, vec2(-offset.x, offset.y)));
+            }
+        }
+        let mut map = map.clone();
+        for (plate, piece, offset) in changes {
+            // It obeys one button only.
+            if let Some((p, d)) = model::door_of(&map, piece) {
+                map.plates[p].doors.remove(d);
+            }
+            if !connected && map.plates[plate].doors.len() < limits::DOORS {
+                map.plates[plate].doors.push(DoorDef { piece: piece as u16, offset });
+            }
+        }
+        let items = Selection::from([Item::Static(piece)]);
+        let map = model::edit(&map, &items, false, 0.0, |_, _| {});
+        self.doc.change(None, map);
+        self.doc.select(items);
+        if !self.mods.shift {
+            self.tool = Tool::Select;
+        }
+    }
+
     /// Moves an end of a joint to the pointer; both of them if it is a pin.
     fn reattach(&self, map: &mut MapDef, i: usize, end: usize) {
         let (a, b) = model::anchors(map, i);
@@ -1184,6 +1333,17 @@ fn topic(id: Id) -> Topic {
         Id::RopeLength => "rope",
         Id::LimitLow | Id::LimitHigh => "limit",
         Id::MotorSpeed | Id::Torque => "motor",
+        Id::Back => "back",
+        Id::DoorX | Id::DoorY => "door",
+        Id::Hold => "hold",
+        Id::DoorTime => "door time",
+        Id::Swing => "swing",
+        Id::Power => "power",
+        Id::Length => "length",
+        Id::On => "on",
+        Id::Off => "off",
+        Id::Pull => "pull",
+        Id::FlipTime => "flip",
         _ => "other",
     }
 }

@@ -18,6 +18,7 @@ pub enum Make {
     Mover,
     Belt,
     Crumbler,
+    Breakable,
     Crate,
     Barrel,
     Explosive,
@@ -34,6 +35,10 @@ pub enum Make {
     Spikes,
     Saw,
     Pad,
+    Laser,
+    Cannon,
+    Button,
+    Magnet,
     Wind,
     Gravity,
     Water,
@@ -56,11 +61,14 @@ pub struct Info {
 pub const GROUPS: [(&str, &[Make]); 5] = {
     use Make::*;
     [
-        ("GROUND", &[Block, Ledge, Slope, Polygon, Bumper, IceBlock, Mover, Belt, Crumbler]),
+        (
+            "GROUND",
+            &[Block, Ledge, Slope, Polygon, Bumper, IceBlock, Mover, Belt, Crumbler, Breakable],
+        ),
         ("THINGS", &[Crate, Barrel, Explosive, Boulder, Ball, Plank, Pane]),
         ("CONTRAPTIONS", &[Seesaw, Swing, WreckingBall, Windmill, Bridge]),
-        ("TROUBLE", &[Lava, Spikes, Saw, Pad]),
-        ("MAGIC", &[Wind, Gravity, Water, Portals]),
+        ("TROUBLE", &[Lava, Spikes, Saw, Pad, Laser, Cannon, Button]),
+        ("MAGIC", &[Wind, Gravity, Water, Portals, Magnet]),
     ]
 };
 
@@ -79,6 +87,14 @@ impl Make {
             Make::Mover => info("Moving platform", "Travels back and forth. Drag its far end."),
             Make::Belt => info("Conveyor belt", "Carries along whatever stands on it."),
             Make::Crumbler => info("Crumbling platform", "Gives way soon after somebody lands."),
+            Make::Breakable => info("Breakable block", "Can be shot to pieces, and comes back."),
+            Make::Laser => info("Laser", "Burns whoever touches it. Drag from end to end."),
+            Make::Cannon => info("Cannon", "Shoots whoever gets in. Drag to where it should aim."),
+            Make::Button => standing(info(
+                "Button",
+                "Moves platforms while it is down. Drag from the button to its first platform.",
+            )),
+            Make::Magnet => info("Magnet", "Pulls everything, metal most. Drag to set its reach."),
             Make::Crate => standing(info("Crate", "Can be shoved, stacked and shot to bits.")),
             Make::Barrel => standing(fixed(info("Barrel", "Rolls."))),
             Make::Explosive => standing(fixed(info("Explosive barrel", "Do not shoot. Or do."))),
@@ -113,6 +129,7 @@ impl Make {
             Make::Mover => "Mover",
             Make::Belt => "Belt",
             Make::Crumbler => "Crumbler",
+            Make::Breakable => "Breakable",
             Make::Explosive => "Explosive",
             Make::Ball => "Ball",
             Make::Pane => "Glass",
@@ -199,6 +216,44 @@ impl Make {
             }
             Make::Crumbler => {
                 out.statics.push(block(flat(3.0, 0.5)).one_way().crumbling(0.7, 3.5));
+            }
+            Make::Breakable => out.statics.push(block(area(1.4, 1.4)).brick(120.0, 8.0)),
+            Make::Laser => {
+                let (from, to) = if dragged {
+                    let way = b - a;
+                    let least = way.normalize_or(vec2(1.0, 0.0)) * *limits::BEAM_LENGTH.start();
+                    (a, if way.length() < least.length() { a + least * 1.01 } else { b })
+                } else {
+                    (b - vec2(2.0, 0.0), b + vec2(2.0, 0.0))
+                };
+                let (on, off) = (2.0, 2.0);
+                out.beams.push(BeamDef { from, to, on, off, phase: 0.0, spin: 0.0, damage: 30.0 });
+            }
+            Make::Cannon => {
+                let inwards = if b.x > 0.0 { -PI * 0.75 } else { -PI * 0.25 };
+                let facing = if dragged { (b - a).angle() } else { inwards };
+                let pos = if dragged { a } else { b };
+                let (swing, period, phase, power) = (0.0, 2.0, 0.0, 20.0);
+                out.cannons.push(CannonDef { pos, facing, swing, period, phase, power });
+            }
+            Make::Button => {
+                let half = vec2(0.75, 0.12);
+                let floor = floor_under(map, a, 0.6, 0.6, &Default::default());
+                let (pos, door) = if dragged {
+                    (vec2(a.x, floor.map_or(a.y, |y| y - half.y)), b)
+                } else {
+                    (b, b - vec2(0.0, 3.5))
+                };
+                out.statics.push(StaticDef::block(door.x, door.y, 3.0, 0.4));
+                let offset = vec2(if door.x > 0.0 { -3.0 } else { 3.0 }, 0.0);
+                let doors = vec![DoorDef { piece: 0, offset }];
+                out.plates.push(PlateDef { pos, half, rot: 0.0, hold: 1.0, travel: 0.6, doors });
+            }
+            Make::Magnet => {
+                let (pos, radius) = if dragged { (a, a.distance(b)) } else { (b, 4.0) };
+                let radius = radius.clamp(1.5, *limits::MAGNET_RADIUS.end());
+                let (pull, flip, phase) = (24.0, 0.0, 0.0);
+                out.magnets.push(MagnetDef { pos, radius, pull, flip, phase });
             }
             Make::Crate => {
                 let (mid, size) = area(1.0, 1.0);
@@ -409,7 +464,7 @@ pub fn blank() -> MapDef {
 pub fn find_spawns(map: &MapDef, n: usize, mirror: bool) -> Vec<Vec2> {
     let mut candidates = vec![];
     for (i, s) in map.statics.iter().enumerate() {
-        if s.crumble.is_some() || s.motion.is_some() {
+        if s.crumble.is_some() || s.motion.is_some() || model::door_of(map, i).is_some() {
             continue;
         }
         let (lo, hi) = bounds(&model::outline(map, model::Item::Static(i)));
@@ -433,7 +488,15 @@ pub fn find_spawns(map: &MapDef, n: usize, mirror: bool) -> Vec<Vec2> {
             // Nobody wants to be whisked away at once.
             let ends = map.portals.iter().flat_map(|q| q.ends.iter().map(|e| (e.pos, q.half)));
             let pads = map.bounce_pads.iter().map(|b| (b.pos, b.half.x));
-            if ends.chain(pads).any(|(at, half)| at.distance(p) < half + 0.8) {
+            let cannons = map.cannons.iter().map(|c| (c.pos, CannonDef::REACH));
+            if ends.chain(pads).chain(cannons).any(|(at, half)| at.distance(p) < half + 0.8) {
+                return false;
+            }
+            let burns = |b: &BeamDef| {
+                let turns = b.spin != 0.0 && b.from.distance(p) < b.from.distance(b.to) + 0.8;
+                turns || model::distance_to_line(b.from, b.to, p) < 0.8
+            };
+            if map.beams.iter().any(burns) {
                 return false;
             }
             let mut probe = map.clone();

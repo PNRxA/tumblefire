@@ -162,7 +162,7 @@ impl Press {
     /// | `mclick@10x20@shift+ctrl` | click with modifiers; they work with `drag`, too |
     /// | `rclick@10x20`, `wheelup@10x20`, `wheeldown@10x20` | the rest of the mouse |
     /// | `key@ctrl+z`, `key@space`, `key@left` | any key, with modifiers |
-    /// | `clip@TFM1-...` | puts text on the clipboard |
+    /// | `clip@TFM2-...` | puts text on the clipboard |
     ///
     /// `@/path/to/file` reads all that from a file, in which line breaks work like commas and
     /// lines with a `#` are comments. There, `+0.5:...` is relative to the previous step.

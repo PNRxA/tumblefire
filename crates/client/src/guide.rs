@@ -305,6 +305,102 @@ pub const ENTRIES: &[Entry] = &[
         act: Act { walk: 7.0, reach: 5.0, hop: 1.7, fire: None },
     },
     Entry {
+        name: "Cannons",
+        text: "Climb in, and out you go. Crates fit, too. Jump to get out early.",
+        icon: "rocket",
+        on: |m| !m.cannons.is_empty(),
+        scene: || {
+            with(scene(Theme::Carnival), |m| {
+                m.cannons.push(CannonDef {
+                    pos: vec2(0.0, FLOOR - 0.9),
+                    facing: -FRAC_PI_2,
+                    swing: 0.5,
+                    period: 2.4,
+                    phase: 0.0,
+                    power: 19.0,
+                });
+            })
+        },
+        act: Act { walk: 5.0, reach: 4.0, hop: 0.0, fire: None },
+    },
+    Entry {
+        name: "Lasers",
+        text: "They hurt, and they swallow bullets. Most of them blink: go while they are off.",
+        icon: "bolt",
+        on: |m| !m.beams.is_empty(),
+        scene: || {
+            with(scene(Theme::Orbit), |m| {
+                for (x, phase) in [(-2.0, 0.0), (2.5, 0.5)] {
+                    m.beams.push(BeamDef {
+                        from: vec2(x, -4.2),
+                        to: vec2(x, FLOOR),
+                        on: 1.5,
+                        off: 1.5,
+                        phase,
+                        spin: 0.0,
+                        damage: 30.0,
+                    });
+                }
+            })
+        },
+        act: STROLL,
+    },
+    Entry {
+        name: "Magnets",
+        text: "Pull at blobs, bullets and most of all metal. Some turn around and push.",
+        icon: "magnet",
+        on: |m| !m.magnets.is_empty(),
+        scene: || {
+            with(scene(Theme::Foundry), |m| {
+                m.magnets.push(MagnetDef {
+                    pos: vec2(1.0, -1.8),
+                    radius: 5.0,
+                    pull: 60.0,
+                    flip: 3.0,
+                    phase: 0.0,
+                });
+                m.props.push(barrel(PropKind::Barrel, 0.0));
+                m.props.push(barrel(PropKind::Barrel, 2.6));
+            })
+        },
+        act: Act { walk: 6.0, reach: 4.0, hop: 1.6, fire: None },
+    },
+    Entry {
+        name: "Buttons and doors",
+        text: "Stand on one, put something on it or shoot it, and a door or platform moves.",
+        icon: "stomp",
+        on: |m| !m.plates.is_empty(),
+        scene: || {
+            with(scene(Theme::Playroom), |m| {
+                m.statics.push(StaticDef::block(2.5, 1.0, 0.7, 4.0));
+                m.plates.push(PlateDef {
+                    pos: vec2(-1.5, FLOOR - 0.14),
+                    half: vec2(0.9, 0.14),
+                    rot: 0.0,
+                    hold: 1.6,
+                    travel: 0.5,
+                    doors: vec![DoorDef { piece: 1, offset: vec2(0.0, -3.6) }],
+                });
+            })
+        },
+        act: Act { walk: 6.0, reach: 6.0, hop: 0.0, fire: None },
+    },
+    Entry {
+        name: "Breakable blocks",
+        text: "Shoot your way through. On some maps they grow back.",
+        icon: "wreck",
+        on: |m| m.statics.iter().any(|s| s.brick.is_some()),
+        scene: || {
+            with(scene(Theme::Candy), |m| {
+                for i in 0..8 {
+                    let (x, y) = (2.0 + (i / 4) as f32, FLOOR - 0.5 - (i % 4) as f32);
+                    m.statics.push(StaticDef::block(x, y, 1.0, 1.0).brick(56.0, 3.0));
+                }
+            })
+        },
+        act: Act { walk: 0.0, reach: 0.0, hop: 0.0, fire: Some((2.0, 1.6)) },
+    },
+    Entry {
         name: "Lava",
         text: "Burns, and throws you out again. Being thrown is the good part.",
         icon: "flame",
@@ -402,6 +498,10 @@ pub fn theme_name(theme: Theme) -> &'static str {
         Theme::Lagoon => "Lagoon",
         Theme::Orbit => "Orbit",
         Theme::Cloudtop => "Cloudtop",
+        Theme::Carnival => "Carnival",
+        Theme::Candy => "Candy",
+        Theme::Fungus => "Fungus",
+        Theme::Playroom => "Playroom",
     }
 }
 

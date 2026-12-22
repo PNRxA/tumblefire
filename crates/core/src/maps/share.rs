@@ -1,13 +1,16 @@
 //! Maps as text, to paste into a chat.
 //!
-//! `TFM1-` followed by unpadded base64url of the zlib-compressed postcard encoding of a
-//! [`MapDef`]. The digit goes up when that encoding changes, so that old texts are recognised.
+//! `TFM2-` followed by unpadded base64url of the zlib-compressed postcard encoding of a
+//! [`MapDef`]. The digit goes up when that encoding changes. Older texts keep working: people have
+//! them in their libraries, see [`first`].
 
 use super::validate::{MapError, limits, validate};
 use crate::protocol::{MapDef, decode, encode};
 use std::fmt;
 
-const PREFIX: &str = "TFM1-";
+const PREFIX: &str = "TFM2-";
+/// Before there were cannons, lasers, magnets, buttons and breakable blocks.
+const FIRST: &str = "TFM1-";
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,14 +62,87 @@ pub fn decode_draft(text: &str) -> Result<MapDef, ShareError> {
 fn unpack(text: &str, limit: usize) -> Result<MapDef, ShareError> {
     // Enough for the largest map, even if it cannot be compressed.
     let text: String = text.chars().filter(|c| !c.is_whitespace()).take(limit * 2).collect();
-    let Some(body) = text.strip_prefix(PREFIX) else {
-        let foreign = text.starts_with("TFM") && text.contains('-');
-        return Err(if foreign { ShareError::OtherVersion } else { ShareError::NotAMap });
+    let (body, old) = match (text.strip_prefix(PREFIX), text.strip_prefix(FIRST)) {
+        (Some(body), _) => (body, false),
+        (_, Some(body)) => (body, true),
+        _ if text.starts_with("TFM") && text.contains('-') => return Err(ShareError::OtherVersion),
+        _ => return Err(ShareError::NotAMap),
     };
     let bytes = from_base64(body).ok_or(ShareError::Damaged)?;
     let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
         .map_err(|_| ShareError::Damaged)?;
-    decode(&bytes).map_err(|_| ShareError::Damaged)
+    let def = if old { decode::<first::Map>(&bytes).map(MapDef::from) } else { decode(&bytes) };
+    def.map_err(|_| ShareError::Damaged)
+}
+
+/// The layout behind `TFM1-`. What is not in here was the same then. If something in
+/// [`crate::protocol::MapDef`] changes again, copy what it was like into a module like this one.
+mod first {
+    use crate::Vec2;
+    use crate::protocol::*;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    pub struct Map {
+        name: String,
+        theme: Theme,
+        half_size: Vec2,
+        kill_margin: f32,
+        statics: Vec<Static>,
+        props: Vec<PropDef>,
+        joints: Vec<JointDef>,
+        bounce_pads: Vec<BouncePadDef>,
+        hazards: Vec<HazardDef>,
+        spawns: Vec<Vec2>,
+        zones: Vec<ZoneDef>,
+        portals: Vec<PortalDef>,
+    }
+
+    #[derive(Deserialize)]
+    struct Static {
+        shape: Shape,
+        pos: Vec2,
+        rot: f32,
+        surface: Surface,
+        one_way: bool,
+        motion: Option<MotionDef>,
+        belt: f32,
+        crumble: Option<CrumbleDef>,
+    }
+
+    impl From<Map> for MapDef {
+        fn from(m: Map) -> Self {
+            let statics = m.statics.into_iter().map(|s| StaticDef {
+                shape: s.shape,
+                pos: s.pos,
+                rot: s.rot,
+                surface: s.surface,
+                one_way: s.one_way,
+                motion: s.motion,
+                belt: s.belt,
+                crumble: s.crumble,
+                brick: None,
+            });
+            MapDef {
+                name: m.name,
+                theme: m.theme,
+                half_size: m.half_size,
+                kill_margin: m.kill_margin,
+                statics: statics.collect(),
+                props: m.props,
+                joints: m.joints,
+                bounce_pads: m.bounce_pads,
+                hazards: m.hazards,
+                spawns: m.spawns,
+                zones: m.zones,
+                portals: m.portals,
+                cannons: vec![],
+                beams: vec![],
+                magnets: vec![],
+                plates: vec![],
+            }
+        }
+    }
 }
 
 /// Unpadded base64url.
@@ -133,11 +209,36 @@ mod tests {
         }
     }
 
+    /// Written by the last version that made `TFM1-` codes: its built-in maps in their order, and
+    /// one saved by its editor.
+    #[test]
+    fn codes_of_the_first_kind_still_work() {
+        let codes = include_str!("../../tests/data/tfm1.txt");
+        let maps = crate::maps::all();
+        assert_eq!(codes.lines().count(), 15);
+        for code in codes.lines() {
+            assert!(code.starts_with(FIRST));
+            let map = decode_share(code).expect("still a map");
+            println!("{}", map.name);
+            assert_eq!(decode_draft(code), Ok(map.clone()));
+            if map.name != "Toybox" {
+                assert!(maps.contains(&map), "{}", map.name);
+            }
+            // Shared again, it is of the new kind.
+            let again = encode_share(&map);
+            assert!(again.starts_with(PREFIX));
+            assert_eq!(decode_share(&again), Ok(map));
+        }
+        let first = codes.lines().next().unwrap();
+        assert_eq!(decode_share(&first[..first.len() - 9]), Err(ShareError::Damaged));
+        assert_eq!(decode_share(&first.replacen('1', "2", 1)), Err(ShareError::Damaged));
+    }
+
     #[test]
     fn damaged_codes_are_refused() {
         let text = encode_share(&crate::maps::all().remove(0));
         assert_eq!(decode_share("hello"), Err(ShareError::NotAMap));
-        assert_eq!(decode_share(&text.replacen('1', "2", 1)), Err(ShareError::OtherVersion));
+        assert_eq!(decode_share(&text.replacen('2', "3", 1)), Err(ShareError::OtherVersion));
         assert_eq!(decode_share(&text[..text.len() - 9]), Err(ShareError::Damaged));
         for i in (5..text.len()).step_by(7) {
             let mut bytes = text.clone().into_bytes();

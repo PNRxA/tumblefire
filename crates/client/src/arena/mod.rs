@@ -19,7 +19,7 @@ pub mod brush;
 mod bullets;
 pub mod demo;
 pub mod edit;
-mod elements;
+pub(crate) mod elements;
 pub mod faces;
 pub mod flair;
 pub mod hats;
@@ -205,7 +205,8 @@ impl Arena {
             self.load(&view.map.def);
         }
 
-        self.terrain.update(view.map.time_at(frame.present), &frame.crumbles, dt);
+        let clock = view.map.time_at(frame.present);
+        self.terrain.update(clock, &frame.crumbles, &frame.plates, &frame.bricks, dt);
         self.elements.update(dt);
         self.update_blobs(view, frame, aims, dt);
         for event in events {
@@ -342,6 +343,7 @@ impl Arena {
         terrain.paint_pits(shadow, t);
         let clock = view.map.time_at(frame.present);
         elements::paint_zones(shadow, glow, &view.map.def, clock, t);
+        elements::paint_fields(shadow, glow, &view.map.def, clock, t);
         terrain.paint_hazards(shadow, glow, view.map.time_at(frame.present));
 
         // Painter's order, all in one mesh.
@@ -350,6 +352,9 @@ impl Arena {
         self.stains.paint(&terrain.pieces, main);
         elements::paint_portals(main, glow, &view.map.def, &self.elements.portals, t);
         terrain.paint_pads(&mut cast, main, glow, t);
+        elements::paint_plates(main, glow, &view.map.def, &frame.plates);
+        elements::paint_magnets(main, glow, &view.map.def, clock, t);
+        elements::paint_cannons(main, glow, &view.map.def, &self.elements.cannons, clock);
         let look = |id| self.blobs.get(&id).map(|b| b.look);
         elements::paint_gadgets(&frame.gadgets, look, shadow, main, glow, t);
         self.props.paint(view, frame, &mut cast, main, glow, t);
@@ -368,6 +373,8 @@ impl Arena {
             blob.paint(&mut cast, main, glow);
             elements::paint_moons(main, id, blob, if own { frame.own_tick } else { frame.tick });
         }
+        elements::paint_cannon_fronts(main, &view.map.def, &self.elements.cannons, clock);
+        elements::paint_beams(main, glow, &view.map.def, clock, t);
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.paint(&frame.bullets, color, main, glow);
         self.particles.draw(main, glow);

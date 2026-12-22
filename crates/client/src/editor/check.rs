@@ -70,6 +70,10 @@ pub fn check(map: &MapDef) -> Report {
         meter("Pads", map.bounce_pads.len(), limits::BOUNCE_PADS, 0),
         meter("Zones", map.zones.len(), limits::ZONES, 0),
         meter("Portals", map.portals.len(), limits::PORTALS, 0),
+        meter("Cannons", map.cannons.len(), limits::CANNONS, 0),
+        meter("Lasers", map.beams.len(), limits::BEAMS, 0),
+        meter("Magnets", map.magnets.len(), limits::MAGNETS, 0),
+        meter("Buttons", map.plates.len(), limits::PLATES, 0),
         meter("Size", size, limits::ENCODED_BYTES, 0),
     ];
     Report { notes, meters }
@@ -115,7 +119,12 @@ fn advise(map: &MapDef, notes: &mut Vec<Note>) {
     let safe = MapDef::FINAL_HALF_SIZE;
     let floor = map.statics.iter().enumerate().any(|(i, s)| {
         let (l, h) = model::bounds(&model::outline(map, Item::Static(i)));
-        s.crumble.is_none() && l.x < safe.x && h.x > -safe.x && l.y < safe.y && l.y > -safe.y
+        s.crumble.is_none()
+            && s.brick.is_none()
+            && l.x < safe.x
+            && h.x > -safe.x
+            && l.y < safe.y
+            && l.y > -safe.y
     });
     if !floor {
         warn(

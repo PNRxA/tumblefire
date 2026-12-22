@@ -8,6 +8,7 @@
 //! * `damage` is health, status effects, death and explosions.
 //! * `predict` lets clients carry on from a snapshot by themselves.
 //! * `element` is what makes some maps odd: zones, portals, belts, crumbling platforms.
+//! * `machine` is what makes others dangerous: cannons, lasers, buttons, breakable blocks.
 //! * `gadget` is what cards leave lying around.
 //! * `hazard` is everything the arena itself does: hazards, pads, collisions, sudden death.
 
@@ -18,6 +19,7 @@ mod element;
 mod gadget;
 mod hazard;
 mod level;
+mod machine;
 mod predict;
 
 pub use blob::Blob;
@@ -137,6 +139,9 @@ pub struct Sim {
     gadgets: BTreeMap<u16, Gadget>,
     next_gadget: u16,
     crumbles: Vec<element::Crumble>,
+    /// Same order as `MapDef::plates`.
+    plates: Vec<machine::Plate>,
+    bricks: Vec<machine::Brick>,
     /// Explosions waiting for their fuse, with the ticks left.
     explosions: Vec<(u32, Explosion)>,
     events: Vec<GameEvent>,
@@ -166,6 +171,8 @@ impl Sim {
             gadgets: BTreeMap::new(),
             next_gadget: 0,
             crumbles: vec![],
+            plates: vec![],
+            bricks: vec![],
             explosions: vec![],
             events: vec![],
             rng: StdRng::seed_from_u64(seed),
@@ -213,13 +220,16 @@ impl Sim {
     pub fn step(&mut self) {
         self.tick += 1;
         self.move_statics();
+        self.step_plates();
         self.step_crumbles();
+        self.step_bricks();
         let ids: Vec<PlayerId> = self.blobs.keys().copied().collect();
         for &id in &ids {
             self.control_blob(id);
         }
         self.move_props();
         self.use_portals(&ids);
+        self.use_cannons(&ids);
 
         self.remember_velocities();
         let contacts = Contacts::default();
@@ -236,6 +246,7 @@ impl Sim {
             self.tick_effects(id);
         }
         self.apply_hazards(&ids);
+        self.apply_beams(&ids);
         self.apply_bounce_pads(&ids);
         self.squeeze(&ids);
         self.run_explosions();

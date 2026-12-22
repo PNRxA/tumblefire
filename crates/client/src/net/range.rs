@@ -391,6 +391,8 @@ impl House {
             objective: Objective::None,
             gadgets: self.sim.gadget_states(),
             crumbles: self.sim.crumble_states(),
+            plates: self.sim.plate_states(),
+            bricks: self.sim.brick_states(),
         }
     }
 
@@ -403,7 +405,11 @@ impl House {
         let tick = self.sim.tick();
         let arena = bots::Arena::new(self.sim.map(), tick, 0.0, &players, &bullets, props)
             .with_brief(brief)
-            .without_crumbled(&self.sim.crumble_states());
+            .with_state(
+                &self.sim.crumble_states(),
+                &self.sim.plate_states(),
+                &self.sim.brick_states(),
+            );
         let mut inputs = vec![];
         for (&id, t) in &mut self.targets {
             let Some(blob) = self.sim.blobs().get(&id).filter(|b| b.alive()) else { continue };

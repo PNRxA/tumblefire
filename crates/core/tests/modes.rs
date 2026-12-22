@@ -116,6 +116,16 @@ fn every_map_has_a_hill() {
             let on_it = map.spawns.iter().filter(|&&s| hill.contains(s)).count();
             assert!(on_it <= 2, "{name}: {on_it} spawns on the hill");
             spots.insert((hill.pos.x as i32, hill.pos.y as i32));
+            let under = hill.feet() + vec2(0.0, 0.7);
+            let doors: Vec<u16> =
+                map.plates.iter().flat_map(|p| &p.doors).map(|d| d.piece).collect();
+            for (i, s) in map.statics.iter().enumerate() {
+                let Shape::Box { half } = s.shape else { continue };
+                let d = under - s.pos;
+                let on = d.x.abs() < half.x && d.y.abs() < half.y;
+                let shaky = s.brick.is_some() || doors.contains(&(i as u16));
+                assert!(!(on && shaky), "{name}: the hill is on platform {i}");
+            }
         }
         println!("{name}: {spots:?}");
     }
@@ -514,7 +524,7 @@ fn soak_every_mode() {
     }
 }
 
-/// Wind, reversed gravity, water, belts, portals and crumbling floors, in every mode and under
+/// Wind, reversed gravity, water, belts, portals, crumbling floors and all kinds of machines, in every mode and under
 /// every mutator that changes the physics, with bots that also carry cards.
 #[test]
 fn special_maps_work_in_every_mode() {
@@ -527,8 +537,9 @@ fn special_maps_work_in_every_mode() {
         Mutators::LOW_GRAVITY | Mutators::GIANTS | Mutators::BIG_SHOVES,
     ];
     let special = |m: &MapDef| {
-        let odd = |s: &StaticDef| s.belt != 0.0 || s.crumble.is_some();
-        !m.zones.is_empty() || !m.portals.is_empty() || m.statics.iter().any(odd)
+        let odd = |s: &StaticDef| s.belt != 0.0 || s.crumble.is_some() || s.brick.is_some();
+        let machines = m.cannons.len() + m.beams.len() + m.magnets.len() + m.plates.len();
+        machines > 0 || !m.zones.is_empty() || !m.portals.is_empty() || m.statics.iter().any(odd)
     };
     let maps: Vec<MapDef> = maps::all().into_iter().filter(special).collect();
     assert!(maps.len() >= 5);

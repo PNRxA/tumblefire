@@ -11,7 +11,7 @@
 //! tumblefire-map 1
 //! name: Sunday Lunch
 //! edited: 1790000000
-//! code: TFM1-...
+//! code: TFM2-...        (or TFM1-..., from before there were cannons)
 //! thumbnail: (JPEG, base64url)
 //! ```
 
@@ -257,7 +257,7 @@ pub fn import_file(path: &Path) -> Result<MapDef, String> {
 pub fn import_code(text: &str) -> Result<MapDef, String> {
     maps::decode_share(text).map_err(|e| match e {
         ShareError::NotAMap => {
-            "That is not a map code. They start with TFM1- and are quite long.".to_string()
+            "That is not a map code. They start with TFM2- and are quite long.".to_string()
         }
         ShareError::OtherVersion => "That map is from another version of the game.".into(),
         ShareError::Damaged => "Part of that code is missing or changed. Copy all of it.".into(),

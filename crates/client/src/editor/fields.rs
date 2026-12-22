@@ -51,6 +51,29 @@ pub enum Id {
     Gravity,
     // portals
     Opening,
+    // breakable blocks
+    Returns,
+    Back,
+    // platforms that a button moves
+    Wired,
+    DoorX,
+    DoorY,
+    // buttons
+    Hold,
+    DoorTime,
+    // cannons
+    Swing,
+    Power,
+    // lasers
+    Length,
+    On,
+    Blinks,
+    Off,
+    // magnets
+    Pull,
+    Pushes,
+    Flips,
+    FlipTime,
     // joints
     JointKind,
     RopeLength,
@@ -174,6 +197,26 @@ fn of(map: &MapDef, item: Item) -> Vec<Field> {
             add(Id::OneWay, "Jump-through", Kind::Switch, Switch(s.one_way));
             let speed = number(-limits::BELT, limits::BELT, 0.1, "m/s");
             add(Id::Belt, "Belt speed", speed, Number(s.belt));
+            // One that a button moves does nothing else, and only one that stays can break.
+            if let Some((p, d)) = model::door_of(map, i) {
+                let to = map.plates[p].doors[d].offset;
+                let (w, h) = (map.half_size.x * 2.0, map.half_size.y * 2.0);
+                add(Id::Wired, "Has a button", Kind::Switch, Switch(true));
+                add(Id::DoorX, "Sideways", number(-w, w, 0.1, "m"), Number(to.x));
+                add(Id::DoorY, "Upwards", number(-h, h, 0.1, "m"), Number(-to.y));
+                return out;
+            }
+            if s.crumble.is_none() && s.motion.is_none() {
+                add(Id::Breaks, "Breakable", Kind::Switch, Switch(s.brick.is_some()));
+            }
+            if let Some(b) = s.brick {
+                add(Id::Health, "Health", number(1.0, 2000.0, 5.0, "hp"), Number(b.hp));
+                add(Id::Returns, "Comes back", Kind::Switch, Switch(b.back > 0.0));
+                if b.back > 0.0 {
+                    add(Id::Back, "Back after", number(1.0, 30.0, 0.5, "s"), Number(b.back));
+                }
+                return out;
+            }
             add(Id::Crumbles, "Crumbles", Kind::Switch, Switch(s.crumble.is_some()));
             if let Some(c) = s.crumble {
                 add(Id::CrumbleDelay, "Holds for", number(0.1, 5.0, 0.1, "s"), Number(c.delay));
@@ -220,6 +263,49 @@ fn of(map: &MapDef, item: Item) -> Vec<Field> {
             add(Id::LaunchAngle, "Towards", angle, degrees(heading(p.launch)));
         }
         Item::Spawn(_) => {}
+        Item::Cannon(i) => {
+            let c = &map.cannons[i];
+            add(Id::Angle, "Points", angle, degrees(rot));
+            add(Id::Swing, "Swings by", number(0.0, 90.0, 1.0, "°"), Number(c.swing.to_degrees()));
+            add(Id::Power, "Power", number(8.0, 36.0, 0.5, "m/s"), Number(c.power));
+            add(Id::Period, "Fires every", number(0.8, 6.0, 0.1, "s"), Number(c.period));
+            add(Id::Phase, "Head start", number(0.0, 100.0, 5.0, "%"), Number(c.phase * 100.0));
+        }
+        Item::Beam(i) => {
+            let b = &map.beams[i];
+            let longest = *limits::BEAM_LENGTH.end();
+            let length = number(0.5, longest, 0.1, "m");
+            add(Id::Length, "Length", length, Number(b.from.distance(b.to)));
+            add(Id::Angle, "Angle", angle, degrees(rot));
+            add(Id::Damage, "Damage", number(1.0, 200.0, 5.0, "hp"), Number(b.damage));
+            let spin = number(-limits::BEAM_SPIN, limits::BEAM_SPIN, 0.1, "/s");
+            add(Id::Spin, "Spins", spin, Number(b.spin));
+            add(Id::Blinks, "Blinks", Kind::Switch, Switch(b.off > 0.0));
+            if b.off > 0.0 {
+                add(Id::On, "On for", number(0.3, 20.0, 0.1, "s"), Number(b.on));
+                add(Id::Off, "Off for", number(1.0, 20.0, 0.1, "s"), Number(b.off));
+                add(Id::Phase, "Head start", number(0.0, 100.0, 5.0, "%"), Number(b.phase * 100.0));
+            }
+        }
+        Item::Magnet(i) => {
+            let m = &map.magnets[i];
+            add(Id::Radius, "Reach", number(1.0, 12.0, 0.1, "m"), Number(m.radius));
+            add(Id::Pull, "Strength", number(4.0, 45.0, 1.0, "m/s²"), Number(m.pull.abs()));
+            add(Id::Pushes, "Pushes away", Kind::Switch, Switch(m.pull < 0.0));
+            add(Id::Flips, "Changes", Kind::Switch, Switch(m.flip > 0.0));
+            if m.flip > 0.0 {
+                add(Id::FlipTime, "Every", number(1.0, 20.0, 0.5, "s"), Number(m.flip));
+                add(Id::Phase, "Head start", number(0.0, 100.0, 5.0, "%"), Number(m.phase * 100.0));
+            }
+        }
+        Item::Plate(i) => {
+            let p = &map.plates[i];
+            add(Id::Width, "Width", size(6.0), Number(p.half.x * 2.0));
+            add(Id::Height, "Thickness", size(6.0), Number(p.half.y * 2.0));
+            add(Id::Angle, "Angle", angle, degrees(rot));
+            add(Id::Hold, "Stays down", number(0.0, 15.0, 0.5, "s"), Number(p.hold));
+            add(Id::DoorTime, "They take", number(0.2, 5.0, 0.1, "s"), Number(p.travel));
+        }
         Item::Zone(i) => {
             let z = &map.zones[i];
             add(Id::Width, "Width", size(widest), Number(z.half.x * 2.0));
@@ -381,6 +467,18 @@ fn set_one(map: &mut MapDef, item: Item, id: Id, value: Value) {
             let (pos, rot) = model::pose(map, item);
             return model::rotate(map, &[item].into(), pos, v.to_radians() - rot);
         }
+        Id::Wired | Id::DoorX | Id::DoorY => {
+            let Item::Static(i) = item else { return };
+            let Some((p, d)) = model::door_of(map, i) else { return };
+            let doors = &mut map.plates[p].doors;
+            match id {
+                Id::DoorX => doors[d].offset.x = v,
+                Id::DoorY => doors[d].offset.y = -v,
+                _ if !on => drop(doors.remove(d)),
+                _ => {}
+            }
+            return;
+        }
         _ => {}
     }
     let (w, h) = ((id == Id::Width).then_some(v), (id == Id::Height).then_some(v));
@@ -415,6 +513,16 @@ fn set_one(map: &mut MapDef, item: Item, id: Id, value: Value) {
                 Id::Belt => s.belt = v,
                 Id::Crumbles => {
                     s.crumble = on.then_some(CrumbleDef { delay: 0.7, gone: 3.5 });
+                }
+                Id::Breaks => s.brick = on.then_some(BrickDef { hp: 120.0, back: 8.0 }),
+                Id::Health | Id::Returns | Id::Back => {
+                    if let Some(b) = &mut s.brick {
+                        match id {
+                            Id::Health => b.hp = v,
+                            Id::Back => b.back = v,
+                            _ => b.back = if on { 8.0 } else { 0.0 },
+                        }
+                    }
                 }
                 Id::CrumbleDelay | Id::CrumbleGone => {
                     if let Some(c) = &mut s.crumble {
@@ -472,6 +580,55 @@ fn set_one(map: &mut MapDef, item: Item, id: Id, value: Value) {
             }
         }
         Item::Spawn(_) => {}
+        Item::Cannon(i) => {
+            let c = &mut map.cannons[i];
+            match id {
+                Id::Swing => c.swing = v.to_radians(),
+                Id::Power => c.power = v,
+                Id::Period => c.period = v,
+                Id::Phase => c.phase = v / 100.0,
+                _ => {}
+            }
+        }
+        Item::Beam(i) => {
+            let b = &mut map.beams[i];
+            match id {
+                Id::Length => {
+                    let half = (b.to - b.from).normalize_or(vec2(1.0, 0.0)) * (v / 2.0);
+                    let mid = b.from.lerp(b.to, 0.5);
+                    (b.from, b.to) = (mid - half, mid + half);
+                }
+                Id::Damage => b.damage = v,
+                Id::Spin => b.spin = v,
+                Id::Blinks => b.off = if on { 2.0 } else { 0.0 },
+                Id::On => b.on = v,
+                Id::Off => b.off = v,
+                Id::Phase => b.phase = v / 100.0,
+                _ => {}
+            }
+        }
+        Item::Magnet(i) => {
+            let m = &mut map.magnets[i];
+            match id {
+                Id::Radius => m.radius = v,
+                Id::Pull => m.pull = v.copysign(m.pull),
+                Id::Pushes => m.pull = if on { -m.pull.abs() } else { m.pull.abs() },
+                Id::Flips => m.flip = if on { 5.0 } else { 0.0 },
+                Id::FlipTime => m.flip = v,
+                Id::Phase => m.phase = v / 100.0,
+                _ => {}
+            }
+        }
+        Item::Plate(i) => {
+            let p = &mut map.plates[i];
+            match id {
+                Id::Width => p.half.x = v / 2.0,
+                Id::Height => p.half.y = v / 2.0,
+                Id::Hold => p.hold = v,
+                Id::DoorTime => p.travel = v,
+                _ => {}
+            }
+        }
         Item::Zone(i) => {
             let z = &mut map.zones[i];
             match (id, &mut z.kind) {
@@ -556,6 +713,8 @@ pub fn title(map: &MapDef, sel: &Selection) -> String {
         Item::Static(i) => {
             let s = &map.statics[i];
             let name = match s {
+                _ if model::door_of(map, i).is_some() => "Door",
+                StaticDef { brick: Some(_), .. } => "Breakable block",
                 StaticDef { crumble: Some(_), .. } => "Crumbling platform",
                 StaticDef { motion: Some(m), .. } if m.period > 0.0 => "Moving platform",
                 StaticDef { belt, .. } if *belt != 0.0 => "Conveyor belt",
@@ -607,5 +766,9 @@ pub fn title(map: &MapDef, sel: &Selection) -> String {
             format!("{name} {}", i + 1)
         }
         Item::End(i, _) => format!("Portal {}", i + 1),
+        Item::Cannon(i) => format!("Cannon {}", i + 1),
+        Item::Beam(i) => format!("Laser {}", i + 1),
+        Item::Magnet(i) => format!("Magnet {}", i + 1),
+        Item::Plate(i) => format!("Button {}", i + 1),
     }
 }

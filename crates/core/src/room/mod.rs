@@ -319,6 +319,8 @@ impl Room {
             objective: self.objective(),
             gadgets: self.sim.gadget_states(),
             crumbles: self.sim.crumble_states(),
+            plates: self.sim.plate_states(),
+            bricks: self.sim.brick_states(),
         }
     }
 

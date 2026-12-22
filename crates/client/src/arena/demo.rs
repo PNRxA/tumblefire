@@ -166,7 +166,7 @@ impl Demo {
     }
 
     fn dress_snapshot(&mut self, s: &mut Snapshot) {
-        const STATUS: [StatusFlags; 8] = [
+        const STATUS: [StatusFlags; 9] = [
             StatusFlags::empty(),
             StatusFlags::POISONED,
             StatusFlags::BURNING,
@@ -174,6 +174,7 @@ impl Demo {
             StatusFlags::STUNNED,
             StatusFlags::ENRAGED,
             StatusFlags::SHIELDED,
+            StatusFlags::MARKED,
             StatusFlags::LOW_GRAVITY.union(StatusFlags::REGENERATING),
         ];
         if !self.calm {
@@ -182,7 +183,7 @@ impl Demo {
                 self.bullets.insert(b.id, b.kind);
             }
             for p in &mut s.players {
-                p.status = STATUS[(p.id as u32 + self.tick / 240) as usize % 8];
+                p.status = STATUS[(p.id as u32 + self.tick / 240) as usize % 9];
             }
         }
         if self.closing {
@@ -239,7 +240,7 @@ impl Backend for Demo {
     }
 }
 
-/// Every kind of shape, surface, prop, joint, pad, hazard, zone and portal.
+/// Every kind of element.
 fn map(theme: Theme) -> MapDef {
     use PropKind::*;
     let prop = |kind, shape, x: f32, y: f32| PropDef::new(kind, shape, vec2(x, y));
@@ -267,6 +268,9 @@ fn map(theme: Theme) -> MapDef {
         StaticDef::block(-13.8, 7.1, 1.4, 0.4).rotated(FRAC_PI_4 / 2.0),
         StaticDef::block(-5.6, -3.4, 3.0, 0.5).one_way().crumbling(0.7, 3.0),
         StaticDef::block(6.0, -2.0, 4.0, 0.6).belt(2.5),
+        StaticDef::block(3.4, 6.7, 1.2, 1.2).brick(60.0, 5.0),
+        StaticDef::block(3.4, 5.5, 1.2, 1.2).brick(60.0, 5.0),
+        StaticDef::block(9.6, -6.6, 3.0, 0.5),
     ];
     let boulder: Vec<Vec2> = (0..8)
         .map(|i| Vec2::from_angle(i as f32 * TAU / 8.0) * (0.62 + 0.12 * (i as f32 * 2.3).sin()))
@@ -394,6 +398,38 @@ fn map(theme: Theme) -> MapDef {
                 PortalEnd { pos: vec2(14.6, -4.4), facing: PI },
             ],
             half: 1.1,
+        }],
+        cannons: vec![CannonDef {
+            pos: vec2(-12.4, 5.4),
+            facing: -1.0,
+            swing: 0.4,
+            period: 1.6,
+            phase: 0.0,
+            power: 22.0,
+        }],
+        beams: vec![BeamDef {
+            from: vec2(-9.4, 7.2),
+            to: vec2(-9.4, -8.0),
+            on: 1.2,
+            off: 2.4,
+            phase: 0.0,
+            spin: 0.0,
+            damage: 20.0,
+        }],
+        magnets: vec![MagnetDef {
+            pos: vec2(-2.0, -6.4),
+            radius: 2.6,
+            pull: 26.0,
+            flip: 3.0,
+            phase: 0.0,
+        }],
+        plates: vec![PlateDef {
+            pos: vec2(8.0, 7.18),
+            half: vec2(0.8, 0.12),
+            rot: 0.0,
+            hold: 1.0,
+            travel: 0.8,
+            doors: vec![DoorDef { piece: 18, offset: vec2(0.0, 3.0) }],
         }],
         spawns: [
             (-7.0, 6.0),

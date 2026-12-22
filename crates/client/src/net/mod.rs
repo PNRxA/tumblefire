@@ -13,6 +13,7 @@ pub use remote::Remote;
 
 use tumblefire_core::protocol::{ClientMsg, ServerMsg};
 
+#[expect(clippy::large_enum_variant, reason = "nearly all of them are snapshots")]
 pub enum NetEvent {
     Message(ServerMsg),
     /// A round trip took this many milliseconds.

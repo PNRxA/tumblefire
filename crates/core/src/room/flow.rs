@@ -67,7 +67,11 @@ impl Room {
         let brief = self.brief();
         let arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props)
             .with_brief(brief)
-            .without_crumbled(&self.sim.crumble_states());
+            .with_state(
+                &self.sim.crumble_states(),
+                &self.sim.plate_states(),
+                &self.sim.brick_states(),
+            );
         let mut inputs = vec![];
         for (&id, member) in &mut self.members {
             if let (Some(bot), Some(blob)) = (&mut member.bot, self.sim.blobs().get(&id)) {

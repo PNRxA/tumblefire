@@ -16,7 +16,7 @@
 //!
 //! * `mode=last|hill|potato|stock`, `teams=2`, `points=3`, `mutators=<bits>`, `fill=4`, `ff`
 //! * `bots=beginner,expert`: places these bots
-//! * `map=<slug or TFM1-...>`: plays only that
+//! * `map=<slug or TFM2-...>`: plays only that
 
 use std::time::Duration;
 use tokio::time::{Instant, interval};
@@ -58,7 +58,7 @@ fn change(s: &mut RoomSettings, key: &str, value: &str) -> anyhow::Result<()> {
         "mutators" => s.mutators = Mutators::from_bits_truncate(value.parse()?),
         "fill" => s.bot_fill = value.parse()?,
         "ff" => s.friendly_fire = true,
-        "map" if value.starts_with("TFM1-") => {
+        "map" if value.starts_with("TFM") => {
             let map = maps::decode_share(value).map_err(|e| anyhow::anyhow!("{e}"))?;
             (s.maps, s.custom_maps) = (vec![], vec![map]);
         }

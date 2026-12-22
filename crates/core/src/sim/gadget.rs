@@ -225,7 +225,8 @@ impl Sim {
                 (0..n).map(move |i| moon(id, centre, blob.stats.radius, i, n, self.tick as f64))
             })
             .filter_map(|at| Some((meets(b.pos, b.vel, time, at, MOON_RADIUS + b.radius)?, None)));
-        decoys.chain(moons).min_by(|x, y| x.0.total_cmp(&y.0))
+        let beams = self.meets_beam(b.pos, b.vel, b.radius, time).map(|t| (t, None));
+        decoys.chain(moons).chain(beams).min_by(|x, y| x.0.total_cmp(&y.0))
     }
 }
 

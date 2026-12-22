@@ -1,6 +1,6 @@
 # Cards
 
-72 cards, printed by `cargo run -p tumblefire-core --example catalog > docs/cards.md`.
+100 cards, printed by `cargo run -p tumblefire-core --example catalog > docs/cards.md`.
 Copies of a card stack, up to the number given.
 
 ## Common
@@ -31,6 +31,21 @@ Copies of a card stack, up to the number given.
 | **Contrary Rounds**<br>*Gravity said down. They took that personally.* | +25% damage | Bullets fall upwards | 1 |
 | **Big Breath**<br>*In through the nose, out through everyone.* | +35% pulse size<br>+35% pulse force | +10% pulse cooldown | 3 |
 | **Quick Exhale**<br>*Huff. Puff. Repeat.* | -35% pulse cooldown |  | 3 |
+| **Group Hug**<br>*Consent was implied.* | Pulse gives you 12 health<br>Allies in range get three times that |  | 2 |
+| **Tow Rope**<br>*Attached to the nearest mistake.* | Pulse reels you in to the nearest ally or loose thing<br>-20% pulse cooldown |  | 2 |
+| **Get Well Card**<br>*Signed by everyone. Delivered at speed.* | +20% damage<br>Bullets give allies 15 health instead |  | 2 |
+| **Air Mail**<br>*No signature required on landing.* | +40% damage for shots fired in mid-air |  | 2 |
+| **Couch Cannon**<br>*Peak performance, horizontally.* | +60% damage for shots fired standing still |  | 2 |
+| **Mullet**<br>*Business in front, bullets in the back.* | +1 bullet out of the back of your gun<br>+15% damage<br>-50% recoil |  | 2 |
+| **Drunk Bee**<br>*It knows where it is going. Roughly.* | +35% damage<br>+30% bullet size | Bullets weave about | 2 |
+| **Demolition Permit**<br>*Stamped, dated, on fire.* | x3 damage to props and breakable blocks<br>+15% damage |  | 2 |
+| **Welding Mask**<br>*Now you can stare at it.* | -50% damage from lava, saws, spikes and lasers<br>+20% health |  | 2 |
+| **Tin Foil Hat**<br>*They laughed. Then the magnets came on.* | Wind, magnets and odd gravity leave you alone<br>+25% health |  | 1 |
+| **Cactus Hug**<br>*Free hugs. No refunds.* | Touching somebody does 18 damage<br>+15% health |  | 2 |
+| **Late Bloomer**<br>*Give it a minute. Then duck.* | +50% damage<br>Bullets keep speeding up | -35% bullet speed | 1 |
+| **Opening Act**<br>*The rest of the show is just reloading.* | +90% damage for the first bullet in the magazine |  | 2 |
+| **Old Score**<br>*Kept in a little book. In pen.* | +45% damage to whoever last hurt you |  | 2 |
+| **Low Blow**<br>*Technically still inside the rules.* | +50% damage to anybody below 40% health |  | 2 |
 
 ## Uncommon
 
@@ -47,7 +62,7 @@ Copies of a card stack, up to the number given.
 | **Bad Landing**<br>*Their head broke your fall. And vice versa.* | Landing on somebody deals up to 45 damage<br>You bounce off them<br>+25% jump height |  | 2 |
 | **Pet Moon**<br>*House-trained. Mostly.* | +1 small moon that circles you and eats bullets |  | 3 |
 | **Gravel Mouth**<br>*Why spit one when you can spit five?* | +4 pellets | -75% damage each<br>Wide spread | 1 |
-| **Hiccups**<br>*Excuse m- excuse m- excuse me.* | +2 free follow-up shots per trigger pull | -50% damage<br>-20% fire rate | 2 |
+| **Hiccups**<br>*Excuse m- excuse m- excuse me.* | +2 free follow-up shots per trigger pull | -55% damage<br>-30% fire rate | 2 |
 | **Last Word**<br>*And another thing!* | Last bullet deals +150% damage | -1 ammo | 2 |
 | **Potholes**<br>*The council has been informed.* | Reloading leaves a mine behind (40 damage, at most 3) | +10% reload time | 2 |
 | **Hot Sauce**<br>*Goes on everything. Everything.* | Hits burn for 18 damage over 3 s | -15% damage | 3 |
@@ -73,6 +88,17 @@ Copies of a card stack, up to the number given.
 | **Understudy**<br>*Knows all your lines. Bursts into tears.* | Pulse leaves a decoy that stops a bullet and blows up<br>The blast deals 35 damage |  | 2 |
 | **Snack Break**<br>*Defeat tastes like chicken.* | Kills heal 40% health<br>Kills refill your ammo |  | 2 |
 | **Victory Lap**<br>*Somebody play the music.* | Kills grant 4 s of +30% speed, damage and fire rate |  | 2 |
+| **Umbrella Policy**<br>*Covers everything except acts of you.* | Pulse shields you against 16 damage<br>Allies in range as well |  | 2 |
+| **Campfire Stories**<br>*And then the crate said: I AM the floor.* | Regain 2.5 health per second, always<br>Allies within 4 m get three times that |  | 2 |
+| **Cow Launcher**<br>*The cows are fine. The cows are up there.* | Hits throw people upwards at 6 m/s<br>+15% damage |  | 2 |
+| **Butterfingers**<br>*Theirs, not yours. For once.* | Hits knock 1 bullet out of their gun<br>+10% damage |  | 2 |
+| **Pickpocket**<br>*It was falling out anyway.* | Hits put a bullet back into your gun<br>+1 ammo |  | 1 |
+| **Frequent Flyer**<br>*Your seat is also a flotation cannon.* | Pads, portals and cannons fill your gun<br>They also give you 2.5 s of fury<br>+15% speed |  | 2 |
+| **Drum Solo**<br>*Nobody asked. Everybody ducked.* | Pulse fills your gun<br>-10% pulse cooldown |  | 1 |
+| **Static Cling**<br>*Shocking what sticks to people.* | Hits jump to somebody close for 40% of the damage<br>+10% damage |  | 2 |
+| **Sticky Note**<br>*KICK ME, but in nice handwriting.* | Whoever you hit takes 25% more damage for 3 s<br>From everybody |  | 2 |
+| **Cold Shoulder**<br>*It is not you. It is also you.* | Pulse slows whoever it hits by 35%<br>+20% pulse size |  | 2 |
+| **Wet Soap**<br>*Clean getaway. Very clean.* | 15% of bullets slide right off you |  | 2 |
 
 ## Rare
 
@@ -89,3 +115,5 @@ Copies of a card stack, up to the number given.
 | **Tunnel Vision**<br>*Walls are a matter of opinion.* | Bullets fly through walls | -15% damage<br>-15% bullet speed | 1 |
 | **Special Delivery**<br>*Signature not required.* | Pulse launches a crate at your crosshair<br>Your flying props deal +25% damage |  | 1 |
 | **Everything Bagel**<br>*A bit of this, a bit of that, a lot of seeds.* | +15% health<br>+15% damage<br>+10% speed<br>+10% fire rate<br>+1 ammo<br>+10% pulse size |  | 2 |
+| **Coin Flip**<br>*Heads you win. Tails, also somebody wins.* | Half of your shots do 2.4 times the damage | The other half does a fifth | 1 |
+| **Self-Checkout**<br>*Unexpected organ in the bagging area.* | +80% damage | Every shot costs you 3 health | 2 |

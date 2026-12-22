@@ -127,6 +127,7 @@ pub struct Predictor {
     pub shots: Shots,
     /// Platforms giving way in the present, if that is where the blob is shown.
     crumbles: Option<Vec<CrumbleState>>,
+    plates: Vec<PlateState>,
     pub stats: Diagnostics,
 }
 
@@ -188,6 +189,7 @@ impl Predictor {
             already_shown: VecDeque::new(),
             shots: Shots::default(),
             crumbles: None,
+            plates: vec![],
             stats: Diagnostics::default(),
         };
         p.fill();
@@ -490,6 +492,10 @@ impl Predictor {
     pub fn crumbles(&self) -> Option<&[CrumbleState]> {
         self.crumbles.as_deref()
     }
+    /// Buttons, at the same time.
+    pub fn plates(&self) -> Option<&[PlateState]> {
+        self.crumbles.as_ref().map(|_| &self.plates[..])
+    }
 
     /// Replaces what the view has about the local blob, and whatever it touches.
     pub fn apply(&mut self, frame: &mut Frame, view: &View, dt: f64) {
@@ -548,6 +554,7 @@ impl Predictor {
         }
 
         self.crumbles = Some(self.sim.crumble_states());
+        self.plates = self.sim.plate_states();
         let (a, b) = self.latest().expect("there is a place");
         p.vel = a.vel().lerp(b.vel(), self.fraction());
         if let Some(s) = self.sim.player_states().into_iter().find(|s| s.id == self.me) {
@@ -604,6 +611,7 @@ fn predictable(event: &GameEvent, me: PlayerId) -> bool {
         | GameEvent::ShotFired { id, .. }
         | GameEvent::DryFire { id }
         | GameEvent::BouncePadUsed { id: Some(id), .. }
+        | GameEvent::CannonFired { id: Some(id), .. }
         | GameEvent::Teleported { id: Some(id), .. } => id == me,
         _ => false,
     }

@@ -32,6 +32,22 @@ fn worst_case_tick_with_gadgets() {
     crowd(low_tide, cards, 80, 12);
 }
 
+/// The busiest of the maps with machines, and all that the third wave of cards adds to every hit.
+#[test]
+fn worst_case_tick_with_machines() {
+    let cards = |s: &mut Stats| {
+        for card in CARDS.iter().filter(|c| (74..=101).contains(&c.id.0)) {
+            (0..card.max_stacks).for_each(|_| (card.apply)(s));
+        }
+        (s.fire_interval, s.damage, s.pulse_cooldown, s.toll) = (0.1, 1.0, 0.5, 0.0);
+    };
+    for name in ["Sugar Rush", "Night Shift", "Pressing Matters"] {
+        let map = maps::all().iter().position(|m| m.name == name).expect("exists");
+        print!("{name}: ");
+        crowd(map, cards, 40, 3);
+    }
+}
+
 fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
     let mut stats = Stats {
         fire_interval: 0.1,

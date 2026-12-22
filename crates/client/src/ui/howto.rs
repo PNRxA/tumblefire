@@ -219,9 +219,9 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         for i in 0..14 {
             let a = i as f32 / 14.0 * TAU + time() * 0.2;
-            let at = v2(500.0, 170.0);
+            let at = v2(500.0, 186.0);
             let (l, r) = (V2::from_angle(a), V2::from_angle(a + TAU / 28.0));
-            pen.poly(&[at, at + l * 170.0, at + r * 170.0], rgb(PANEL_HI).with_alpha(0.6));
+            pen.poly(&[at, at + l * 128.0, at + r * 128.0], rgb(PANEL_HI).with_alpha(0.6));
         }
         let pose = Pose { cheer: Some(time()), ..Default::default() };
         blob(pen, v2(500.0, 186.0), 70.0, s.mirror(), pose);

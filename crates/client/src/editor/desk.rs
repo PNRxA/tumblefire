@@ -722,7 +722,7 @@ impl Desk {
 }
 
 /// Tools with a key of their own, besides the number of their group.
-pub const SHORTCUTS: [(Tool, Key); 13] = [
+pub const SHORTCUTS: [(Tool, Key); 14] = [
     (Tool::Make(Make::Block), Key::B),
     (Tool::Make(Make::Ledge), Key::L),
     (Tool::Make(Make::Slope), Key::S),
@@ -736,6 +736,7 @@ pub const SHORTCUTS: [(Tool, Key); 13] = [
     (Tool::Link(Link::Pin), Key::N),
     (Tool::Link(Link::Rope), Key::E),
     (Tool::Link(Link::Glue), Key::U),
+    (Tool::Link(Link::Wire), Key::W),
 ];
 
 pub fn shortcut(tool: Tool) -> Option<String> {

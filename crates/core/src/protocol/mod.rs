@@ -33,7 +33,7 @@ use crate::Vec2;
 use crate::cards::CardId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 16;
 /// Upper bound on an encoded `ClientMsg`, except for [`ClientMsg::SetSettings`]
@@ -171,6 +171,7 @@ pub struct InputFrame {
 // ---------------------------------------------------------------- server -> client
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(clippy::large_enum_variant, reason = "nearly all messages are snapshots")]
 pub enum ServerMsg {
     /// Must stay the first variant with this layout: it is how other versions learn they are
     /// incompatible. The connection closes after an error, except for `BadRequest`.
