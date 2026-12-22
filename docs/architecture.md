@@ -21,6 +21,9 @@ server uses exactly one input per tick, from a small queue (`room/inputs.rs`), w
 this exact. Anything new that moves a blob must be in `Sim::step`, and if it has a memory, in
 `OwnState`; `cargo test -p tumblefire-client feel` notices if it is not.
 
+A player who leaves keeps a ghost in the room (`room/ghosts.rs`) for `Timing::rejoin_grace`, with
+score, statistics and cards. The private token from the first welcome turns it back into a player.
+
 - **Protocol**: `crates/core/src/protocol/`. One postcard-encoded message per binary frame. The
   rules are at the top of `mod.rs`. Bump `PROTOCOL_VERSION` with any change to those types.
 - **Units**: metres, seconds, radians; y points down; the 32 x 18 m arena is centred on the origin

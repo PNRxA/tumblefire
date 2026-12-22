@@ -51,10 +51,12 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--autoplay` | let a bot play for you |
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |
 | `--net-debug` | numbers about connection and prediction, on screen and once per second in the log |
-| `--no-prediction` | show your blob as the server reports it (also in the settings: "Instant controls") |
-| `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
+| `--no-prediction` | show your blob as the server reports it (also in the settings: *Instant controls*) |
+| `--fx-demo[=<map>][,cards\|absurd]` | offline match on a map with one of everything, plus staged effects; or a real map by name, on which `cards` and `absurd` hand out few or far too many cards (all options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
 | `--quit-after=<s>` | quit after this long |
+
+With `TUMBLEFIRE_LOG_AUDIO=1` in the environment, the client logs every sound it plays.
 
 `scripts/screenshot.sh out.png [client options]` takes a screenshot on a virtual display (needs
 `xvfb`).

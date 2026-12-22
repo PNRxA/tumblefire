@@ -59,6 +59,8 @@ GitHub login). Or [build it yourself](#build-it).
 - **Late?** You drop in from the sky, unless the round is nearly over. If the others have cards
   already, you get to choose as many as they have (the median, to be exact), in the middle of the
   fight if you like.
+- **Disconnected?** Come back to the same room within 90 seconds and you have your score and cards
+  again. If you left in the middle of a round, you wait for the next one.
 - **Bots** fill rooms up to three players by default. The host of a room changes that in the pause
   menu, down to none.
 
@@ -70,6 +72,11 @@ Server**, such as `ws://203.0.113.5:7777` or `wss://play.example.com`. Then:
 - **Quick Play** joins the fullest public room, or opens one.
 - **New Room** opens a private one. Give friends the code shown in the pause menu.
 - **Join Code** gets them in.
+
+The first start makes up a name for you; change it in the menu. Namesakes in a room get a number.
+
+Your own blob reacts at once, whatever the connection; the server has the last word. If you would
+rather see exactly what the server sees, turn off *Instant controls* in the settings.
 
 To run a server, take `tumblefire-server` from the releases page, or Docker:
 

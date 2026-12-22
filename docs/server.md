@@ -29,6 +29,9 @@ The image is for x86_64. On other machines, build it there.
 | `--max-connections` | `TUMBLEFIRE_MAX_CONNECTIONS` | 2000 | |
 | | `RUST_LOG` | `tumblefire_server=info` | log filter |
 
+A room outlives its last player by up to 90 seconds, paused, so that people who lost their
+connection find it again. Until then it counts towards `--max-rooms`.
+
 SIGINT and SIGTERM shut it down cleanly: players are told, then the process exits with 0. There is
 no persistent state.
 

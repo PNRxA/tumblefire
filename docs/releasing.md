@@ -30,8 +30,9 @@ git tag v0.2.0 && git push origin v0.2.0
 The workflow refuses a tag that does not match the version. If the protocol changed since the last
 release, `PROTOCOL_VERSION` must have changed too, or old clients will talk nonsense to new servers.
 
-GitHub is sometimes short of macOS machines, and gives up on a job after a while. Nothing is
-published then; use *Re-run failed jobs* on the run's page.
+GitHub is sometimes short of macOS machines and gives up on a job after a while. If that hits the
+macOS build, nothing is published: use *Re-run failed jobs* on the run's page. If it hits only the
+trial on Apple silicon, the release goes ahead without it.
 
 After the very first release, check that the container image is public: GitHub may create new
 packages as private (package page > Package settings > Change visibility).

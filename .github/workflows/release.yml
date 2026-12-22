@@ -216,9 +216,8 @@ jobs:
                 -- "${shot[@]}" --shot="$PWD/shot.png"
               ;;
             Windows)
-              game/tumblefire.exe "${options[@]}" --log-file shot.log \
+              game/tumblefire.exe "${options[@]}" \
                 -- "${shot[@]}" --shot="$(cygpath -m "$PWD")/shot.png"
-              cat shot.log
               ;;
             macOS)
               game/Tumblefire.app/Contents/MacOS/Tumblefire "${options[@]}" \
@@ -272,7 +271,11 @@ jobs:
           done
 
   publish:
-    needs: [build, try, image]
+    needs: [build, package, try, image]
+    # `try` counts as cancelled if GitHub had no Mac to spare; only a failure stops a release.
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.package.result == 'success' &&
+      needs.image.result == 'success' && needs.try.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
