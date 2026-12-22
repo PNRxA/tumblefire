@@ -253,7 +253,13 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
         let w = pen.width(&name, style) + 66.0;
         // Narrow entries sit close to the edge of the screen.
         let x = spot.x.clamp(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
-        pen.at(v2(x, spot.y + down), 0.0, v2(grow, grow), |pen| {
+        let y = spot.y + down;
+        // Who knocked out whom is news by now.
+        let rows = hud.feed.len() as f32 * 46.0;
+        if rows > 0.0 && x + w / 2.0 > W - 400.0 && y + 22.0 > 133.0 && y - 22.0 < 133.0 + rows {
+            continue;
+        }
+        pen.at(v2(x, y), 0.0, v2(grow, grow), |pen| {
             let r = rect(-w / 2.0, -22.0, w, 44.0);
             pen.note(r, rgb(PAPER));
             cards::chip(pen, reveal.card, v2(-w / 2.0 + 25.0, 0.0), 32.0, 1);

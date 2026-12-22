@@ -123,9 +123,10 @@ pub fn notices(layer: &Layer, terrain: &Terrain, theme: Theme, fonts: &Fonts) {
         let shift = (hash(next as u32 * 7) - 0.5) * (room - width - 20.0).max(0.0);
         let at = v2((left + right) * 0.5, (top + low) * 0.5 + if wall { 0.0 } else { 9.0 });
         let at = at + dir(rot) * shift;
-        // Not across an edge, nor below the panels in the corners.
+        // Not across an edge, nor below the panels in the corners and the line between them.
         let frame = Xf::new(at, rot).all(&rect_points(v2(0.0, 0.0), v2(width, size) * 0.5));
-        let covered = at.x.abs() + width * 0.5 > arena.x - 400.0 && at.y > 400.0;
+        let (near, far) = (at.x.abs() - width * 0.5, at.x.abs() + width * 0.5);
+        let covered = far > arena.x - 400.0 && at.y > 400.0 || near < 230.0 && at.y > 430.0;
         if covered || frame.iter().any(|&q| distance_to(&outline, q).0 > -8.0) {
             continue;
         }
