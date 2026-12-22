@@ -180,6 +180,10 @@ pub enum GameEvent {
         id: PlayerId,
         pos: QVec,
     },
+    /// Pulled the trigger with nothing to fire, i.e. while reloading.
+    DryFire {
+        id: PlayerId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

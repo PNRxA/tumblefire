@@ -390,7 +390,7 @@ fn shout(size: f32) -> Text {
 }
 
 fn banner(pen: &mut Pen, hud: &HudState) {
-    let Some(b) = &hud.banner else { return };
+    let Some(b) = hud.banner.as_ref().filter(|b| b.age >= 0.0) else { return };
     let (age, left) = (b.age as f32, (b.life - b.age) as f32);
     let open = smooth(age / 0.22).min(smooth(left / 0.25));
     match &b.kind {

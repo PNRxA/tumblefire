@@ -10,6 +10,9 @@ const FEED_LIFE: f64 = 6.0;
 const FEED_MAX: usize = 6;
 const TOAST_LIFE: f64 = 4.5;
 const TOAST_MAX: usize = 5;
+/// The last knock-out of a round gets a moment to itself (slow motion, close-up) before the result
+/// is announced.
+const FINALE_SECONDS: f64 = 0.85;
 pub const REVEAL_LIFE: f64 = 2.6;
 /// If the room does not react to a choice within this time, let the player choose again.
 const PICK_PATIENCE: f64 = 3.0;
@@ -74,6 +77,7 @@ pub enum BannerKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Banner {
     pub kind: BannerKind,
+    /// Negative while it is still waiting for its moment.
     pub age: f64,
     pub life: f64,
 }
@@ -216,9 +220,9 @@ impl HudState {
 
     /// Whether the offer deserves the whole screen: nobody is fighting.
     pub fn picking_fullscreen(&self) -> bool {
-        self.offer.as_ref().is_some_and(|o| {
-            !o.offer.catch_up || matches!(self.phase.phase, Phase::CardPick | Phase::RoundEnd)
-        })
+        self.offer
+            .as_ref()
+            .is_some_and(|o| !o.offer.catch_up || self.phase.phase == Phase::CardPick)
     }
     /// Whether to show who is still choosing (you are not).
     pub fn waiting_for_picks(&self) -> bool {
@@ -261,7 +265,19 @@ impl HudState {
             *left = (*left - dt).max(0.0);
         }
         if let Some(b) = &mut self.banner {
+            let waiting = b.age < 0.0;
             b.age += dt;
+            if waiting && b.age >= 0.0 {
+                match &b.kind {
+                    BannerKind::RoundWon { who, .. } if who.id == self.you => {
+                        self.sounds.push("round_win");
+                    }
+                    BannerKind::RoundWon { .. } | BannerKind::Draw => {
+                        self.sounds.push("round_lose");
+                    }
+                    _ => {}
+                }
+            }
         }
         self.banner = self.banner.take().filter(|b| b.age < b.life);
         self.feed.iter_mut().for_each(|k| k.age += dt);
@@ -395,8 +411,8 @@ impl HudState {
                         (r.score, r.kills, r.deaths) = (s.score, s.kills, s.deaths);
                     }
                 }
-                let won = standings.first().is_some_and(|s| s.id == self.you);
-                self.sounds.push(if won { "match_victory" } else { "round_lose" });
+                // No more picks this match. The fanfare is music, see `cues`.
+                self.offer = None;
             }
             GameEvent::MatchReset => {
                 for r in self.roster.values_mut() {
@@ -479,8 +495,7 @@ impl HudState {
             }
             None => BannerKind::Draw,
         };
-        self.show(kind, 4.0);
-        self.sounds.push(if winner == Some(self.you) { "round_win" } else { "round_lose" });
+        self.banner = Some(Banner { kind, age: -FINALE_SECONDS, life: 4.0 });
     }
 
     fn card_picked(&mut self, id: PlayerId, card: CardId, auto: bool) {
@@ -723,6 +738,30 @@ mod tests {
             h.apply(&phase(Phase::Countdown, 1));
             assert!(h.result.is_none() && h.roster.values().all(|r| r.score == 0));
         }
+    }
+
+    #[test]
+    fn the_result_waits_for_the_last_knock_out() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&phase(Phase::RoundEnd, 2));
+        h.apply(&GameEvent::RoundEnded { winner: Some(1), scores: vec![(1, 1)] });
+        h.update(FINALE_SECONDS * 0.5);
+        assert!(h.banner.as_ref().unwrap().age < 0.0 && h.sounds.is_empty());
+        h.update(FINALE_SECONDS);
+        assert!(h.banner.as_ref().unwrap().age > 0.0);
+        assert_eq!(h.sounds, ["round_win"]);
+    }
+
+    /// The room withdraws catch-up offers when the match is over, without saying so.
+    #[test]
+    fn offers_end_with_the_match() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&offer(1, true, 1));
+        h.apply(&phase(Phase::RoundEnd, 2));
+        assert!(h.offer.is_some() && !h.picking_fullscreen(), "the result is worth seeing");
+        h.apply(&phase(Phase::MatchEnd, 2));
+        h.apply(&GameEvent::MatchEnded { standings: vec![] });
+        assert_eq!(h.offer, None);
     }
 
     #[test]

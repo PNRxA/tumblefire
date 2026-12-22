@@ -27,7 +27,7 @@ use crate::Vec2;
 use crate::cards::CardId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 16;
 /// Upper bound on an encoded `ClientMsg`; servers may drop anything larger.

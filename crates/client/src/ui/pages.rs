@@ -736,7 +736,8 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let now = {
                 let s = c.shared.borrow();
                 let hud = s.hud.as_ref().filter(|h| h.hosting());
-                hud.map(|h| (h.room.bot_fill, h.room.max_players))
+                // One place stays free for whoever comes next.
+                hud.map(|h| (h.room.bot_fill, h.room.max_players.saturating_sub(1)))
             };
             if let Some((n, max)) = now {
                 c.act(Action::SetBotFill(n.saturating_add_signed(d).min(max)));

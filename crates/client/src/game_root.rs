@@ -395,8 +395,8 @@ impl GameRoot {
                 self.ui().back();
             }
             Action::Retry => {
-                if let Some(target) = self.flow.target().cloned() {
-                    self.start(target);
+                if let Some(target) = self.flow.retry() {
+                    self.connect(target);
                 }
             }
             Action::Leave => {

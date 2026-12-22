@@ -24,6 +24,8 @@ const CROSSFADE_SECONDS: f32 = 0.9;
 const DUCKED: f32 = 0.55;
 /// Announcements that have waited longer than this are no news any more.
 const STALE_SECONDS: f64 = 1.4;
+/// Set this environment variable to have everything that is played printed.
+const LOG_VARIABLE: &str = "TUMBLEFIRE_LOG_AUDIO";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
@@ -94,6 +96,7 @@ pub struct Audio {
     duck: f32,
     time: f64,
     seed: u32,
+    log: bool,
 }
 
 /// A looping track with a fader.
@@ -144,6 +147,13 @@ impl Audio {
             duck: 1.0,
             time: 1.0,
             seed: 0x5eed,
+            log: std::env::var_os(LOG_VARIABLE).is_some(),
+        }
+    }
+
+    fn log(&self, what: &str, id: &str) {
+        if self.log {
+            godot_print!("audio {:8.2} {what} {id}", self.time);
         }
     }
 
@@ -163,6 +173,7 @@ impl Audio {
         if gain < 0.02 || self.time - self.sounds[index].last_time < REPEAT_SECONDS {
             return;
         }
+        self.log("play", id);
         let (r1, r2) = (self.random(), self.random());
         let sound = &mut self.sounds[index];
         let n = sound.streams.len();
@@ -206,6 +217,7 @@ impl Audio {
     /// waits for the current one to finish, unless that takes too long.
     pub fn say(&mut self, id: &str, priority: u8) {
         let Some(&index) = self.ids.get(id) else { return };
+        self.log("say", id);
         if self.waiting.is_some_and(|w| w.1 > priority) {
             return;
         }
@@ -232,9 +244,14 @@ impl Audio {
             Music::Victory => "music_victory",
         };
         self.start_track(id);
+        if track == Music::Victory {
+            // A fanfare opens with a bang, not a fade.
+            self.decks[0].level = self.decks[0].target;
+        }
     }
 
     fn start_track(&mut self, id: &str) {
+        self.log("music", id);
         self.decks.swap(0, 1);
         self.decks[1].target = 0.0;
         self.decks[0].player.stop();

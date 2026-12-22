@@ -16,6 +16,8 @@ const FAST_FALL_SPEED: f32 = 26.0;
 const DROP_TICKS: u32 = 12;
 /// Ticks between the volleys of a burst.
 const BURST_INTERVAL: u32 = 5;
+/// Ticks between two reports of an empty gun.
+const DRY_FIRE_TICKS: u32 = 12;
 /// Steering that is left while staggering, share, and how long a shove of 1 m/s lasts.
 const STAGGER_CONTROL: f32 = 0.15;
 const STAGGER_TICKS_PER_SPEED: f32 = 1.6;
@@ -69,6 +71,8 @@ pub struct Blob {
     burst_wait: u32,
     /// Damage multiplier of the rest of the burst.
     burst_power: f32,
+    /// Ticks until the next [`GameEvent::DryFire`].
+    dry_wait: u32,
 
     grounded: bool,
     /// Velocity of whatever it stands on.
@@ -114,6 +118,7 @@ impl Blob {
             burst_left: 0,
             burst_wait: 0,
             burst_power: 1.0,
+            dry_wait: 0,
             grounded: false,
             ground_vel: Vec2::ZERO,
             drop_ticks: 0,
@@ -310,6 +315,7 @@ impl Sim {
 
         blob.shield_ticks = blob.shield_ticks.saturating_sub(1);
         blob.jump_lockout = blob.jump_lockout.saturating_sub(1);
+        blob.dry_wait = blob.dry_wait.saturating_sub(1);
         blob.fire_cooldown = (blob.fire_cooldown - DT).max(-DT);
         blob.pulse_cooldown = (blob.pulse_cooldown - DT).max(0.0);
         blob.aim = (blob.input.aim.get() - pos).normalize_or(Vec2::from_angle(blob.aim)).angle();
@@ -427,6 +433,10 @@ impl Sim {
                 blob.burst_left -= 1;
                 blob.burst_wait = BURST_INTERVAL;
             }
+        }
+        if pressed.contains(Buttons::FIRE) && blob.reload > 0.0 && blob.dry_wait == 0 {
+            blob.dry_wait = DRY_FIRE_TICKS;
+            self.events.push(GameEvent::DryFire { id });
         }
         if blob.burst_power > 1.0 {
             size = 1.5;
