@@ -6,7 +6,8 @@ use tumblefire_core::room::{Room, RoomConfig};
 /// After a long frame, slow down rather than simulate a burst.
 const MAX_TICKS_PER_POLL: u32 = 8;
 
-/// A room running inside the client, for offline play against bots.
+/// A room running inside the client, for offline play against bots. There is a snapshot of every
+/// tick, and no delay.
 pub struct Local {
     room: Room,
     me: PlayerId,
@@ -39,11 +40,14 @@ impl Backend for Local {
             self.backlog -= DT as f64;
             self.room.tick();
             out.extend(self.room.drain_outbox(self.me).into_iter().map(NetEvent::Message));
-            if self.room.snapshot_due() {
-                let snapshot = self.room.snapshot_for(self.me);
-                out.push(NetEvent::Message(ServerMsg::Snapshot(snapshot)));
-            }
+            let snapshot = self.room.snapshot_for(self.me);
+            out.push(NetEvent::Message(ServerMsg::Snapshot(snapshot)));
         }
         out
+    }
+
+    /// Between the last two ticks, so that motion is smooth at any frame rate.
+    fn now(&self) -> Option<f64> {
+        Some(self.room.sim().tick() as f64 - 1.0 + self.backlog / DT as f64)
     }
 }

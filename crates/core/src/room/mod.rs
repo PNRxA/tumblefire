@@ -18,6 +18,7 @@
 
 mod config;
 mod flow;
+mod inputs;
 
 pub use config::{RoomConfig, Timing};
 
@@ -29,6 +30,7 @@ use crate::sim::Sim;
 use crate::stats::Stats;
 use crate::{DT, MAX_PLAYERS, SNAPSHOT_RATE, TICK_RATE, TICKS_PER_SNAPSHOT, Vec2, ticks};
 use flow::Offer;
+use inputs::InputQueue;
 use rand::seq::SliceRandom;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::cmp::Reverse;
@@ -51,7 +53,7 @@ struct Member {
     bot: Option<Bot>,
     /// Reliable messages not yet collected by the transport. Unused for bots.
     outbox: Vec<ServerMsg>,
-    ack_seq: u32,
+    inputs: InputQueue,
     last_emote: Option<Tick>,
     /// Damage dealt this match.
     damage: u32,
@@ -162,7 +164,8 @@ impl Room {
         self.sim.tick().is_multiple_of(TICKS_PER_SNAPSHOT)
     }
 
-    /// State after the last tick. Members only differ in [`Snapshot::ack_seq`].
+    /// State after the last tick. Members only differ in [`Snapshot::ack_seq`] and
+    /// [`Snapshot::own`].
     pub fn snapshot_for(&self, id: PlayerId) -> Snapshot {
         let mut players = self.sim.player_states();
         for p in &mut players {
@@ -171,12 +174,13 @@ impl Room {
         }
         Snapshot {
             tick: self.sim.tick(),
-            ack_seq: self.members.get(&id).map_or(0, |m| m.ack_seq),
+            ack_seq: self.members.get(&id).map_or(0, |m| m.inputs.used()),
             phase: self.phase(),
             closing: self.sim.closing().into(),
             players,
             bullets: self.sim.bullet_states(),
             props: self.sim.prop_states(),
+            own: self.sim.own_state(id),
         }
     }
 
@@ -267,7 +271,7 @@ impl Room {
             entry,
             bot,
             outbox: vec![],
-            ack_seq: 0,
+            inputs: InputQueue::default(),
             last_emote: None,
             damage: 0,
             waiting: true,
@@ -344,14 +348,7 @@ impl Room {
         let Some(member) = self.members.get_mut(&id) else { return };
         match msg {
             ClientMsg::Hello(_) => self.refuse(id, "already in a room"),
-            ClientMsg::Input(input) => {
-                // Out-of-order frames cannot happen on a reliable transport, but a client could
-                // still send nonsense.
-                if input.seq > member.ack_seq {
-                    member.ack_seq = input.seq;
-                    self.sim.set_input(id, input);
-                }
-            }
+            ClientMsg::Input(input) => member.inputs.push(input),
             ClientMsg::PickCard { offer_id, index } => self.pick_card(id, offer_id, index),
             ClientMsg::Emote(emote) => {
                 if member.last_emote.is_none_or(|t| tick - t >= EMOTE_COOLDOWN_TICKS) {

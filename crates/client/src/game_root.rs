@@ -11,7 +11,7 @@ use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
 use crate::cues::Cues;
 use crate::input::{self, Device, InputReader};
-use crate::net::{Backend, Demo, Local, Remote, Scenario};
+use crate::net::{Backend, Demo, Laggy, Local, Remote, Scenario};
 use crate::session::{News, Session};
 use crate::settings::Settings;
 use crate::ui::state::{HudState, ToastKind};
@@ -296,7 +296,12 @@ impl GameRoot {
                     RoomSelector::Code(code) => format!("room {code} on {url}"),
                     RoomSelector::Create { .. } => format!("a new room on {url}"),
                 };
-                (Box::new(Remote::connect(url, hello(room))), text)
+                let remote = Box::new(Remote::connect(url, hello(room)));
+                let net = match self.args.lag {
+                    Some(lag) => Box::new(Laggy::new(remote, lag)),
+                    None => remote as Box<dyn Backend>,
+                };
+                (net, text)
             }
         };
         self.session = Some(Session::new(net, self.args.autoplay));

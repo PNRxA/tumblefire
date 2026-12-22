@@ -3,12 +3,19 @@
 use std::collections::{BTreeMap, VecDeque};
 use tumblefire_core::math::lerp_angle;
 use tumblefire_core::protocol::*;
-use tumblefire_core::{DT, TICK_RATE, Vec2};
+use tumblefire_core::{DT, TICK_RATE, TICKS_PER_SNAPSHOT, Vec2};
 
-/// How far in the past the arena is shown: 100 ms, i.e. three snapshots. Grows for a while when
-/// snapshots turn out to arrive too late for that.
-const DELAY_TICKS: f64 = 0.1 * TICK_RATE as f64;
+/// Limits for how far in the past the arena is shown, relative to the snapshots that travel
+/// fastest. See [`Arrivals`].
+const MIN_DELAY_TICKS: f64 = 1.5;
 const MAX_DELAY_TICKS: f64 = 0.25 * TICK_RATE as f64;
+/// Until there is something to go by.
+const FIRST_DELAY_TICKS: f64 = 0.08 * TICK_RATE as f64;
+/// Slack beyond what the latest snapshots have needed.
+const SPARE_TICKS: f64 = 0.75;
+/// Snapshots to learn from, and the share of them that has to be in time.
+const ARRIVALS: usize = 75;
+const IN_TIME: f64 = 0.95;
 /// Clock errors beyond this are jumped rather than smoothed over.
 const MAX_CLOCK_ERROR: f64 = 45.0;
 /// Without fresh snapshots, things carry on along their velocity for this long, then freeze.
@@ -16,6 +23,8 @@ const MAX_EXTRAPOLATION_TICKS: f64 = 9.0;
 /// The end of a round is savoured: playback speed, and for how long. It catches up afterwards.
 const SLOW_RATE: f64 = 0.3;
 const SLOW_SECONDS: f64 = 0.5;
+/// Extra playback speed at most, when behind.
+const CATCH_UP: f64 = 0.6;
 
 pub struct View {
     pub you: PlayerId,
@@ -28,9 +37,11 @@ pub struct View {
     pub prop_defs: BTreeMap<PropId, PropDef>,
     /// The moment being shown.
     render_tick: f64,
-    delay: f64,
-    /// Seconds of slow motion left.
+    arrivals: Arrivals,
+    /// Seconds of slow motion left, and how many ticks it has cost and not caught up yet. The
+    /// latter is only for rooms that run in this process.
     slow: f64,
+    behind: f64,
     /// Oldest first. The last one at or before the shown moment, and its predecessor, are kept.
     snapshots: VecDeque<Snapshot>,
     /// Batches for ticks not shown yet.
@@ -39,6 +50,44 @@ pub struct View {
     waypoints: VecDeque<Waypoint>,
     /// Who pulled a trigger when.
     shots: VecDeque<(PlayerId, Tick)>,
+}
+
+/// When snapshots arrive, to find the shortest delay with which they are usually in time.
+struct Arrivals {
+    /// Local time in ticks.
+    clock: f64,
+    /// By how much each recent snapshot's tick was ahead of the clock.
+    leads: VecDeque<f64>,
+    /// Ticks between the last two snapshots.
+    interval: f64,
+    last: f64,
+    delay: f64,
+}
+
+impl Arrivals {
+    fn add(&mut self, tick: Tick) {
+        let tick = tick as f64;
+        if !self.leads.is_empty() {
+            self.interval = (tick - self.last).min(6.0);
+        }
+        self.last = tick;
+        self.leads.push_back(tick - self.clock);
+        if self.leads.len() > ARRIVALS {
+            self.leads.pop_front();
+        }
+    }
+    /// The tick that should be shown now.
+    fn run(&mut self, step: f64) -> Option<f64> {
+        self.clock += step;
+        let mut leads: Vec<f64> = self.leads.iter().copied().collect();
+        leads.sort_by(|a, b| b.total_cmp(a));
+        let (best, last) = (*leads.first()?, leads.len() - 1);
+        let late = best - leads[(last as f64 * IN_TIME) as usize];
+        let want = (self.interval + late + SPARE_TICKS).clamp(MIN_DELAY_TICKS, MAX_DELAY_TICKS);
+        // Quickly up, since things stutter right now; slowly down.
+        self.delay += (want - self.delay).clamp(-0.01 * step, 0.25 * step);
+        Some(self.clock + best - self.delay)
+    }
 }
 
 struct Waypoint {
@@ -52,7 +101,12 @@ struct Waypoint {
 /// Everything that moves, at one instant.
 #[derive(Default)]
 pub struct Frame {
+    /// When most of it is.
     pub tick: f64,
+    /// When the parts that are known in advance are: moving platforms and hazards.
+    pub present: f64,
+    /// When the local player's blob is.
+    pub own_tick: f64,
     /// Sudden death progress, 0..=1.
     pub closing: f32,
     pub players: Vec<PlayerView>,
@@ -88,9 +142,16 @@ impl View {
             roster: w.roster.into_iter().map(|r| (r.id, r)).collect(),
             phase: w.phase,
             prop_defs: BTreeMap::new(),
-            render_tick: w.tick as f64 - DELAY_TICKS,
-            delay: DELAY_TICKS,
+            render_tick: w.tick as f64 - FIRST_DELAY_TICKS,
+            arrivals: Arrivals {
+                clock: 0.0,
+                leads: VecDeque::new(),
+                interval: TICKS_PER_SNAPSHOT as f64,
+                last: 0.0,
+                delay: FIRST_DELAY_TICKS,
+            },
             slow: 0.0,
+            behind: 0.0,
             snapshots: VecDeque::new(),
             upcoming: VecDeque::new(),
             waypoints: VecDeque::new(),
@@ -108,6 +169,7 @@ impl View {
 
     pub fn push_snapshot(&mut self, snapshot: Snapshot) {
         if self.snapshots.back().is_none_or(|s| s.tick < snapshot.tick) {
+            self.arrivals.add(snapshot.tick);
             self.snapshots.push_back(snapshot);
         }
     }
@@ -133,8 +195,11 @@ impl View {
 
     /// Moves the shown moment forward and returns the events it passed, already applied to the
     /// roster, map and phase. Use them for effects and sounds.
-    pub fn advance(&mut self, dt: f64) -> Vec<GameEvent> {
-        self.run_clock(dt);
+    ///
+    /// `now` is the moment to show if that is known exactly, as in rooms that run in this
+    /// process. Otherwise it follows from when snapshots arrive.
+    pub fn advance(&mut self, dt: f64, now: Option<f64>) -> Vec<GameEvent> {
+        self.run_clock(dt, now);
         // Keep one snapshot at or before the shown moment, plus one more.
         while self.snapshots.get(2).is_some_and(|s| s.tick as f64 <= self.render_tick) {
             self.snapshots.pop_front();
@@ -164,27 +229,36 @@ impl View {
         passed
     }
 
-    fn run_clock(&mut self, dt: f64) {
+    /// How far behind the newest snapshots things are shown, in ticks.
+    pub fn delay(&self) -> f64 {
+        self.arrivals.delay
+    }
+
+    fn run_clock(&mut self, dt: f64, now: Option<f64>) {
         let step = dt * TICK_RATE as f64;
-        if self.slow > 0.0 {
-            self.slow -= dt;
+        let target = self.arrivals.run(step);
+        let slow = self.slow > 0.0;
+        self.slow -= dt;
+        if let Some(now) = now {
+            self.behind = if slow {
+                self.behind + step * (1.0 - SLOW_RATE)
+            } else {
+                (self.behind - step * CATCH_UP).max(0.0)
+            };
+            self.render_tick = now - self.behind;
+            return;
+        }
+        if slow {
             self.render_tick += step * SLOW_RATE;
             return;
         }
         self.render_tick += step;
-        let Some(newest) = self.snapshots.back() else { return };
-        let newest = newest.tick as f64;
-        self.delay = if self.render_tick > newest {
-            (self.delay + step * 0.25).min(MAX_DELAY_TICKS)
-        } else {
-            (self.delay - step * 0.004).max(DELAY_TICKS)
-        };
-        let error = newest - self.delay - self.render_tick;
+        let Some(target) = target else { return };
+        let error = target - self.render_tick;
         self.render_tick += if error.abs() > MAX_CLOCK_ERROR {
             error
         } else {
-            // Snapshots arrive in steps, so the error is noisy: correct it gently.
-            (error * (1.0 - (-3.0 * dt).exp())).clamp(-0.5 * step, 0.6 * step)
+            (error * (1.0 - (-3.0 * dt).exp())).clamp(-0.5 * step, CATCH_UP * step)
         };
     }
 
@@ -301,6 +375,8 @@ impl View {
 
         Frame {
             tick: self.render_tick,
+            present: self.render_tick,
+            own_tick: self.render_tick,
             closing: a.closing.get() + b.map_or(0.0, |b| b.closing.get() - a.closing.get()) * t,
             players: players.collect(),
             bullets: self.bullets(a, b),
@@ -390,10 +466,11 @@ mod tests {
             if tick % 2 == 0 {
                 v.push_snapshot(snapshot(tick, tick as f32 / 6.0));
             }
-            v.advance(1.0 / 60.0);
+            v.advance(1.0 / 60.0, None);
         }
         let frame = v.frame();
-        assert!((frame.tick - (120.0 - DELAY_TICKS)).abs() < 1.5, "{}", frame.tick);
+        // Two ticks between snapshots, and some slack.
+        assert!((frame.tick - (120.0 - 2.0 - SPARE_TICKS)).abs() < 1.5, "{}", frame.tick);
         assert!((frame.props[0].pos.x - frame.tick as f32 / 6.0).abs() < 0.02);
     }
 
@@ -403,10 +480,10 @@ mod tests {
         let left = GameEvent::PlayerLeft { id: v.you };
         v.push_events(EventBatch { tick: 60, events: vec![left.clone()] });
         v.push_snapshot(snapshot(58, 0.0));
-        assert!(v.advance(0.0).is_empty());
+        assert!(v.advance(0.0, None).is_empty());
         assert_eq!(v.roster.len(), 1);
         v.push_snapshot(snapshot(200, 0.0));
-        assert_eq!(v.advance(0.0), vec![left]);
+        assert_eq!(v.advance(0.0, None), vec![left]);
         assert!(v.roster.is_empty());
     }
 
@@ -519,7 +596,7 @@ mod tests {
                 if tick % 2 == 0 {
                     v.push_snapshot(snapshot(tick, 0.0));
                 }
-                v.advance(1.0 / 60.0);
+                v.advance(1.0 / 60.0, None);
             }
             tick as f64 - v.render_tick
         };
@@ -538,7 +615,7 @@ mod tests {
         let mut v = between(snapshot(60, 0.0), snapshot(62, 2.0), vec![event], 61);
         v.render_tick = 60.9;
         assert_eq!(v.frame().props[0].pos.x, 0.0);
-        v.advance(0.01);
+        v.advance(0.01, None);
         assert_eq!(v.frame().props[0].pos.x, 2.0);
     }
 }

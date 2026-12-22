@@ -1,7 +1,7 @@
 //! Options after `--` on the Godot command line.
 
 use crate::input::Press;
-use crate::net::Scenario;
+use crate::net::{Lag, Scenario};
 use crate::ui::Page;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,6 +26,8 @@ pub struct Args {
     pub quit_after: Option<f64>,
     /// `--press=<seconds>:<action>,...`: scripted input (see [`Press`]).
     pub press: Vec<Press>,
+    /// `--lag=80,20`: pretend that the server is far away (see [`Lag`]).
+    pub lag: Option<Lag>,
     /// `--autoplay`: generate input instead of reading the devices.
     pub autoplay: bool,
 }
@@ -65,6 +67,7 @@ impl Args {
                     }
                     None => false,
                 },
+                "--lag" => set(&mut out.lag, value.as_deref().and_then(Lag::parse)),
                 "--name" => set(&mut out.name, value),
                 "--room" => set(&mut out.room, value),
                 "--shot" => set(&mut out.shot, value),

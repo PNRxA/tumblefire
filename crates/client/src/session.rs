@@ -1,6 +1,8 @@
-//! One stay in a room: the connection, the interpolated view of the arena, and the ping.
+//! One stay in a room: the connection, the interpolated view of the arena, the prediction of the
+//! player's own blob, and the ping.
 
 use crate::net::{Backend, NetEvent};
+use crate::predict::Predictor;
 use crate::view::{Frame, View};
 use tumblefire_core::Vec2;
 use tumblefire_core::bots::{Autopilot, BotLevel};
@@ -10,6 +12,10 @@ pub struct Session {
     net: Box<dyn Backend>,
     /// `None` until `Welcome`.
     pub view: Option<View>,
+    /// Not in rooms that run in this process: those have nothing to predict.
+    pub predictor: Option<Predictor>,
+    /// Whether to use the predictor.
+    pub predict: bool,
     /// The arena at the moment being shown.
     pub frame: Frame,
     /// Seconds since `Welcome`.
@@ -38,6 +44,8 @@ impl Session {
         Self {
             net,
             view: None,
+            predictor: None,
+            predict: true,
             frame: Frame::default(),
             age: 0.0,
             ping: None,
@@ -48,6 +56,9 @@ impl Session {
     }
 
     pub fn send(&mut self, msg: ClientMsg) {
+        if let (ClientMsg::Input(input), Some(predictor)) = (&msg, &mut self.predictor) {
+            predictor.input(*input);
+        }
         self.net.send(msg);
     }
     pub fn shut_down(&mut self) {
@@ -78,15 +89,23 @@ impl Session {
                         .autoplay
                         .then(|| Autopilot::new(&welcome, BotLevel::Medium, welcome.tick as u64));
                     news.push(News::Joined(welcome.clone()));
+                    let remote = self.net.now().is_none();
+                    self.predictor = remote.then(|| Predictor::new(&welcome));
                     self.view = Some(View::new(*welcome));
                 }
                 ServerMsg::Snapshot(snapshot) => {
                     if let Some(view) = &mut self.view {
                         news.push(News::Snapshot(snapshot.clone()));
+                        if let Some(predictor) = &mut self.predictor {
+                            predictor.snapshot(&snapshot);
+                        }
                         view.push_snapshot(snapshot);
                     }
                 }
-                ServerMsg::Events(batch) => {
+                ServerMsg::Events(mut batch) => {
+                    if let Some(predictor) = &mut self.predictor {
+                        predictor.observe(&mut batch);
+                    }
                     if let Some(view) = &mut self.view {
                         view.push_events(batch);
                     }
@@ -105,16 +124,21 @@ impl Session {
     pub fn advance(&mut self, dt: f64) -> Vec<GameEvent> {
         let Some(view) = &mut self.view else { return vec![] };
         self.age += dt;
-        let events = view.advance(dt);
+        let mut events = view.advance(dt, self.net.now());
         self.frame = view.frame();
+        if let Some(predictor) = &mut self.predictor {
+            predictor.enable(self.predict);
+            predictor.advance(dt);
+            predictor.apply(&mut self.frame, &view.map);
+            events.extend(predictor.take_events());
+        }
         events
     }
 
     /// Lets the autopilot make its move. Call at the simulation rate.
     pub fn autoplay(&mut self) {
-        for msg in self.pilot.iter_mut().flat_map(|p| p.act()) {
-            self.net.send(msg);
-        }
+        let messages = self.pilot.as_mut().map(|p| p.act());
+        messages.into_iter().flatten().for_each(|msg| self.send(msg));
     }
 
     /// The number for the next input frame.

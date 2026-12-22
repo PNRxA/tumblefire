@@ -3,7 +3,8 @@
 //! * [`game_root`] - the one node in `main.tscn`: wires everything together.
 //! * [`app`] - the state machine: menu, connecting, playing, connection lost.
 //! * [`session`] - one stay in a room, from [`net`] (a server, an in-process room, or a scripted
-//!   demo) to [`view`] (what the client knows, and what to show right now).
+//!   demo) to [`view`] (what the client knows, and what to show right now), with [`predict`]
+//!   showing the local blob without delay.
 //! * [`arena`] - drawing the world and everything that happens in it, with the help of [`fx`]
 //!   (particles, camera shake, stains).
 //! * [`audio`] - playing sounds and music; [`cues`] - which ones, when.
@@ -16,10 +17,13 @@ mod arena;
 mod args;
 mod audio;
 mod cues;
+#[cfg(test)]
+mod feel;
 mod fx;
 mod game_root;
 mod input;
 mod net;
+mod predict;
 mod session;
 mod settings;
 mod ui;

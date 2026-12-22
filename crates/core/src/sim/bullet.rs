@@ -126,7 +126,9 @@ impl Sim {
                 returning: false,
                 stats: stats.clone(),
             };
-            self.insert_bullet(bullet);
+            if !self.predicting {
+                self.insert_bullet(bullet);
+            }
         }
         self.events.push(GameEvent::ShotFired {
             id: owner,

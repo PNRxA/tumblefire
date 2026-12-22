@@ -25,6 +25,9 @@ impl Room {
     pub fn tick(&mut self) {
         self.recent.clear();
         self.drive_bots();
+        for (&id, member) in &mut self.members {
+            member.inputs.next(|input| self.sim.set_input(id, input));
+        }
         if let Some(since) = self.sudden_death {
             let elapsed = self.sim.tick() - since;
             self.sim.set_closing(elapsed as f32 * DT / self.config.timing.closing.max(DT));
