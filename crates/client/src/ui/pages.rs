@@ -572,8 +572,11 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     }
     label(ctx, &root, v2(x, 536.0), "SCREEN", head);
     type Flag = fn(&mut crate::settings::Settings) -> &mut bool;
-    let toggles: [(&'static str, f32, Flag); 2] =
-        [("Fullscreen", 652.0, |s| &mut s.fullscreen), ("V-sync", 712.0, |s| &mut s.vsync)];
+    let toggles: [(&'static str, f32, Flag); 3] = [
+        ("Fullscreen", 652.0, |s| &mut s.fullscreen),
+        ("V-sync", 712.0, |s| &mut s.vsync),
+        ("Instant controls", 772.0, |s| &mut s.prediction),
+    ];
     for (name, y, get) in toggles {
         label(ctx, &root, v2(x, y), name, text);
         let c = ctx.clone();
@@ -736,7 +739,8 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let now = {
                 let s = c.shared.borrow();
                 let hud = s.hud.as_ref().filter(|h| h.hosting());
-                hud.map(|h| (h.room.bot_fill, h.room.max_players))
+                // One place stays free for whoever comes next.
+                hud.map(|h| (h.room.bot_fill, h.room.max_players.saturating_sub(1)))
             };
             if let Some((n, max)) = now {
                 c.act(Action::SetBotFill(n.saturating_add_signed(d).min(max)));

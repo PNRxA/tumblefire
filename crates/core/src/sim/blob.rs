@@ -31,6 +31,7 @@ const JUMP_BUFFER_TICKS: u32 = 7;
 /// Minimum time between jumps, so one press cannot count twice while still touching.
 const JUMP_LOCKOUT_TICKS: u32 = 8;
 
+#[derive(Clone)]
 pub struct Blob {
     /// Change through [`Sim::set_stats`] so that the body follows.
     pub(super) stats: Stats,
@@ -54,38 +55,38 @@ pub struct Blob {
     pub frozen: bool,
     dead_ticks: u32,
 
-    input: InputFrame,
+    pub(super) input: InputFrame,
     /// Buttons pressed since the last step, even if already released.
-    pressed: Buttons,
+    pub(super) pressed: Buttons,
     aim: f32,
 
-    ammo: u8,
+    pub(super) ammo: u8,
     /// Seconds left; 0 = not reloading.
-    reload: f32,
-    fire_cooldown: f32,
-    pulse_cooldown: f32,
+    pub(super) reload: f32,
+    pub(super) fire_cooldown: f32,
+    pub(super) pulse_cooldown: f32,
     /// Volleys still to come from the last trigger pull, and ticks until the next.
-    burst_left: u8,
-    burst_wait: u32,
+    pub(super) burst_left: u8,
+    pub(super) burst_wait: u32,
     /// Damage multiplier of the rest of the burst.
     burst_power: f32,
 
-    grounded: bool,
+    pub(super) grounded: bool,
     /// Velocity of whatever it stands on.
-    ground_vel: Vec2,
-    drop_ticks: u32,
+    pub(super) ground_vel: Vec2,
+    pub(super) drop_ticks: u32,
     /// Has little control for this long after a shove.
-    stagger: u32,
-    slamming: bool,
+    pub(super) stagger: u32,
+    pub(super) slamming: bool,
     /// Downward speed after the previous step, i.e. before any landing in this one.
-    fall_speed: f32,
+    pub(super) fall_speed: f32,
     /// Ticks since last on the ground.
-    airborne: u32,
+    pub(super) airborne: u32,
     /// Horizontal direction away from the wall being touched.
-    wall: Option<f32>,
-    jump_buffer: u32,
-    jump_lockout: u32,
-    air_jumps: u8,
+    pub(super) wall: Option<f32>,
+    pub(super) jump_buffer: u32,
+    pub(super) jump_lockout: u32,
+    pub(super) air_jumps: u8,
 }
 
 impl Blob {
@@ -144,7 +145,7 @@ impl Blob {
 
     /// Whoever hurt it recently enough to be blamed for what happens next.
     pub(super) fn recent_attacker(&self, tick: Tick) -> Option<PlayerId> {
-        self.last_hit.filter(|h| tick - h.1 < KILL_CREDIT_TICKS).map(|h| h.0)
+        self.last_hit.filter(|h| tick.saturating_sub(h.1) < KILL_CREDIT_TICKS).map(|h| h.0)
     }
     pub(super) fn refresh_air_jumps(&mut self) {
         self.air_jumps = self.stats.air_jumps;
@@ -428,6 +429,9 @@ impl Sim {
                 blob.burst_wait = BURST_INTERVAL;
             }
         }
+        if pressed.contains(Buttons::FIRE) && blob.reload > 0.0 {
+            self.events.push(GameEvent::DryFire { id });
+        }
         if blob.burst_power > 1.0 {
             size = 1.5;
         }
@@ -550,6 +554,9 @@ impl Sim {
     }
 
     fn launch_crate(&mut self, id: PlayerId, pos: Vec2, dir: Vec2, stats: &Stats) {
+        if self.predicting {
+            return;
+        }
         let half = 0.35;
         let at = pos + dir * (stats.radius + half * 1.45);
         let area = Cuboid::new(Vector::new(half, half));

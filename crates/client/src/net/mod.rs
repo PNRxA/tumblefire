@@ -1,10 +1,12 @@
 //! Message sources. The rest of the client cannot tell them apart.
 
 mod demo;
+mod laggy;
 mod local;
 mod remote;
 
 pub use demo::{Demo, Scenario};
+pub use laggy::{Lag, Laggy};
 pub use local::Local;
 pub use remote::Remote;
 
@@ -24,6 +26,10 @@ pub trait Backend {
     fn send(&mut self, msg: ClientMsg);
     /// Call once per frame with the time since the last call.
     fn poll(&mut self, dt: f64) -> Vec<NetEvent>;
+    /// For rooms that run in this process: the moment to show, in ticks. Its snapshots are there.
+    fn now(&self) -> Option<f64> {
+        None
+    }
     /// Leaves, and waits (briefly) for the goodbye to get out. For when the process is ending.
     fn shut_down(&mut self) {}
 }

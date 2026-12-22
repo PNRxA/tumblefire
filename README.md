@@ -27,7 +27,7 @@ Download the zip for your system from the
 |---|---|---|
 | Windows x86_64 | `tumblefire.exe` | SmartScreen warns, as the game is not signed: *More info*, *Run anyway* |
 | macOS 11+ (Apple silicon and Intel) | `Tumblefire.app` | right-click, *Open*, or allow it in *System Settings > Privacy & Security*. If it is "damaged": `xattr -dr com.apple.quarantine Tumblefire.app` |
-| Linux x86_64 | `./tumblefire.x86_64` | needs OpenGL 3.3 and glibc 2.35 (Ubuntu 22.04, Debian 12) |
+| Linux x86_64 | `./tumblefire.x86_64` | needs OpenGL 3.3 and glibc 2.35 (Ubuntu 22.04, Debian 12 or newer) |
 
 Newer, unreleased builds are attached to the runs of the
 [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) (needs a

@@ -27,7 +27,7 @@ use crate::Vec2;
 use crate::cards::CardId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 16;
 /// Upper bound on an encoded `ClientMsg`; servers may drop anything larger.
@@ -51,8 +51,9 @@ pub enum ClientMsg {
     /// Must be the first message, and must stay the first variant with `version` as its first
     /// field, so that any server can read the version of any client (see [`peek_hello_version`]).
     Hello(Hello),
-    /// Send at up to [`crate::TICK_RATE`]. The server keeps the newest frame and latches button
-    /// presses, so a press between two ticks is never lost.
+    /// Send at [`crate::TICK_RATE`], numbered consecutively. The server uses one per tick, in
+    /// order, and keeps using the last one while there is no other. When too many are waiting it
+    /// skips some, but never loses a button press.
     Input(InputFrame),
     /// Answers a [`CardOffer`]: `index` into `offer.cards`.
     PickCard { offer_id: u16, index: u8 },
@@ -120,7 +121,7 @@ pub struct InputFrame {
     /// -127 (left) ..= 127 (right).
     pub move_x: i8,
     /// World-space point being aimed at. A point rather than an angle, so shots go through the
-    /// crosshair even though the server's blob is ahead of the one the client is showing.
+    /// crosshair even if the server's blob is not quite where the client is showing it.
     pub aim: QVec,
     pub buttons: Buttons,
 }

@@ -172,6 +172,15 @@ fn snapshot_size_budget() {
         props: (0..40)
             .map(|i| PropState { id: i as u16, pos: at(i).into(), rot: 6.0.into(), hp: 1.0.into() })
             .collect(),
+        own: Some(OwnState {
+            spin: -1200,
+            fire_cooldown: 1000,
+            airborne: 200,
+            hazard: 200,
+            slow_ticks: 200,
+            slow: 0.5.into(),
+            ..Default::default()
+        }),
     };
     let size = encode(&ServerMsg::Snapshot(snapshot)).len();
     println!("worst-case snapshot: {size} bytes, {} kB/s", size * 30 / 1000);

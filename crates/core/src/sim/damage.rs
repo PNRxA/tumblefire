@@ -61,8 +61,8 @@ impl Dot {
 pub(super) struct Effects {
     poison: Dot,
     burn: Dot,
-    slow: f32,
-    slow_ticks: u32,
+    pub slow: f32,
+    pub slow_ticks: u32,
     pub stun_ticks: u32,
     stun_immune: u32,
     pub frenzy_ticks: u32,
@@ -147,7 +147,8 @@ impl Sim {
         let Some(pos) = self.blob_pos(id) else { return };
         let tick = self.tick;
         let Some(blob) = self.blobs.get_mut(&id) else { return };
-        if blob.body.is_none() || blob.shield_ticks > 0 || amount.is_nan() || amount <= 0.0 {
+        let immune = self.predicting || blob.shield_ticks > 0;
+        if blob.body.is_none() || immune || amount.is_nan() || amount <= 0.0 {
             return;
         }
         let over_time = matches!(kind, DamageKind::Poison | DamageKind::Fire);
@@ -350,6 +351,9 @@ impl Sim {
     }
 
     fn hurt_prop(&mut self, id: PropId, amount: f32, by: Option<PlayerId>, fuse: u32) {
+        if self.predicting {
+            return;
+        }
         let tick = self.tick;
         let Some(prop) = self.props.get_mut(&id) else { return };
         if let Some(by) = by {
@@ -382,7 +386,9 @@ impl Sim {
 
     /// Schedules an explosion; 0 ticks means at the end of the current step.
     pub(super) fn queue_explosion(&mut self, ticks: u32, explosion: Explosion) {
-        self.explosions.push((ticks, explosion));
+        if !self.predicting {
+            self.explosions.push((ticks, explosion));
+        }
     }
 
     pub(super) fn run_explosions(&mut self) {

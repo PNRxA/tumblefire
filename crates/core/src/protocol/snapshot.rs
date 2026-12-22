@@ -4,8 +4,8 @@ use super::*;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub tick: Tick,
-    /// Newest [`InputFrame::seq`] received from the recipient (0 = none yet). Everything else in
-    /// the snapshot is the same for all recipients.
+    /// Newest [`InputFrame::seq`] of the recipient that has been used, up to and including this
+    /// tick (0 = none yet). This and `own` are all that differs between recipients.
     pub ack_seq: u32,
     pub phase: PhaseInfo,
     /// Sudden death: how far the safe area has shrunk; 0 = not active.
@@ -15,6 +15,46 @@ pub struct Snapshot {
     pub players: Vec<PlayerState>,
     pub bullets: Vec<BulletState>,
     pub props: Vec<PropState>,
+    /// About the recipient's blob, while it is alive.
+    pub own: Option<OwnState>,
+}
+
+/// What nobody else needs to know about a blob, but its owner does in order to carry on
+/// simulating it from here (see [`crate::sim::Sim::rewind`]). Durations are in ticks and saturate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnState {
+    /// Angular velocity in 1/64 rad/s.
+    pub spin: i16,
+    /// Until the next shot, in 1/64 ticks. Slightly negative values carry over to the next shot.
+    pub fire_cooldown: i16,
+    pub flags: OwnFlags,
+    /// Little control after a shove.
+    pub stagger: u8,
+    /// Since last on the ground.
+    pub airborne: u8,
+    pub air_jumps: u8,
+    pub jump_buffer: u8,
+    pub jump_lockout: u8,
+    /// Falling through one-way platforms.
+    pub drop: u8,
+    pub burst_left: u8,
+    pub burst_wait: u8,
+    /// Untouchable for hazards.
+    pub hazard: u8,
+    pub stun: u8,
+    pub frenzy: u8,
+    pub slow_ticks: u8,
+    /// Share of speed lost while `slow_ticks` last.
+    pub slow: QFrac,
+}
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub struct OwnFlags: u8 {
+        const SLAMMING = 1;
+        /// With [`PlayerFlags::ON_WALL`]: the wall is on the left.
+        const WALL_LEFT = 1 << 1;
+    }
 }
 
 /// A dead player keeps the position it died at; other fields are meaningless then.

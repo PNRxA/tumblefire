@@ -2,12 +2,12 @@
 
 use super::hud::cards_spot;
 use super::kit::*;
-use super::state::Offer;
+use super::state::{HudState, Offer};
 use super::{Action, Ctx, cards};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Button, Control, Input};
 use godot::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::PI;
 use std::rc::Rc;
 use tumblefire_core::protocol::PlayerId;
@@ -54,15 +54,35 @@ fn place_of(i: usize, n: usize, full: bool) -> Rect2 {
     }
 }
 
+/// Whether the panel at the side covers the player's own blob, who would like to see it.
+fn behind_panel(hud: &HudState) -> bool {
+    let Some(me) = hud.states.get(&hud.you).filter(|p| p.alive()) else { return false };
+    let at = me.pos.get();
+    // All maps are as wide as the screen.
+    let at = v2(W / 2.0 + at.x * W / 32.0, H / 2.0 + at.y * W / 32.0);
+    SIDE.grow(50.0).contains_point(at)
+}
+
 impl PickView {
     pub fn new(ctx: &Ctx, root: &Gd<Control>) -> Self {
         let shown: Rc<RefCell<Option<Shown>>> = Rc::default();
         let s = shown.clone();
         let c = ctx.clone();
+        // How see-through the panel at the side is.
+        let solid = Rc::new(Cell::new(1.0f32));
+        let shade = solid.clone();
         let heading = sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
             if let Some(shown) = &*s.borrow() {
-                let pad = c.shared.borrow().pad;
-                if shown.full { heading_full(pen, shown) } else { heading_side(pen, shown, pad) }
+                let shared = c.shared.borrow();
+                let mut alpha = shade.get();
+                let hidden = shared.hud.as_ref().is_some_and(behind_panel);
+                ease_to(&mut alpha, if hidden && !shown.full { 0.4 } else { 1.0 }, 10.0);
+                shade.set(alpha);
+                if shown.full {
+                    heading_full(pen, shown)
+                } else {
+                    pen.faded(alpha, |pen| heading_side(pen, shown, shared.pad))
+                }
             }
         });
         let buttons = (0..MAX_CARDS)
@@ -74,7 +94,7 @@ impl PickView {
                 });
                 b.set_visible(false);
                 let (s, me) = (shown.clone(), b.clone());
-                let c = ctx.clone();
+                let (c, solid) = (ctx.clone(), solid.clone());
                 let (mut hover, mut tilt) = (0.0, 0.0);
                 drawn(ctx, &b, move |pen| {
                     let shown = s.borrow();
@@ -92,13 +112,16 @@ impl PickView {
                     let owned = {
                         let shared = c.shared.borrow();
                         let me = shared.hud.as_ref().and_then(|h| h.me());
-                        me.map_or(0, |r| r.cards.iter().filter(|&&c| c == id).count())
+                        let n = me.map_or(0, |r| r.cards.iter().filter(|&&c| c == id).count());
+                        // Once it is yours, the card on its way out must not count itself.
+                        let chosen = shown.offer.chosen.is_some_and(|(c, _)| c as usize == i);
+                        n.saturating_sub((chosen && shown.leaving.is_some()) as usize)
                     };
                     let card = Card { i, hover, tilt, owned, focus: focused(&me) };
                     if shown.full {
                         draw_full(pen, shown, card)
                     } else {
-                        draw_side(pen, shown, card)
+                        pen.faded(solid.get(), |pen| draw_side(pen, shown, card))
                     }
                 });
                 b
@@ -169,9 +192,10 @@ impl PickView {
                 b.set_size(r.size);
                 b.release_focus();
             }
-            // In a fight the keyboard belongs to the blob.
-            let usable = active && ready;
-            b.set_focus_mode(if full && usable { FocusMode::ALL } else { FocusMode::NONE });
+            // In a fight keyboard and mouse belong to the blob: a shot at somebody behind the cards
+            // must not choose one. There are keys for that.
+            let usable = active && ready && full;
+            b.set_focus_mode(if usable { FocusMode::ALL } else { FocusMode::NONE });
             b.set_mouse_filter(if usable { MouseFilter::STOP } else { MouseFilter::IGNORE });
         }
         // Nothing is selected at first, so that jumping does not pick a card.
@@ -317,7 +341,7 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
         let hint = match (o.offer.catch_up, o.offer.more) {
             (true, 0) => "to make up for the rounds you missed".to_string(),
             (true, n) => format!("to make up for the rounds you missed ({n} more after this)"),
-            (false, 0) => "You lost the round, but you get to keep this".to_string(),
+            (false, 0) => "To even the odds. Yours until the match is over.".to_string(),
             (false, n) => format!("{n} more after this"),
         };
         pen.text(&hint, v2(W / 2.0, 250.0), body(27.0, rgb(LILAC)));

@@ -240,6 +240,7 @@ impl Arena {
             | GameEvent::CardPicked { .. }
             | GameEvent::MatchEnded { .. }
             | GameEvent::MatchReset
+            | GameEvent::DryFire { .. }
             | GameEvent::ReloadStarted { .. }
             | GameEvent::ReloadFinished { .. } => {}
         }

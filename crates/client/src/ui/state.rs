@@ -10,6 +10,9 @@ const FEED_LIFE: f64 = 6.0;
 const FEED_MAX: usize = 6;
 const TOAST_LIFE: f64 = 4.5;
 const TOAST_MAX: usize = 5;
+/// The last knock-out of a round gets a moment to itself (slow motion, close-up) before the result
+/// is announced.
+const FINALE_SECONDS: f64 = 0.85;
 pub const REVEAL_LIFE: f64 = 2.6;
 /// If the room does not react to a choice within this time, let the player choose again.
 const PICK_PATIENCE: f64 = 3.0;
@@ -74,6 +77,7 @@ pub enum BannerKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Banner {
     pub kind: BannerKind,
+    /// Negative while it is still waiting for its moment.
     pub age: f64,
     pub life: f64,
 }
@@ -137,6 +141,8 @@ pub struct HudState {
     pub states: BTreeMap<PlayerId, PlayerState>,
     /// Joined mid-round and has not been in the arena yet.
     never_spawned: bool,
+    /// Catch-up cards still to come, as far as the player has been told.
+    catch_up_known: u8,
     /// Died in warmup, back soon.
     respawning: bool,
     /// For the audio system; taken once per frame.
@@ -164,6 +170,7 @@ impl HudState {
             round_winner: None,
             states: BTreeMap::new(),
             never_spawned: true,
+            catch_up_known: 0,
             respawning: false,
             sounds: vec![],
         };
@@ -216,9 +223,9 @@ impl HudState {
 
     /// Whether the offer deserves the whole screen: nobody is fighting.
     pub fn picking_fullscreen(&self) -> bool {
-        self.offer.as_ref().is_some_and(|o| {
-            !o.offer.catch_up || matches!(self.phase.phase, Phase::CardPick | Phase::RoundEnd)
-        })
+        self.offer
+            .as_ref()
+            .is_some_and(|o| !o.offer.catch_up || self.phase.phase == Phase::CardPick)
     }
     /// Whether to show who is still choosing (you are not).
     pub fn waiting_for_picks(&self) -> bool {
@@ -261,7 +268,19 @@ impl HudState {
             *left = (*left - dt).max(0.0);
         }
         if let Some(b) = &mut self.banner {
+            let waiting = b.age < 0.0;
             b.age += dt;
+            if waiting && b.age >= 0.0 {
+                match &b.kind {
+                    BannerKind::RoundWon { who, .. } if who.id == self.you => {
+                        self.sounds.push("round_win");
+                    }
+                    BannerKind::RoundWon { .. } | BannerKind::Draw => {
+                        self.sounds.push("round_lose");
+                    }
+                    _ => {}
+                }
+            }
         }
         self.banner = self.banner.take().filter(|b| b.age < b.life);
         self.feed.iter_mut().for_each(|k| k.age += dt);
@@ -371,11 +390,15 @@ impl HudState {
                     o.left = left; // a repeat
                     return;
                 }
-                let first = self.offer.as_ref().is_none_or(|o| !o.offer.catch_up);
-                if offer.catch_up && first && !self.picking_fullscreen() {
-                    let n = offer.more as u32 + 1;
-                    let s = if n == 1 { "" } else { "s" };
-                    self.toast(ToastKind::Cards, None, format!("{n} catch-up card{s} for you!"));
+                if offer.catch_up {
+                    // Offers come one by one; one announcement is enough.
+                    let n = offer.more.saturating_add(1);
+                    if n > self.catch_up_known && self.phase.phase != Phase::CardPick {
+                        let s = if n == 1 { "" } else { "s" };
+                        let text = format!("{n} catch-up card{s} for you!");
+                        self.toast(ToastKind::Cards, None, text);
+                    }
+                    self.catch_up_known = offer.more;
                 }
                 self.offer =
                     Some(Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None });
@@ -395,8 +418,8 @@ impl HudState {
                         (r.score, r.kills, r.deaths) = (s.score, s.kills, s.deaths);
                     }
                 }
-                let won = standings.first().is_some_and(|s| s.id == self.you);
-                self.sounds.push(if won { "match_victory" } else { "round_lose" });
+                // No more picks this match. The fanfare is music, see `cues`.
+                self.offer = None;
             }
             GameEvent::MatchReset => {
                 for r in self.roster.values_mut() {
@@ -404,6 +427,7 @@ impl HudState {
                     r.cards.clear();
                 }
                 self.damage.clear();
+                self.catch_up_known = 0;
                 self.result = None;
                 self.offer = None;
                 self.pickers.clear();
@@ -479,8 +503,7 @@ impl HudState {
             }
             None => BannerKind::Draw,
         };
-        self.show(kind, 4.0);
-        self.sounds.push(if winner == Some(self.you) { "round_win" } else { "round_lose" });
+        self.banner = Some(Banner { kind, age: -FINALE_SECONDS, life: 4.0 });
     }
 
     fn card_picked(&mut self, id: PlayerId, card: CardId, auto: bool) {
@@ -633,6 +656,7 @@ mod tests {
         h.apply(&offer(2, true, 0));
         h.apply(&GameEvent::CardPicked { id: 1, card: CardId(1), auto: false });
         assert_eq!(h.offer.as_ref().unwrap().offer.offer_id, 2);
+        assert_eq!(h.toasts.len(), 1, "announced once");
         // It survives the start of the next round.
         h.apply(&phase(Phase::Countdown, 3));
         assert!(h.offer.is_some());
@@ -723,6 +747,30 @@ mod tests {
             h.apply(&phase(Phase::Countdown, 1));
             assert!(h.result.is_none() && h.roster.values().all(|r| r.score == 0));
         }
+    }
+
+    #[test]
+    fn the_result_waits_for_the_last_knock_out() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&phase(Phase::RoundEnd, 2));
+        h.apply(&GameEvent::RoundEnded { winner: Some(1), scores: vec![(1, 1)] });
+        h.update(FINALE_SECONDS * 0.5);
+        assert!(h.banner.as_ref().unwrap().age < 0.0 && h.sounds.is_empty());
+        h.update(FINALE_SECONDS);
+        assert!(h.banner.as_ref().unwrap().age > 0.0);
+        assert_eq!(h.sounds, ["round_win"]);
+    }
+
+    /// The room withdraws catch-up offers when the match is over, without saying so.
+    #[test]
+    fn offers_end_with_the_match() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&offer(1, true, 1));
+        h.apply(&phase(Phase::RoundEnd, 2));
+        assert!(h.offer.is_some() && !h.picking_fullscreen(), "the result is worth seeing");
+        h.apply(&phase(Phase::MatchEnd, 2));
+        h.apply(&GameEvent::MatchEnded { standings: vec![] });
+        assert_eq!(h.offer, None);
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub enum Stage {
 pub struct Flow {
     stage: Stage,
     target: Option<Target>,
+    /// What the player originally asked for; `target` becomes the room that came of it.
+    asked: Option<RoomSelector>,
     /// Why the connection failed.
     pub reason: String,
     /// Code of the room we were in.
@@ -46,9 +48,6 @@ impl Flow {
     pub fn stage(&self) -> Stage {
         self.stage
     }
-    pub fn target(&self) -> Option<&Target> {
-        self.target.as_ref()
-    }
     pub fn offline(&self) -> bool {
         !matches!(self.target, Some(Target::Server { .. }))
     }
@@ -56,6 +55,14 @@ impl Flow {
     /// The player wants to play. The caller opens the connection.
     pub fn start(&mut self, target: Target) {
         *self = Self { stage: Stage::Connecting, target: Some(target), ..Default::default() };
+    }
+
+    /// The player wants to try the same thing again. Returns where to connect.
+    pub fn retry(&mut self) -> Option<Target> {
+        let (target, asked) = (self.target.clone()?, self.asked.take());
+        self.start(target.clone());
+        self.asked = asked;
+        Some(target)
     }
 
     /// `Welcome` arrived.
@@ -66,7 +73,8 @@ impl Flow {
         self.code = Some(code.into());
         // From now on "the same game" means this room, not another quick match.
         if let Some(Target::Server { room, .. }) = &mut self.target {
-            *room = RoomSelector::Code(code.into());
+            let was = std::mem::replace(room, RoomSelector::Code(code.into()));
+            self.asked.get_or_insert(was);
         }
     }
 
@@ -84,6 +92,9 @@ impl Flow {
                  again."
                     .into()
             }
+            ErrorCode::RoomNotFound if self.asked.is_some() => {
+                "The room you were in is gone.".into()
+            }
             ErrorCode::RoomNotFound => match self.room_code() {
                 Some(c) => {
                     format!("There is no room called {c}. Check the code with your friends.")
@@ -96,6 +107,13 @@ impl Flow {
             ErrorCode::Closed => "The server is shutting down.".into(),
             _ => sentence(message),
         };
+        // The room does not exist any more: another attempt has to find a new one.
+        if matches!(code, ErrorCode::RoomNotFound | ErrorCode::Closed)
+            && let Some(Target::Server { room, .. }) = &mut self.target
+            && let Some(asked) = self.asked.take()
+        {
+            *room = asked;
+        }
     }
 
     /// The connection ended. Returns where to reconnect to if that is worth an attempt.
@@ -191,6 +209,29 @@ mod tests {
         f.error(ErrorCode::Kicked, "too slow");
         assert_eq!(f.closed(""), None);
         assert_eq!(f.reason, "Too slow.");
+    }
+
+    /// The server restarts: the room is gone for good, but quick play still finds another one.
+    #[test]
+    fn trying_again_after_the_room_is_gone() {
+        for told in [true, false] {
+            let mut f = Flow::default();
+            f.start(quick());
+            f.joined("ABCD");
+            if told {
+                f.error(ErrorCode::Closed, "");
+                assert_eq!(f.closed(""), None);
+            } else {
+                assert!(f.closed("lost").is_some());
+                assert_eq!(f.closed("nothing there"), None);
+                // Back to the same room, as long as it might exist.
+                assert_ne!(f.retry(), Some(quick()));
+                assert_eq!(f.stage(), Stage::Connecting);
+                f.error(ErrorCode::RoomNotFound, "");
+                assert_eq!((f.closed(""), f.reason.contains("gone")), (None, true));
+            }
+            assert_eq!(f.retry(), Some(quick()));
+        }
     }
 
     #[test]

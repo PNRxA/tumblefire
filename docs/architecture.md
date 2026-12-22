@@ -11,8 +11,15 @@ tools/audio     generates the sounds; tools/brand the icons; tools/package the a
 The server is authoritative. `core::room::Room` takes `ClientMsg`s, steps the
 [Rapier](https://rapier.rs) world at 60 Hz, and yields a reliable, ordered outbox per member plus
 snapshots (30 Hz). The server puts these on a websocket; offline play calls the same `Room` inside
-the client, so there is only one set of rules. The client shows the arena slightly in the past,
-interpolating between snapshots and applying each event when its tick is shown.
+the client, one tick per input, without any delay. So there is only one set of rules.
+
+Online, the client shows the arena some 60 ms in the past (as little as the connection allows),
+interpolating between snapshots and applying each event when its tick is shown. The player's own
+blob is shown in the present: `predict.rs` runs the server's movement code ahead of the snapshots
+and corrects it with each of them, and `shots.rs` does something similar for the bullets. The
+server uses exactly one input per tick, from a small queue (`room/inputs.rs`), which is what makes
+this exact. Anything new that moves a blob must be in `Sim::step`, and if it has a memory, in
+`OwnState`; `cargo test -p tumblefire-client feel` notices if it is not.
 
 - **Protocol**: `crates/core/src/protocol/`. One postcard-encoded message per binary frame. The
   rules are at the top of `mod.rs`. Bump `PROTOCOL_VERSION` with any change to those types.

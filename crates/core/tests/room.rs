@@ -127,3 +127,32 @@ fn cards_change_the_blob() {
     assert_eq!((s.max_hp, s.max_ammo), (stats.max_hp.ceil() as u16, stats.magazine));
     assert_eq!(room.roster().next().unwrap().cards, owned);
 }
+
+/// Sending more input than there are ticks does not make anybody faster, and letting go of a key
+/// is not forgotten.
+#[test]
+fn flooding_with_input_gains_nothing() {
+    let distance = |frames: u32| {
+        let mut room = room(0);
+        let id = room.join("A", PlayerLook::default()).unwrap();
+        run(&mut room, 180);
+        let from = state(&room, id).pos.get();
+        let mut seq = 0;
+        for _ in 0..20 {
+            for _ in 0..frames {
+                seq += 1;
+                let input = InputFrame { seq, move_x: 127, ..Default::default() };
+                room.handle_msg(id, ClientMsg::Input(input));
+            }
+            room.tick();
+        }
+        let ran = state(&room, id).pos.get().distance(from);
+        let stop = InputFrame { seq: seq + 1, ..Default::default() };
+        room.handle_msg(id, ClientMsg::Input(stop));
+        run(&mut room, 90);
+        assert!(state(&room, id).vel.get().x.abs() < 0.5, "still running");
+        ran
+    };
+    let (honest, greedy) = (distance(1), distance(5));
+    assert!(honest > 0.5 && greedy < honest + 0.1, "{honest} {greedy}");
+}

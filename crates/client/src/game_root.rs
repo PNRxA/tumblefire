@@ -11,13 +11,14 @@ use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
 use crate::cues::Cues;
 use crate::input::{self, Device, InputReader};
-use crate::net::{Backend, Demo, Local, Remote, Scenario};
+use crate::net::{Backend, Demo, Laggy, Local, Remote, Scenario};
 use crate::session::{News, Session};
 use crate::settings::Settings;
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{Action, Page, Ui};
 use godot::classes::{
-    DisplayServer, INode2D, InputEvent, Node2D, Os, ProjectSettings, display_server, window,
+    CanvasLayer, DisplayServer, INode2D, InputEvent, Label, Node2D, Os, ProjectSettings,
+    display_server, window,
 };
 use godot::global::Error;
 use godot::prelude::*;
@@ -28,6 +29,8 @@ use tumblefire_core::room::RoomConfig;
 const SETTINGS_FILE: &str = "user://settings.cfg";
 /// A connection that lasted this long was fine.
 const SETTLED: f64 = 10.0;
+/// Time for the audio thread to let go of everything before the process ends.
+const QUIT_SECONDS: f64 = 0.15;
 
 #[derive(GodotClass)]
 #[class(base = Node2D)]
@@ -48,6 +51,10 @@ pub struct GameRoot {
     /// Window settings in effect, to only touch what changed.
     window: (bool, bool),
     elapsed: f64,
+    /// Seconds until the process ends, once that has been decided.
+    quit_in: Option<f64>,
+    /// `--net-debug`, and the time of its last line in the log.
+    net_debug: Option<(Gd<Label>, f64)>,
     base: Base<Node2D>,
 }
 
@@ -67,6 +74,8 @@ impl INode2D for GameRoot {
             screen: None,
             window: (false, true),
             elapsed: 0.0,
+            quit_in: None,
+            net_debug: None,
             base,
         }
     }
@@ -83,9 +92,24 @@ impl INode2D for GameRoot {
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
         self.ui = Some(Ui::new(me, settings));
+        if let Some(window) = self.base().get_window() {
+            // Closing the window goes through `quit`, too.
+            self.base().get_tree().set_auto_accept_quit(false);
+            let ctx = self.ui().ctx.clone();
+            window.signals().close_requested().connect(move || ctx.act(Action::Quit));
+        }
         self.screen = args.screen;
         self.args = args;
         self.apply_settings();
+        if self.args.net_debug {
+            let mut layer = CanvasLayer::new_alloc();
+            layer.set_layer(100);
+            let mut label = Label::new_alloc();
+            label.set_position(Vector2::new(20.0, 910.0));
+            layer.add_child(&label);
+            self.base_mut().add_child(&layer);
+            self.net_debug = Some((label, 0.0));
+        }
 
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
         let in_game = matches!(self.screen, Some(Page::Pause | Page::Scoreboard));
@@ -105,7 +129,7 @@ impl INode2D for GameRoot {
 
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
     fn physics_process(&mut self, _dt: f64) {
-        if self.flow.stage() != Stage::Playing || self.frozen() {
+        if self.flow.stage() != Stage::Playing || self.frozen() || self.quit_in.is_some() {
             return;
         }
         let captured = self.ui().captures_input();
@@ -121,6 +145,13 @@ impl INode2D for GameRoot {
 
     fn process(&mut self, dt: f64) {
         self.elapsed += dt;
+        if let Some(left) = &mut self.quit_in {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.base().get_tree().quit();
+            }
+            return;
+        }
         for action in self.ui().take_actions() {
             self.perform(action);
         }
@@ -129,6 +160,15 @@ impl INode2D for GameRoot {
         }
         self.hotkeys();
         self.update_ui(dt);
+        if let (Some((label, logged)), Some(session)) = (&mut self.net_debug, &self.session) {
+            let text = session.diagnosis();
+            label.set_text(&text);
+            if self.elapsed - *logged >= 1.0 {
+                *logged = self.elapsed;
+                let fps = godot::classes::Engine::singleton().get_frames_per_second();
+                godot_print!("[net] {fps} fps; {}", text.replace('\n', "; "));
+            }
+        }
         self.audio().update(dt);
         if let Some(left) = &mut self.save_in {
             *left -= dt;
@@ -157,6 +197,7 @@ impl INode2D for GameRoot {
         self.ui = None;
         self.audio = None;
         self.arena = None;
+        self.net_debug = None;
     }
 }
 
@@ -229,6 +270,9 @@ impl GameRoot {
         if let Some(arena) = &mut self.arena {
             arena.set_shake(s.shake);
         }
+        if let Some(session) = &mut self.session {
+            session.predict = s.prediction && !self.args.no_prediction;
+        }
 
         let want = (s.fullscreen, s.vsync);
         if self.window != want {
@@ -257,6 +301,17 @@ impl GameRoot {
     }
     fn audio(&mut self) -> &mut Audio {
         self.audio.as_mut().expect("created in ready")
+    }
+
+    /// Ends the process, in a moment.
+    fn quit(&mut self) {
+        if self.quit_in.is_some() {
+            return;
+        }
+        self.quit_in = Some(QUIT_SECONDS);
+        if let Some(audio) = &mut self.audio {
+            audio.shut_down();
+        }
     }
 
     /// Offline, the world waits while a page is open.
@@ -296,10 +351,18 @@ impl GameRoot {
                     RoomSelector::Code(code) => format!("room {code} on {url}"),
                     RoomSelector::Create { .. } => format!("a new room on {url}"),
                 };
-                (Box::new(Remote::connect(url, hello(room))), text)
+                let remote = Box::new(Remote::connect(url, hello(room)));
+                let net = match self.args.lag {
+                    Some(lag) => Box::new(Laggy::new(remote, lag)),
+                    None => remote as Box<dyn Backend>,
+                };
+                (net, text)
             }
         };
-        self.session = Some(Session::new(net, self.args.autoplay));
+        let mut session = Session::new(net, self.args.autoplay);
+        let wanted = self.ui().ctx.shared.borrow().settings.prediction;
+        session.predict = wanted && !self.args.no_prediction;
+        self.session = Some(session);
         self.ui().ctx.shared.borrow_mut().target = description;
         self.ui().reset(Some(Page::Connecting));
     }
@@ -395,8 +458,8 @@ impl GameRoot {
                 self.ui().back();
             }
             Action::Retry => {
-                if let Some(target) = self.flow.target().cloned() {
-                    self.start(target);
+                if let Some(target) = self.flow.retry() {
+                    self.connect(target);
                 }
             }
             Action::Leave => {
@@ -405,7 +468,7 @@ impl GameRoot {
                 self.ui().reset(Some(Page::Menu));
                 self.update_music();
             }
-            Action::Quit => self.base().get_tree().quit(),
+            Action::Quit => self.quit(),
             Action::SettingsChanged => {
                 self.apply_settings();
                 self.save_in = Some(1.0);
@@ -565,7 +628,7 @@ impl GameRoot {
         }
         // Never quit with the screenshot still outstanding.
         if self.args.shot.is_none() && quit_after.is_some_and(|t| self.elapsed >= t) {
-            self.base().get_tree().quit();
+            self.quit();
         }
     }
 

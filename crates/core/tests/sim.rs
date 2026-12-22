@@ -534,6 +534,27 @@ fn recoil_moves_the_shooter() {
 }
 
 #[test]
+fn empty_guns_click() {
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), Stats::default())]);
+    let dry = |t: &Test| t.count(|e| matches!(e, GameEvent::DryFire { id: 0 }));
+    let aim = vec2(5.0, -5.0);
+    // Holding the trigger through the reload is quiet.
+    t.input(0, 0.0, aim, Buttons::FIRE);
+    while t.state(0).reload.is_zero() {
+        t.run(1);
+    }
+    t.run(10);
+    assert_eq!(dry(&t), 0);
+    t.input(0, 0.0, aim, Buttons::empty());
+    t.run(1);
+    for _ in 0..3 {
+        t.tap(0, aim, Buttons::FIRE);
+        t.run(1);
+    }
+    assert_eq!(dry(&t), 3, "once per press");
+}
+
+#[test]
 fn bounces_and_cranky_ricochet() {
     let mut map = arena();
     map.statics.push(StaticDef::block(6.0, 0.0, 1.0, 12.0));

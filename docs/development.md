@@ -31,6 +31,10 @@ cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 2 [CODE]
 cargo run --release -p tumblefire-core --example botlab -- 4 30 1
 ```
 
+How the controls feel can be measured: `cargo test -p tumblefire-client feel_report -- --ignored
+--nocapture` plays scripted and bot matches over pretended connections, and prints how far the
+picture is from the truth (`LAG=80,20` for only that connection).
+
 ## Client options
 
 They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --local`.
@@ -45,6 +49,9 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |
+| `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |
+| `--net-debug` | numbers about connection and prediction, on screen and once per second in the log |
+| `--no-prediction` | show your blob as the server reports it (also in the settings: "Instant controls") |
 | `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
 | `--quit-after=<s>` | quit after this long |

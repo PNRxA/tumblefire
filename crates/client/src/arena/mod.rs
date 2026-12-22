@@ -194,7 +194,7 @@ impl Arena {
             self.load(&view.map.def);
         }
 
-        self.terrain.update(view.map.time_at(frame.tick), dt);
+        self.terrain.update(view.map.time_at(frame.present), dt);
         self.update_blobs(view, frame, local_aim, dt);
         for event in events {
             self.react(view, event);
@@ -320,7 +320,7 @@ impl Arena {
         backdrop::paint_moving(moving, view.map.def.theme, &terrain.palette, t);
 
         terrain.paint_pits(shadow, t);
-        terrain.paint_hazards(shadow, glow, view.map.time_at(frame.tick));
+        terrain.paint_hazards(shadow, glow, view.map.time_at(frame.present));
 
         // Painter's order, all in one mesh.
         let mut cast = Brush::default();
@@ -357,7 +357,7 @@ impl Arena {
                     &p.state,
                     &entry.name,
                     you,
-                    -terrain.half.y,
+                    terrain.half,
                     t,
                     over,
                     &mut self.text,

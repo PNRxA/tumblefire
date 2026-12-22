@@ -221,7 +221,7 @@ impl Sim {
         id
     }
 
-    fn insert_prop(&mut self, id: PropId, def: PropDef) {
+    pub(super) fn insert_prop(&mut self, id: PropId, def: PropDef) {
         let Some(shape) = collider(&def.shape) else { return };
         let (friction, restitution, ..) = material(def.material);
         let (body, _) = self.world.insert(
