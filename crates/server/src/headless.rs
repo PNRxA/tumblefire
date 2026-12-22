@@ -38,6 +38,11 @@ impl HeadlessClient {
         Ok((socket, answer))
     }
 
+    /// For sending things that are not [`ClientMsg`]s.
+    pub fn socket(&mut self) -> &mut WebSocketStream<MaybeTlsStream<TcpStream>> {
+        &mut self.socket
+    }
+
     pub async fn send(&mut self, msg: &ClientMsg) -> anyhow::Result<()> {
         Ok(self.socket.send(Message::Binary(encode(msg).into())).await?)
     }

@@ -60,7 +60,8 @@ pub enum ClientMsg {
     Emote(u8),
     /// Change name/look while in the room.
     SetProfile { name: String, look: PlayerLook },
-    /// Bots top the room up to this many players in total (0 = no bots).
+    /// Bots top the room up to this many players in total (0 = no bots). Only the host, i.e. the
+    /// human with the lowest id, may do this.
     SetBotFill(u8),
     /// Echoed back as [`ServerMsg::Pong`]. `time` is opaque to the server.
     Ping { time: u32 },
