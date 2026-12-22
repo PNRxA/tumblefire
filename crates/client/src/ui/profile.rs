@@ -379,7 +379,7 @@ fn matches_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         if m.easy {
             let r = rect(782.0, y - 16.0, 150.0, 32.0);
             pen.round(r, 16.0, rgb(PANEL));
-            pen.text("beginners only", r.center(), body(16.0, rgb(LILAC)));
+            pen.text("just for fun", r.center(), body(16.0, rgb(LILAC)));
         }
         let owned = super::state::stacks(&m.cards);
         let room = 13;
@@ -473,7 +473,7 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
                 }
             }
             if !m.ranked {
-                news.push(("Against beginners only: counted separately".into(), LILAC));
+                news.push(("Just for fun: counted separately".into(), LILAC));
             }
             let (text, color) = &news[(age / 2.6) as usize % news.len()];
             let line = rect(p.x + 14.0, r.end().y - 46.0, w - 28.0, 34.0);

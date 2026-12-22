@@ -5,7 +5,7 @@
 //!        session events -> arena effects and sound, HUD state -> interface, drawing
 //! ```
 
-use crate::app::{Flow, Remedy, Stage, Target};
+use crate::app::{Flow, Plans, Remedy, Stage, Target, sentence};
 use crate::arena::{self, Arena};
 use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
@@ -58,10 +58,7 @@ pub struct GameRoot {
     room: Option<LocalRoom>,
     /// The rules of offline games.
     rules: Option<(RoomSettings, Vec<BotSpec>)>,
-    /// What a room that is being opened is going to be like.
-    founding: Option<(RoomSettings, Vec<BotSpec>)>,
-    /// Only here to watch.
-    spectate: bool,
+    plans: Plans,
     /// The game stands still, and somebody has asked the room for something.
     asked: bool,
     /// While the list of rooms is open: the server it is from, and what asks it.
@@ -81,10 +78,6 @@ pub struct GameRoot {
     arena: Option<Arena>,
     /// Exists from when it is first opened.
     workshop: Option<Workshop>,
-    /// Leaving a room leads there.
-    from_workshop: bool,
-    /// A map to put into the room on the server that we are about to open.
-    hosting: Option<Box<MapDef>>,
     cues: Cues,
     career: Career,
     /// The lesson is being offered.
@@ -113,8 +106,7 @@ impl INode2D for GameRoot {
             couch: Couch::default(),
             room: None,
             rules: None,
-            founding: None,
-            spectate: false,
+            plans: Plans::default(),
             asked: false,
             lister: None,
             errors: BTreeMap::new(),
@@ -126,8 +118,6 @@ impl INode2D for GameRoot {
             audio: None,
             arena: None,
             workshop: None,
-            from_workshop: false,
-            hosting: None,
             cues: Cues::default(),
             career: Career::default(),
             inviting: false,
@@ -193,7 +183,7 @@ impl INode2D for GameRoot {
             }
         }
         self.rules = args.rules.clone();
-        self.spectate = args.spectate;
+        self.plans.spectate = args.spectate;
         self.args = args;
         self.apply_settings();
         if self.args.net_debug {
@@ -486,6 +476,7 @@ impl GameRoot {
     }
 
     fn start(&mut self, target: Target) {
+        self.plans.heading_for(&target);
         self.flow.start(target.clone());
         self.connect(target);
     }
@@ -495,7 +486,7 @@ impl GameRoot {
     fn connect(&mut self, target: Target) {
         // Whoever only watched wants to do so again.
         let watched = self.ui().ctx.shared.borrow().hud.as_ref().map(HudState::watching);
-        self.spectate = watched.unwrap_or(self.spectate);
+        self.plans.spectate = watched.unwrap_or(self.plans.spectate);
         self.close_session();
         let description = match &target {
             Target::Server { url, room } => match room {
@@ -543,7 +534,7 @@ impl GameRoot {
                 look,
                 room,
                 rejoin: self.flow.rejoin(slot),
-                spectate: self.spectate,
+                spectate: self.plans.spectate,
             }
         };
         Some(match target {
@@ -649,7 +640,7 @@ impl GameRoot {
                     }
                     self.found(slot);
                     // Offline there is nobody to say it to beforehand.
-                    if self.spectate && self.flow.offline() {
+                    if self.plans.spectate && self.flow.offline() {
                         self.tell(Some(slot), ClientMsg::SetSpectating(true));
                     }
                 }
@@ -994,12 +985,12 @@ impl GameRoot {
                 extra.notice = self.career.import(&mut extra.book, &copy_path());
             }
             Action::PlayOnline(room) => {
-                (self.spectate, self.founding) = (false, None);
+                self.plans.spectate = false;
                 let url = self.server();
                 self.start(Target::Server { url, room });
             }
             Action::Watch(room) => {
-                (self.spectate, self.founding) = (true, None);
+                self.plans.spectate = true;
                 let url = self.server();
                 self.start(Target::Server { url, room });
             }
@@ -1024,8 +1015,8 @@ impl GameRoot {
                 self.close_session();
                 self.flow.leave();
                 self.ui().reset(Some(Page::Menu));
-                self.hosting = None;
-                if std::mem::take(&mut self.from_workshop) {
+                self.plans.hosting = None;
+                if std::mem::take(&mut self.plans.from_workshop) {
                     self.ui().open(Page::Workshop);
                 }
                 self.update_music();
@@ -1117,7 +1108,7 @@ impl GameRoot {
         let s = &mut *s;
         match (&mut s.form, &mut s.hud) {
             (Some(form), _) if covered => form.refused(why),
-            (_, Some(hud)) => hud.toast(ToastKind::Info, None, why),
+            (_, Some(hud)) => hud.toast(ToastKind::Info, None, sentence(why)),
             _ => {}
         }
     }
@@ -1150,7 +1141,7 @@ impl GameRoot {
         let shared = self.ui().ctx.shared.clone();
         let Some(form) = shared.borrow_mut().form.take() else { return };
         let decided = (form.draft, form.bots);
-        self.spectate = false;
+        self.plans.spectate = false;
         match form.purpose {
             Purpose::Live => {}
             Purpose::Offline => {
@@ -1161,7 +1152,7 @@ impl GameRoot {
             }
             Purpose::Create { .. } => {
                 let room = RoomSelector::Create { private: !decided.0.public };
-                self.founding = Some(decided);
+                (self.plans.founding, self.plans.hosting) = (Some(decided), None);
                 let url = self.server();
                 self.start(Target::Server { url, room });
             }
@@ -1169,7 +1160,7 @@ impl GameRoot {
     }
     /// We have just come into a room that was opened for us: makes it what it is meant to be.
     fn found(&mut self, slot: usize) {
-        let Some((settings, bots)) = self.founding.take() else { return };
+        let Some((settings, bots)) = self.plans.founding.take() else { return };
         self.send(slot, Some(ClientMsg::SetSettings(Box::new(settings))));
         for b in bots {
             self.send(slot, Some(ClientMsg::AddBot { level: b.level, team: b.team }));
@@ -1592,12 +1583,12 @@ impl GameRoot {
                     self.ui().back();
                 }
                 Order::Play { map, bots, level, test } => {
-                    self.from_workshop = true;
+                    self.plans.from_workshop = true;
                     self.start(Target::Map { map, bots, level, test });
                 }
                 Order::Host(map) => {
-                    self.from_workshop = true;
-                    self.hosting = Some(map);
+                    self.plans.from_workshop = true;
+                    (self.plans.hosting, self.plans.founding) = (Some(map), None);
                     let room = RoomSelector::Create { private: true };
                     self.perform(Action::PlayOnline(room));
                 }
@@ -1614,12 +1605,13 @@ impl GameRoot {
         {
             hud.toast(ToastKind::Info, None, "Test play: Escape goes back to the editor");
         }
-        if let Some(map) = &self.hosting
+        // Once: the host may change their mind about it.
+        if let Some(map) = self.plans.hosting.take()
             && welcome.host == Some(welcome.you)
-            && !welcome.settings.custom_maps.contains(map)
+            && !welcome.settings.custom_maps.contains(&map)
         {
             let mut settings = welcome.settings.clone();
-            settings.custom_maps = vec![(**map).clone()];
+            settings.custom_maps = vec![*map];
             settings.maps.clear();
             self.send(slot, Some(ClientMsg::SetSettings(settings)));
         }

@@ -3,7 +3,10 @@
 
 use crate::net::Scenario;
 use std::collections::BTreeMap;
-use tumblefire_core::protocol::{BotLevel, ErrorCode, MapDef, RejoinToken, RoomSelector};
+use tumblefire_core::protocol::{
+    BotLevel, ErrorCode, MapDef, RejoinToken, RoomSelector, RoomSettings,
+};
+use tumblefire_core::room::BotSpec;
 
 /// Somewhere to play.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +54,37 @@ pub enum Remedy {
     QuickPlay,
     /// The others did not want us there any more: only other rooms will do.
     Banned,
+}
+
+/// What to do in the next room that is entered, other than playing.
+#[derive(Debug, Default)]
+pub struct Plans {
+    /// Only watch.
+    pub spectate: bool,
+    /// What a room that is being opened is going to be like.
+    pub founding: Option<(RoomSettings, Vec<BotSpec>)>,
+    /// A map to put into the room on the server that is being opened.
+    pub hosting: Option<Box<MapDef>>,
+    /// Leaving leads back to the workshop.
+    pub from_workshop: bool,
+}
+
+impl Plans {
+    /// Off to somewhere else than the last time. That may never have been reached, so forgets what
+    /// was only meant for there.
+    pub fn heading_for(&mut self, target: &Target) {
+        let server = matches!(target, Target::Server { room: RoomSelector::Create { .. }, .. });
+        if !server {
+            (self.founding, self.hosting) = (None, None);
+        }
+        if !matches!(target, Target::Map { .. }) && self.hosting.is_none() {
+            self.from_workshop = false;
+        }
+        // There would be nobody else to watch.
+        if matches!(target, Target::Tutorial | Target::Practice | Target::Map { .. }) {
+            self.spectate = false;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -233,7 +267,8 @@ impl Flow {
     }
 }
 
-fn sentence(s: &str) -> String {
+/// Something a server said, for showing to people.
+pub fn sentence(s: &str) -> String {
     let mut chars = s.trim().chars();
     match chars.next() {
         None => "The connection was closed.".into(),
@@ -247,11 +282,37 @@ fn sentence(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tumblefire_core::room::RoomConfig;
 
     const TOKEN: RejoinToken = RejoinToken(5);
 
     fn quick() -> Target {
         Target::Server { url: "ws://a".into(), room: RoomSelector::Quick }
+    }
+
+    /// A room could not be opened, and then somebody does something else.
+    #[test]
+    fn plans_are_for_one_place() {
+        let map = || Box::new(tumblefire_core::maps::all().remove(0));
+        let create =
+            Target::Server { url: "ws://a".into(), room: RoomSelector::Create { private: true } };
+        let test = |test| Target::Map { map: map(), bots: 1, level: None, test };
+        let plans = || Plans {
+            spectate: true,
+            founding: Some((RoomConfig::default().initial_settings(), vec![])),
+            hosting: Some(map()),
+            from_workshop: true,
+        };
+        let mut p = plans();
+        p.heading_for(&create);
+        assert!(p.founding.is_some() && p.hosting.is_some() && p.from_workshop);
+        for target in [Target::Offline, Target::Tutorial, Target::Practice, test(true), quick()] {
+            let mut p = plans();
+            p.heading_for(&target);
+            assert!(p.founding.is_none() && p.hosting.is_none(), "{target:?}");
+            assert_eq!(p.from_workshop, target == test(true), "{target:?}");
+            assert_eq!(p.spectate, matches!(target, Target::Offline | Target::Server { .. }));
+        }
     }
 
     #[test]
