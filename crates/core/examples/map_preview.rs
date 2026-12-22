@@ -1,0 +1,159 @@
+//! Draws every map as an SVG, after letting its physics settle for a moment.
+//!
+//! `cargo run -p tumblefire-core --example map_preview -- <out_dir> [seconds]`
+
+use std::fmt::Write;
+use tumblefire_core::protocol::*;
+use tumblefire_core::sim::Sim;
+use tumblefire_core::{TICK_RATE, Vec2, maps};
+
+fn main() -> std::io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let out = args.next().unwrap_or_else(|| "map_previews".into());
+    let seconds: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    std::fs::create_dir_all(&out)?;
+    for map in maps::all() {
+        let mut sim = Sim::new(map, 1);
+        for _ in 0..(seconds * TICK_RATE as f32) as u32 {
+            sim.step();
+        }
+        let file = format!("{out}/{}.svg", sim.map().def.name.to_lowercase().replace(' ', "_"));
+        std::fs::write(&file, draw(&sim))?;
+        println!("{file}");
+    }
+    Ok(())
+}
+
+fn shape(svg: &mut String, shape: &Shape, pos: Vec2, rot: f32, style: &str) {
+    let place = format!("transform='translate({} {}) rotate({})'", pos.x, pos.y, rot.to_degrees());
+    let _ = match shape {
+        Shape::Ball { radius } => writeln!(
+            svg,
+            "<g {place} {style}><circle r='{radius}'/><path d='M0 0H{radius}' stroke-opacity='.5'/></g>"
+        ),
+        Shape::Box { half } => writeln!(
+            svg,
+            "<rect {place} {style} x='{}' y='{}' width='{}' height='{}'/>",
+            -half.x,
+            -half.y,
+            half.x * 2.0,
+            half.y * 2.0
+        ),
+        Shape::Poly { points } => {
+            let list: Vec<String> = points.iter().map(|p| format!("{},{}", p.x, p.y)).collect();
+            writeln!(svg, "<polygon {place} {style} points='{}'/>", list.join(" "))
+        }
+    };
+}
+
+fn draw(sim: &Sim) -> String {
+    let map = &sim.map().def;
+    let time = sim.map().time_at(sim.tick() as f64);
+    let (sky, ground) = match map.theme {
+        Theme::Dusk => ("#2b2440", "#6d5a8c"),
+        Theme::Foundry => ("#2a1c1c", "#6b5750"),
+        Theme::Glacier => ("#173042", "#7fb2cc"),
+        Theme::Meadow => ("#bfe3ea", "#5a8f4e"),
+        Theme::Neon => ("#120c26", "#4336a0"),
+        Theme::Desert => ("#f0d9a8", "#b5834a"),
+    };
+    let mut svg = String::new();
+    let _ = writeln!(
+        svg,
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-17.5 -10.5 35 21' width='1400' height='840'>\
+         <rect x='-17.5' y='-10.5' width='35' height='21' fill='#111'/>\
+         <rect x='-16' y='-9' width='32' height='18' fill='{sky}'/>"
+    );
+    for h in &map.hazards {
+        let (pos, rot) = h.motion.map_or((h.pos, h.rot), |m| m.pose(h.pos, h.rot, time));
+        if let Some(m) = h.motion {
+            path(&mut svg, h.pos, h.pos + m.offset, "#f55");
+        }
+        let style = match h.kind {
+            HazardKind::Lava => "fill='#ff5a1f'",
+            HazardKind::Saw => {
+                "fill='#dfe5ec' stroke='#e33' stroke-width='.12' stroke-dasharray='.2 .15'"
+            }
+            HazardKind::Spikes => "fill='#e33'",
+        };
+        shape(&mut svg, &h.shape, pos, rot, style);
+    }
+    for s in &map.statics {
+        let (pos, rot) = s.motion.map_or((s.pos, s.rot), |m| m.pose(s.pos, s.rot, time));
+        if let Some(m) = s.motion {
+            path(&mut svg, s.pos, s.pos + m.offset, "#fff");
+        }
+        let fill = match s.surface {
+            Surface::Normal => ground,
+            Surface::Ice => "#d8f3ff",
+            Surface::Rubber => "#ff5fa8",
+        };
+        let edge = if s.one_way {
+            "stroke='#fff' stroke-width='.06' stroke-dasharray='.25 .15'"
+        } else {
+            ""
+        };
+        shape(&mut svg, &s.shape, pos, rot, &format!("fill='{fill}' {edge}"));
+    }
+    for p in &map.bounce_pads {
+        shape(&mut svg, &Shape::Box { half: p.half }, p.pos, p.rot, "fill='#3df58a'");
+        path(&mut svg, p.pos, p.pos + p.launch * 0.1, "#3df58a");
+    }
+    let body = |r: BodyRef, anchor: Vec2| match r {
+        BodyRef::World => Some(anchor),
+        BodyRef::Prop(i) => {
+            let s = sim.prop_states().into_iter().find(|s| s.id == i)?;
+            Some(s.pos.get() + anchor.rotated(s.rot.get()))
+        }
+    };
+    for (state, prop) in sim.prop_states().iter().zip(sim.props().values()) {
+        let fill = match (prop.def.kind, prop.def.material) {
+            (PropKind::ExplosiveBarrel, _) => "#e5402f",
+            (_, Material::Wood) => "#c08d54",
+            (_, Material::Metal) => "#8a93a6",
+            (_, Material::Stone) => "#857a70",
+            (_, Material::Glass) => "#c7f4ff",
+            (_, Material::Ice) => "#9fe0ff",
+            (_, Material::Rubber) => "#ff8fd0",
+        };
+        let style = format!("fill='{fill}' stroke='#0008' stroke-width='.07'");
+        shape(&mut svg, &prop.def.shape, state.pos.get(), state.rot.get(), &style);
+    }
+    for j in &map.joints {
+        let (Some(a), Some(b)) = (body(j.a, j.anchor_a), body(j.b, j.anchor_b)) else { continue };
+        if matches!(j.kind, JointKind::Rope { .. }) {
+            path(&mut svg, a, b, "#fd6");
+        }
+        let _ = writeln!(svg, "<circle cx='{}' cy='{}' r='.1' fill='#fd6'/>", b.x, b.y);
+    }
+    for (i, s) in map.spawns.iter().enumerate() {
+        let _ = writeln!(
+            svg,
+            "<circle cx='{x}' cy='{y}' r='.5' fill='#3af6' stroke='#3af' stroke-width='.05'/>\
+             <text x='{x}' y='{}' font-size='.6' text-anchor='middle' fill='#fff'>{i}</text>",
+            s.y + 0.2,
+            x = s.x,
+            y = s.y
+        );
+    }
+    let safe = map.safe_half_size(1.0);
+    let _ = writeln!(
+        svg,
+        "<rect x='{}' y='{}' width='{}' height='{}' fill='none' stroke='#f0f' stroke-width='.04' stroke-dasharray='.3'/>\
+         <text x='-15.7' y='-8.2' font-size='.7' fill='#fff' stroke='#000' stroke-width='.02'>{}</text></svg>",
+        -safe.x,
+        -safe.y,
+        safe.x * 2.0,
+        safe.y * 2.0,
+        map.name
+    );
+    svg
+}
+
+fn path(svg: &mut String, a: Vec2, b: Vec2, color: &str) {
+    let _ = writeln!(
+        svg,
+        "<path d='M{} {}L{} {}' stroke='{color}' stroke-width='.06' fill='none'/>",
+        a.x, a.y, b.x, b.y
+    );
+}
