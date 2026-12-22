@@ -13,6 +13,10 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
   seats and make room when people arrive.
 - **Up to four on one couch**, with a gamepad each (or one of you on mouse and keyboard), offline
   or together in a room on a server. Press A to join in, whenever you like.
+- **New here?** A two-minute lesson shows how it works, a practice range lets you try any card on
+  patient targets, and the codex explains every card, map and hazard.
+- **Dress up.** Hats, faces, patterns, trails, knock-outs and victory poses, most of them unlocked by
+  playing. Your statistics stay on your machine.
 - **Online or offline**, on Linux, Windows and macOS, with mouse and keyboard or a gamepad.
 
 | | |

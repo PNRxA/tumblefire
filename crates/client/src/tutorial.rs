@@ -78,6 +78,8 @@ impl Step {
 const WAY: f32 = 8.0;
 /// Enough shooting even if nothing gets hit.
 const PLENTY: u32 = 14;
+/// Rounds after which it does not matter who wins.
+const PATIENCE: u32 = 4;
 /// Seconds of praise between two steps.
 const PRAISE: f32 = 1.1;
 /// How many steps somebody has to have done to have learned something.
@@ -125,6 +127,7 @@ pub struct Tutorial {
     reloads: u32,
     pulses: u32,
     wins: u32,
+    rounds: u32,
     picks: Vec<CardId>,
     cards: bool,
     called: bool,
@@ -141,7 +144,8 @@ impl Tutorial {
             Step::Shoot => of(self.broken, 2).max(of(self.shots, PLENTY)),
             Step::Reload => of(self.reloads, 1),
             Step::Pulse => of(self.pulses, 1),
-            Step::Fight => of(self.wins, 1),
+            // Losing teaches something, too.
+            Step::Fight => of(self.wins, 1).max(of(self.rounds, PATIENCE)),
             Step::Card => of(self.picks.len() as u32, 1),
             Step::Done => 1.0,
         };
@@ -171,9 +175,9 @@ impl Tutorial {
         let me = |id: &PlayerId| locals.contains(id);
         let pos = states.iter().find(|s| me(&s.id) && s.alive()).map(|s| s.pos.get());
         if let (Some(a), Some(b)) = (self.at, pos) {
-            // Not when put somewhere else.
+            // Not when put somewhere else; but slow machines show big steps.
             let d = (a.x - b.x).abs();
-            if d < 1.0 {
+            if d < 3.0 {
                 self.way += d;
             }
         }
@@ -191,7 +195,10 @@ impl Tutorial {
                     self.reloads += 1;
                 }
                 GameEvent::PulseUsed { id, .. } if me(id) => self.pulses += 1,
-                GameEvent::RoundEnded { winner: Some(id), .. } if me(id) => self.wins += 1,
+                GameEvent::RoundEnded { winner, .. } => {
+                    self.rounds += 1;
+                    self.wins += winner.as_ref().is_some_and(me) as u32;
+                }
                 GameEvent::CardPicked { id, card, .. } if me(id) => self.picks.push(*card),
                 GameEvent::PhaseChanged(info) => self.cards = info.phase == Phase::CardPick,
                 _ => {}
@@ -255,8 +262,8 @@ pub fn map() -> MapDef {
         kill_margin: 3.0,
         statics: vec![
             wall(0.0, floor + 1.0, 32.0, 2.0),
-            wall(-15.5, -1.0, 1.0, 14.0),
-            wall(15.5, -1.0, 1.0, 14.0),
+            wall(-15.5, -0.5, 1.0, 15.0),
+            wall(15.5, -0.5, 1.0, 15.0),
             // The shelf with the crates
             wall(-11.4, 2.75, 4.2, 0.5),
             // The shaft

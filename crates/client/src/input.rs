@@ -565,6 +565,8 @@ impl InputReader {
                     e.set_global_position(at);
                     e.set_relative(Vector2::new(5.0, 5.0));
                     input.parse_input_event(&e);
+                    // Aiming asks where the pointer really is.
+                    input.warp_mouse(at);
                 }
                 if let Pressed::Click(..) = press.what {
                     let mut e = InputEventMouseButton::new_gd();
