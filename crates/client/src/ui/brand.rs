@@ -19,9 +19,10 @@ use tumblefire_core::protocol::PlayerLook;
 /// Name, size, and what is painted around the middle of it.
 type Picture = (&'static str, V2, fn(&mut Pen));
 
-const PICTURES: [Picture; 3] = [
+const PICTURES: [Picture; 4] = [
     ("icon", v2(1024.0, 1024.0), icon),
     ("icon_small", v2(1024.0, 1024.0), icon_small),
+    ("icon_tiny", v2(1024.0, 1024.0), icon_tiny),
     ("splash", v2(1280.0, 720.0), splash),
 ];
 
@@ -65,13 +66,24 @@ fn icon(pen: &mut Pen) {
 
 /// For sizes at which there is no room for a poster.
 fn icon_small(pen: &mut Pen) {
-    pen.cached(&"small icon", V2::ZERO, |b| {
+    plate(pen);
+    let pose = Pose { look: v2(0.2, 0.0), ..Default::default() };
+    blob(pen, v2(0.0, 118.0), 306.0, MASCOT, pose);
+}
+
+/// For those at which there is no room for a hat either.
+fn icon_tiny(pen: &mut Pen) {
+    plate(pen);
+    let pose = Pose { look: V2::ZERO, ..Default::default() };
+    blob(pen, v2(0.0, 0.0), 390.0, PlayerLook { hat: 0, ..MASCOT }, pose);
+}
+
+fn plate(pen: &mut Pen) {
+    pen.cached(&"icon plate", V2::ZERO, |b| {
         let r = rect(-500.0, -500.0, 1000.0, 1000.0);
         b.poly(&rounded(&corners(r), 70.0), rgb(INK));
         b.poly(&rounded(&corners(r.grow(-44.0)), 40.0), rgb(PINK));
     });
-    let pose = Pose { look: v2(0.2, 0.0), ..Default::default() };
-    blob(pen, v2(0.0, 118.0), 306.0, MASCOT, pose);
 }
 
 fn splash(pen: &mut Pen) {
@@ -120,13 +132,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>, save_to: Option<String>) {
                 (190.0, 800.0, 96.0),
                 (310.0, 800.0, 64.0),
             ],
-            1 => &[
-                (1560.0, 60.0, 320.0),
-                (420.0, 800.0, 48.0),
-                (500.0, 800.0, 32.0),
-                (560.0, 800.0, 24.0),
-                (610.0, 800.0, 16.0),
-            ],
+            1 => &[(1560.0, 60.0, 320.0), (420.0, 800.0, 48.0), (500.0, 800.0, 32.0)],
+            2 => &[(1560.0, 400.0, 320.0), (560.0, 800.0, 24.0), (610.0, 800.0, 16.0)],
             _ => &[(740.0, 20.0, 800.0), (1000.0, 780.0, 480.0)],
         };
         for &(x, y, w) in shown {
