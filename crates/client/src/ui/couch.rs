@@ -93,7 +93,7 @@ pub fn key_cap(pen: &mut Pen, at: V2, s: &Shared, kind: Kind, deed: Deed, size: 
     let w = w.max(size * 2.0);
     let r = rect(at.x - w / 2.0, at.y - size, w, size * 2.0);
     pen.round(Rect2::new(r.position + v2(0.0, size * 0.22), r.size), size * 0.5, rgb(INK));
-    pen.round(Rect2::new(r.position, r.size - v2(0.0, 2.0)), size * 0.5, rgb(CREAM));
+    pen.round(Rect2::new(r.position, r.size - v2(0.0, 2.0)), size * 0.5, rgb(PAPER));
     match turn {
         None => pen.text(&text, at - v2(0.0, 1.0), style),
         Some(turn) => pen.at(at - v2(0.0, 1.0), turn * TAU, V2::ONE, |pen| {
@@ -117,8 +117,7 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let alpha = if trouble.is_some() { 1.0 } else { see_through(hud, r) };
         pen.faded(alpha, |pen| {
             let color = player_color(look);
-            pen.round(r, 20.0, rgb(INK).with_alpha(0.74));
-            pen.round_line(r, 20.0, 3.0, color.with_alpha(0.9));
+            pen.glass_rim(r, color, 4.0);
             let mid = r.center().y;
             let pose = Pose { dead: state.is_none(), ..Default::default() };
             let face = v2(r.position.x + 36.0, mid + 4.0);
@@ -129,7 +128,7 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             let line = |pen: &mut Pen, top: &str, below: &str, color: u32| {
                 let dy = if below.is_empty() { 0.0 } else { 12.0 };
                 pen.text_fit(top, v2(left, mid - dy), room, display(21.0, rgb(color)).left());
-                pen.text_fit(below, v2(left, mid + 14.0), room, body(16.0, rgb(LILAC)).left());
+                pen.text_fit(below, v2(left, mid + 14.0), room, body(16.0, rgb(QUIET)).left());
             };
             if let Some((top, below, color)) = &trouble {
                 line(pen, top, below, *color);
@@ -139,13 +138,13 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
                     Some(false) => "In next round".to_string(),
                     _ => format!("{jump}: join the game"),
                 };
-                line(pen, "Watching", &below, CREAM);
+                line(pen, "Watching", &below, PAPER);
             } else if let Some(me) = state {
                 vitals(pen, r, me);
             } else if let Some(l) = local {
                 let name = entry.map_or("", |e| e.name.as_str());
                 let below = l.respawning().map_or(String::new(), |s| format!("{s:.1} s"));
-                line(pen, hud.sidelined(l).unwrap_or(name), &below, CREAM);
+                line(pen, hud.sidelined(l).unwrap_or(name), &below, PAPER);
             }
             if let Some(team) = entry.and_then(|e| e.team) {
                 super::teams::emblem(pen, r.position + v2(56.0, 56.0), 9.0, team);
@@ -153,13 +152,13 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             if let Some(n) = local.and_then(|l| hud.lives(l.id)) {
                 for i in 0..n.min(5) {
                     let at = v2(r.position.x + 80.0 + 22.0 * i as f32, r.position.y - 4.0);
-                    glyph(pen, "heart", at, 9.5, rgb(0xff5a6e), rgb(INK));
+                    glyph(pen, "heart", at, 9.5, rgb(BAD), rgb(INK));
                 }
             }
             if seat.leaving > 0.0 {
-                pen.round(r, 20.0, rgb(INK).with_alpha(0.85));
+                pen.glass(r, 20.0);
                 let text = if seat.leaving < 1.0 { "Keep holding to drop out" } else { "Bye!" };
-                pen.text(text, r.center() - v2(0.0, 10.0), display(20.0, rgb(CREAM)));
+                pen.text(text, r.center() - v2(0.0, 10.0), display(20.0, rgb(PAPER)));
                 let bar = rect(r.position.x + 24.0, mid + 12.0, 252.0, 10.0);
                 pen.round(bar, 5.0, rgb(PANEL_HI));
                 let w = (252.0 * seat.leaving as f32).max(10.0);
@@ -182,14 +181,14 @@ fn trouble(seat: &super::SeatView) -> Option<(String, String, u32)> {
     }
     Some(match &seat.status {
         Status::In => return None,
-        Status::Out | Status::Connecting => ("Joining...".into(), String::new(), CREAM),
+        Status::Out | Status::Connecting => ("Joining...".into(), String::new(), PAPER),
         Status::Waiting(_) => ("Reconnecting...".into(), String::new(), YELLOW),
         Status::Refused(why) => {
             let hint = match seat.device {
                 Device::Keyboard => "Enter: try again   Esc: menu",
                 Device::Pad(_) => "A: try again   hold View: leave",
             };
-            (why.clone(), hint.into(), 0xff8f8f)
+            (why.clone(), hint.into(), BAD)
         }
     })
 }
@@ -206,33 +205,26 @@ fn vitals(pen: &mut Pen, r: Rect2, me: &PlayerState) {
         RED
     };
     let bar = rect(x, y + 12.0, w, 22.0);
-    pen.round(bar, 9.0, rgb(0x0d0918));
-    if share > 0.0 {
-        let fill = rect(x + 3.0, y + 15.0, ((w - 6.0) * share).max(11.0), 16.0);
-        pen.round(fill, 6.0, rgb(color));
-    }
-    pen.text(&me.hp.to_string(), bar.center(), display(17.0, Color::WHITE).outline(3.0));
+    pen.progress(bar, share, rgb(color), 4);
+    pen.text(&me.hp.to_string(), bar.center(), stencil(19.0, rgb(PAPER_WHITE)).outline(4.0));
     if !me.reload.is_zero() || me.ammo == 0 {
-        let bar = rect(x, y + 43.0, w, 11.0);
-        pen.round(bar, 5.0, rgb(0x0d0918));
-        let done = (w * (1.0 - me.reload.get())).max(11.0);
-        pen.round(Rect2::new(bar.position, v2(done, 11.0)), 5.0, rgb(ORANGE));
+        pen.progress(rect(x, y + 43.0, w, 13.0), 1.0 - me.reload.get(), rgb(ORANGE), 1);
     } else {
         let max = me.max_ammo.max(1);
         let step = (w / max as f32).min(20.0);
         for i in 0..max {
-            let c = rgb(if i < me.ammo { 0xffe08a } else { 0x3c3358 });
+            let c = rgb(if i < me.ammo { PAPER } else { DIM });
             let shot = rect(x + i as f32 * step, y + 41.0, (step - 3.0).max(2.0), 15.0);
             pen.round(shot, 4.0, c);
         }
     }
     let c = v2(r.end().x - 32.0, r.center().y);
-    pen.circle(c, 23.0, rgb(0x0d0918));
+    pen.circle(c, 23.0, rgb(INK));
     if me.pulse_cooldown.is_zero() {
         pen.circle(c, 20.0 + (time() * 4.0).sin(), rgb(BLUE));
         glyph(pen, "pulse", c, 13.0, Color::WHITE, rgb(BLUE));
     } else {
-        glyph(pen, "pulse", c, 11.0, rgb(0x5a4f80), rgb(INK));
+        glyph(pen, "pulse", c, 11.0, rgb(DIM), rgb(INK));
         let done = TAU * (1.0 - me.pulse_cooldown.get());
         pen.arc(c, 20.0, -PI / 2.0, -PI / 2.0 + done, 5.0, rgb(BLUE));
     }
@@ -246,9 +238,9 @@ fn catch_up(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, o: &Offer, col
     let kind = s.kind_of(l.slot);
     pen.faded(see_through(hud, r) * clamp01(arrive), |pen| {
         pen.at(v2(0.0, (1.0 - arrive) * 80.0), 0.0, V2::ONE, |pen| {
-            pen.boxed(r, 20.0, Some(rgb(INK).with_alpha(0.84)), Some((3.0, color)), None);
+            pen.glass_rim(r, color, 4.0);
             let (x, y) = (r.position.x, r.position.y);
-            pen.text("CATCH-UP PICK", v2(x + 16.0, y + 20.0), display(18.0, rgb(CREAM)).left());
+            pen.text("CATCH-UP PICK", v2(x + 16.0, y + 20.0), display(18.0, rgb(PAPER)).left());
             if o.offer.more > 0 {
                 let more = format!("{} more", o.offer.more);
                 let at = v2(r.end().x - 14.0, y + 20.0);
@@ -352,7 +344,7 @@ pub fn picks(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let pop = back_out(age / 0.4);
     pen.at(v2(W / 2.0, 158.0), -0.01, v2(pop, pop), |pen| {
         let title = if pickers.len() > 1 { "PICK YOUR CARDS" } else { "PICK A CARD" };
-        pen.text(title, V2::ZERO, display(52.0, rgb(CREAM)).outline(6.0));
+        pen.text(title, V2::ZERO, display(52.0, rgb(PAPER)).outline(6.0));
     });
     if let Some(o) =
         offers().filter(|o| o.chosen.is_none()).min_by(|a, b| a.left.total_cmp(&b.left))
@@ -373,10 +365,7 @@ pub fn timer(pen: &mut Pen, o: &Offer, r: Rect2) {
     let hurry = o.left < 4.0;
     let color = if hurry { rgb(RED) } else { rgb(ORANGE) };
     let r = if hurry { r.grow((time() * 14.0).sin() + 1.0) } else { r };
-    pen.boxed(r, 20.0, Some(rgb(0x2b2440)), Some((3.0, rgb(PANEL_HI))), None);
-    let inner = r.grow(-4.0);
-    let w = (inner.size.x * share).max(inner.size.y);
-    pen.round(Rect2::new(inner.position, v2(w, inner.size.y)), 20.0, color);
+    pen.progress(r, share, color, 1);
 }
 
 fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout, index: usize) {
@@ -388,8 +377,9 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
     let done = l.offer.is_none() && picked.is_some();
     let seat = s.seats.iter().find(|x| x.slot == l.slot);
 
-    let shade = mix(rgb(0x1c1530), color, if done { 0.18 } else { 0.1 });
-    pen.boxed(area, 30.0, Some(shade.with_alpha(0.94)), Some((4.0, color)), None);
+    let shade = mix(rgb(INK), color, if done { 0.18 } else { 0.1 });
+    pen.glass_rim(area, color, 7.0);
+    pen.round(area.grow(-3.0), 30.0, shade);
     let (x, y) = (area.position.x, area.position.y + 42.0);
     blob(pen, v2(x + 46.0, y + 4.0), 25.0, entry.look, Pose::default());
     badge(pen, v2(x + 104.0, y), l.slot, color, 24.0);
@@ -405,10 +395,10 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
     } else {
         "D-pad and A".into()
     };
-    let style = body(20.0, rgb(LILAC)).right();
+    let style = body(20.0, rgb(QUIET)).right();
     let hint_w = pen.width(&hint, style);
     let room = area.size.x - 150.0 - hint_w - 34.0;
-    pen.text_fit(&entry.name, v2(x + 138.0, y), room, display(29.0, rgb(CREAM)).left());
+    pen.text_fit(&entry.name, v2(x + 138.0, y), room, display(29.0, rgb(PAPER)).left());
     pen.text(&hint, v2(area.end().x - 20.0, y), style);
 
     let owned = |id: CardId| entry.cards.iter().filter(|&&c| c == id).count();
@@ -426,7 +416,7 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
                     pen.at(r.center(), 0.0, grow, |pen| {
                         let r = Rect2::new(r.size / -2.0, r.size);
                         if hot {
-                            pen.round(r.grow(7.0), 29.0, rgb(CREAM));
+                            pen.focus_ring(r.grow(2.0));
                         }
                         cards::tile(pen, id, r, owned(id), hot);
                     });
@@ -437,7 +427,7 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
                     pen.at(r.center(), turn, grow * k, |pen| {
                         if hot {
                             let ring = Rect2::new(cards::CARD / -2.0, cards::CARD).grow(12.0);
-                            pen.round(ring, 46.0, rgb(CREAM));
+                            pen.focus_ring(ring.grow(-6.0));
                         }
                         cards::flipping(pen, id, since / 0.4, hot as u8 as f32, owned(id));
                     });
@@ -473,10 +463,9 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
     let at = v2(mid.x, area.end().y - 44.0);
     pen.at(at, -0.05, v2(k, k), |pen| {
         let text = if auto { "OUT OF TIME" } else { "READY!" };
-        let style = display(40.0, rgb(INK));
+        let style = stencil(40.0, rgb(INK));
         let w = pen.width(text, style) + 50.0;
-        pen.round(rect(-w / 2.0 - 4.0, -33.0, w + 8.0, 66.0), 26.0, rgb(INK));
-        pen.round(rect(-w / 2.0, -29.0, w, 58.0), 24.0, if auto { rgb(GREY) } else { rgb(GREEN) });
+        pen.note(rect(-w / 2.0, -29.0, w, 58.0), if auto { rgb(QUIET) } else { rgb(YELLOW) });
         pen.text(text, V2::ZERO, style);
     });
 }

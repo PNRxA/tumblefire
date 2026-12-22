@@ -5,6 +5,8 @@ use super::blob::Blob;
 use super::brush::*;
 use super::layers::Text;
 use super::theme::*;
+use crate::style::colors;
+use crate::style::ink::gnawed;
 use crate::ui::teams::{emblem_points, team_color};
 use crate::view::View;
 use godot::builtin::{Color, Vector2};
@@ -67,7 +69,7 @@ pub fn paint_hill(
     };
     let (at, half) = (px(zone.pos), px(zone.half));
     let color = owner.map_or(rgb(NEUTRAL), |s| side_color(s, blobs, view));
-    let shown = if contested { mix(rgb(0xff4b3e), rgb(0xffffff), 0.12) } else { color };
+    let shown = if contested { mix(rgb(colors::RED), rgb(0xffffff), 0.12) } else { color };
     let busy = owner.is_some() || contested;
     let beat = 0.5 + 0.5 * (t * if contested { 11.0 } else { 3.0 }).sin();
 
@@ -106,7 +108,7 @@ pub fn paint_hill(
     // The flag.
     let foot = at + v2(0.0, half.y);
     let tip = v2(at.x, at.y - half.y - 34.0);
-    for (w, c) in [(13.0, rgb(INK)), (7.0, rgb(0xe9dcc0))] {
+    for (w, c) in [(13.0, rgb(INK)), (7.0, rgb(colors::PAPER_EDGE))] {
         main.line(foot, tip, w, c);
     }
     let cloth: Vec<Vector2> = (0..=8)
@@ -125,7 +127,7 @@ pub fn paint_hill(
         _ => paint_crown(main, sign + v2(0.0, 2.0), 13.0, rgb(INK), rgb(INK)),
     }
     main.circle(tip, 9.0, rgb(INK));
-    main.circle(tip, 5.5, rgb(0xffd23f));
+    main.circle(tip, 5.5, rgb(colors::YELLOW));
 
     // How long the leader (or whoever is on it) has held it.
     let goal = view.setup.hold_ticks.max(1) as f32;
@@ -140,7 +142,7 @@ pub fn paint_hill(
     let bar = tip - v2(0.0, 30.0);
     let w = 86.0;
     over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 24.0, rgb(INK));
-    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 15.0, rgb(0x443c5c));
+    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 15.0, rgb(colors::NIGHT));
     let done = (ticks / goal).min(1.0);
     if done > 0.01 {
         over.line(bar - v2(w, 0.0), bar + v2(w * (2.0 * done - 1.0), 0.0), 15.0, c);
@@ -150,7 +152,7 @@ pub fn paint_hill(
     } else {
         format!("{:.1} / {:.0}", ticks / TICK_RATE as f32, goal / TICK_RATE as f32)
     };
-    let c = if contested { lighter(rgb(0xff4b3e), 0.5 * beat) } else { Color::WHITE };
+    let c = if contested { lighter(rgb(colors::RED), 0.5 * beat) } else { Color::WHITE };
     text.label(&label, bar - v2(0.0, 19.0), 0.62, c);
 }
 
@@ -200,12 +202,12 @@ pub fn paint_bomb(
     back.circle(hold, size + 3.0, fade(rgb(INK), 0.2));
     over.circle(hold, size + 5.0, rgb(INK));
     let flash = if (t * rate).fract() < 0.5 && left < 0.5 { 1.0 } else { 0.0 };
-    over.circle(hold, size, mix(rgb(0x35304c), rgb(0xff3b30), flash * 0.9));
+    over.circle(hold, size, mix(rgb(colors::PANEL), rgb(0xff3b30), flash * 0.9));
     over.circle(hold + v2(-6.0, -7.0), 5.0, fade(Color::WHITE, 0.55));
     let neck = hold + v2(size * 0.62, -size * 0.72);
     over.line(hold + v2(size * 0.4, -size * 0.5), neck, 9.0, rgb(INK));
     let burn = neck + v2(8.0, -9.0);
-    over.line(neck, burn, 4.0, rgb(0xe9dcc0));
+    over.line(neck, burn, 4.0, rgb(colors::PAPER_EDGE));
     over.star(burn, &star_points(burn, 12.0 + 4.0 * beat, 5.0, 5, -t * 7.0), Color::WHITE, hot);
 
     let digits = if seconds < 9.95 { format!("{seconds:.1}") } else { format!("{seconds:.0}") };
@@ -227,8 +229,9 @@ pub fn paint_pass(from: Vector2, to: Vector2, age: f32, over: &mut Brush, glow: 
 
 /// Behind the blob: a rim in the colour of its team.
 pub fn paint_rim(blob: &Blob, team: u8, b: &mut Brush) {
-    b.circle(blob.pos, blob.radius + 9.5, rgb(INK));
-    b.circle(blob.pos, blob.radius + 7.0, team_color(team));
+    let r = blob.radius * Blob::RIM;
+    b.circle(blob.pos, r + 8.5, rgb(INK));
+    b.circle(blob.pos, r + 6.0, team_color(team));
 }
 
 pub fn paint_emblem(b: &mut Brush, at: Vector2, r: f32, team: u8, color: Color) {
@@ -287,7 +290,7 @@ pub fn paint_lives(b: &mut Brush, at: Vector2, left: u8, of: u8) {
             );
         };
         heart(b, 9.5, rgb(INK));
-        heart(b, 6.2, if i < left { rgb(0xff5a6e) } else { rgb(0x4d4568) });
+        heart(b, 6.2, if i < left { rgb(0xff5a6e) } else { rgb(colors::GREY) });
     }
 }
 
@@ -313,11 +316,12 @@ pub fn paint_speech(
     let up = if at.y < blob.pos.y { 1.0 } else { -1.0 };
     let lean = (blob.pos.x - at.x).clamp(-w + 30.0, w - 30.0);
     let tail = [v2(lean - 13.0, 16.0 * up), v2(lean + 13.0, 16.0 * up), v2(lean, 44.0 * up)];
-    let panel = rounded(&rect_points(v2(0.0, 0.0), v2(w, 23.0)), 20.0);
+    let panel = rect_points(v2(0.0, 0.0), v2(w, 23.0));
+    let paper = rgb(colors::PAPER);
     b.poly(&xf.all(&inset(&panel, -4.5)), rgb(INK));
     b.stroke(&xf.all(&tail), 9.0, rgb(INK), true);
-    b.poly(&xf.all(&panel), Color::WHITE);
-    b.poly(&xf.all(&tail), Color::WHITE);
+    b.star(xf.origin(), &xf.all(&gnawed(&panel, 2.5, 14.0, words.len() as u32)), paper, paper);
+    b.poly(&xf.all(&tail), paper);
     if grow > 0.8 {
         text.plain(words, at + v2(0.0, 8.0), 0.55, rgb(INK));
     }

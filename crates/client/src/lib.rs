@@ -39,6 +39,7 @@ mod progress;
 mod session;
 mod settings;
 mod shots;
+mod style;
 mod tutorial;
 mod ui;
 mod view;

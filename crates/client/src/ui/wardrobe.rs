@@ -233,7 +233,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let s = c.shared.borrow();
             let mid = v2(28.0, 28.0);
             if s.selected == seat || focused(&me) || me.is_hovered() {
-                pen.circle(mid, 28.0, rgb(if s.selected == seat { CREAM } else { LILAC }));
+                pen.circle(mid, 28.0, rgb(if s.selected == seat { PAPER } else { QUIET }));
             }
             badge(pen, mid, seat, blob::player_color(s.settings.profiles[seat].look), 23.0);
         });
@@ -249,15 +249,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     }
     let name = name_field(ctx, &root, rect(130.0, 750.0, 470.0, 70.0));
     let c = ctx.clone();
-    button(ctx, &root, rect(130.0, 858.0, 225.0, 76.0), "SHUFFLE", 0x9a5fe0, move || {
+    button(ctx, &root, rect(130.0, 858.0, 225.0, 76.0), "SHUFFLE", VIOLET, move || {
         let s = &mut *c.shared.borrow_mut();
         shuffle(s, s.selected);
         c.act(Action::ProfileChanged);
     });
     let c = ctx.clone();
-    button(ctx, &root, rect(375.0, 858.0, 225.0, 76.0), "DONE", 0x3fa655, move || {
-        c.act(Action::Back)
-    });
+    button(ctx, &root, rect(375.0, 858.0, 225.0, 76.0), "DONE", GO, move || c.act(Action::Back));
 
     // ---- the shelves
     let which: fn(&mut Extra) -> &mut usize = |e| &mut e.wardrobe;
@@ -294,10 +292,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let tried = s.extra.trying == Some(item);
         let all = Rect2::new(V2::ZERO, size);
         let bg = match () {
-            _ if worn => rgb(0x9a5fe0),
+            _ if worn => rgb(VIOLET),
             _ if look.hot => rgb(PANEL_HI),
             _ if has => rgb(NIGHT),
-            _ => rgb(0x211a35),
+            _ => rgb(NIGHT),
         };
         pen.round(all, 22.0, bg);
         if tried {
@@ -312,13 +310,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 sample(pen, item, wearer, 48.0, stage, live);
             });
         });
-        let ink = rgb(if has { CREAM } else { LILAC });
+        let ink = rgb(if has { PAPER } else { QUIET });
         pen.text_fit(item.name(), v2(size.x / 2.0, size.y - 19.0), size.x - 16.0, body(19.0, ink));
         if worn {
-            pen.circle(v2(size.x - 22.0, 22.0), 14.0, rgb(CREAM));
-            glyph(pen, "check", v2(size.x - 22.0, 22.0), 8.0, rgb(0x9a5fe0), rgb(CREAM));
+            pen.circle(v2(size.x - 22.0, 22.0), 14.0, rgb(PAPER));
+            glyph(pen, "check", v2(size.x - 22.0, 22.0), 8.0, rgb(VIOLET), rgb(PAPER));
         } else if !has {
-            lock(pen, v2(size.x - 24.0, 22.0), 12.0, rgb(LILAC));
+            lock(pen, v2(size.x - 24.0, 22.0), 12.0, rgb(QUIET));
             if let Some(goal) = item.goal() {
                 let bar = rect(12.0, 12.0, size.x - 60.0, 8.0);
                 progress_bar(pen, bar, goal.share(s.record()), rgb(YELLOW));
@@ -326,7 +324,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         } else if fresh {
             pen.at(v2(32.0, 20.0), -0.12, V2::ONE, |pen| {
                 pen.round(rect(-27.0, -13.0, 54.0, 26.0), 13.0, rgb(ORANGE));
-                pen.text("NEW", V2::ZERO, display(16.0, rgb(CREAM)));
+                pen.text("NEW", V2::ZERO, display(16.0, rgb(PAPER)));
             });
             if live {
                 let seat = s.selected;
@@ -353,20 +351,20 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.round(Rect2::new(V2::ZERO, info.size), 26.0, rgb(NIGHT));
         let item = Item(slot, (g.current() as u8).min(slot.count() - 1));
         let r = s.record();
-        pen.text(item.name(), v2(30.0, 42.0), display(38.0, rgb(CREAM)).left());
+        pen.text(item.name(), v2(30.0, 42.0), display(38.0, rgb(PAPER)).left());
         let owned = (0..slot.count()).filter(|&n| r.has(Item(slot, n))).count();
         let line = format!("{owned} of {} unlocked", slot.count());
-        pen.text(&line, v2(info.size.x - 30.0, 40.0), body(22.0, rgb(LILAC)).right());
+        pen.text(&line, v2(info.size.x - 30.0, 40.0), body(22.0, rgb(QUIET)).right());
         let y = 98.0;
         match item.goal().filter(|_| !r.has(item)) {
             Some(goal) => {
                 lock(pen, v2(48.0, y), 18.0, rgb(YELLOW));
                 let title = display(26.0, rgb(YELLOW)).left();
                 pen.text(goal.title, v2(82.0, y - 15.0), title);
-                pen.text(goal.text, v2(82.0, y + 18.0), body(24.0, rgb(CREAM)).left());
+                pen.text(goal.text, v2(82.0, y + 18.0), body(24.0, rgb(PAPER)).left());
                 let bar = rect(info.size.x - 400.0, y - 8.0, 370.0, 22.0);
                 progress_bar(pen, bar, goal.share(r), rgb(YELLOW));
-                let style = body(20.0, rgb(LILAC)).right();
+                let style = body(20.0, rgb(QUIET)).right();
                 pen.text(&count(goal, r), v2(info.size.x - 30.0, y + 32.0), style);
             }
             None => {
@@ -375,7 +373,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                     None if item.1 == 0 && slot != Slot::Color => "Plain and simple.".into(),
                     None => "Everybody has this one.".into(),
                 };
-                pen.text_fit(&text, v2(30.0, y), info.size.x - 60.0, body(25.0, rgb(LILAC)).left());
+                pen.text_fit(&text, v2(30.0, y), info.size.x - 60.0, body(25.0, rgb(QUIET)).left());
             }
         }
     });

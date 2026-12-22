@@ -2,6 +2,8 @@
 
 use crate::arena::brush::*;
 use crate::arena::faces::heart_points;
+use crate::style::colors::{INK, PAPER, brightness};
+use crate::style::paper;
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::TAU;
 
@@ -99,6 +101,73 @@ impl Particle {
     }
     pub fn forces(self, gravity: f32, drag: f32) -> Self {
         Self { gravity, drag, ..self }
+    }
+}
+
+impl Particle {
+    /// Something that stays the same for as long as it lives.
+    fn seed(&self) -> u32 {
+        self.life.to_bits() ^ self.size.0.to_bits().rotate_left(9)
+    }
+    /// Could hide somebody.
+    fn is_large(&self) -> bool {
+        let r = self.size.0.max(self.size.1);
+        match self.kind {
+            Kind::Ring | Kind::GlowRing => true,
+            Kind::Dot => r > 9.0,
+            Kind::Smoke => r > 30.0,
+            _ => false,
+        }
+    }
+    /// Age in 0..1, present size and colour.
+    fn now(&self) -> (f32, f32, Color) {
+        let t = (self.age / self.life).clamp(0.0, 1.0);
+        let r = self.size.0 + (self.size.1 - self.size.0) * t;
+        (t, r, mix(self.color.0, self.color.1, t))
+    }
+
+    /// Out of a comic strip: opaque, with an outline of ink. Goes behind the players.
+    fn draw_large(&self, b: &mut Brush) {
+        let (t, r, c) = self.now();
+        let (ink, paper) = (rgb(INK), rgb(PAPER));
+        let c = Color { a: 1.0, ..c };
+        let turn = (self.seed() % 628) as f32 * 0.01;
+        match self.kind {
+            Kind::Smoke => {
+                // Nothing shows through it, so there must be less of it.
+                let r = r * 0.55 * (1.6 - 1.6 * t).min(1.0);
+                if r < 2.0 {
+                    return;
+                }
+                let fill = if brightness(c) < 0.45 { rgb(0xc4bcad) } else { paper };
+                for (grow, c) in [(1.5 + r * 0.05, ink), (0.0, fill)] {
+                    for i in 0..5u32 {
+                        let k = hash(self.seed().wrapping_add(i * 7));
+                        let at = dir(i as f32 * TAU / 5.0 + self.rot) * (r * 0.55);
+                        b.circle(self.pos + at, r * (0.38 + 0.24 * k) + grow, c);
+                    }
+                    b.circle(self.pos, r * 0.5 + grow, c);
+                }
+            }
+            Kind::Ring | Kind::GlowRing => {
+                let r = self.size.0 + (self.size.1 - self.size.0) * (1.0 - (1.0 - t) * (1.0 - t));
+                let width = (self.size.1 * 0.13).clamp(2.0, 9.0) * (1.0 - t * t);
+                if width > 1.2 {
+                    let n = ((r / 9.0) as usize).clamp(9, 26);
+                    let burst = star_points(self.pos, r * 1.06, r * 0.9, n, turn);
+                    b.stroke(&burst, width + 4.5, ink, true);
+                    b.stroke(&burst, width, if self.kind == Kind::Ring { paper } else { c }, true);
+                }
+            }
+            _ if r > 7.0 => {
+                let fill = if brightness(c) > 0.72 { rgb(0xffe14a) } else { c };
+                paper::burst(b, self.pos, r * 1.3, 7, turn, fill);
+            }
+            _ => {
+                b.circle(self.pos, r + 2.0, ink);
+                b.circle(self.pos, r, c);
+            }
+        }
     }
 }
 
@@ -216,23 +285,41 @@ impl Particles {
         self.cursor = 0;
     }
 
+    /// What is large and opaque. Call before painting the players, then [`Self::draw`].
+    pub fn draw_behind(&self, solid: &mut Brush) {
+        self.pool.iter().filter(|p| p.age >= 0.0 && p.is_large()).for_each(|p| p.draw_large(solid));
+    }
+
     pub fn draw(&self, solid: &mut Brush, glow: &mut Brush) {
-        for p in self.pool.iter().filter(|p| p.age >= 0.0) {
-            let t = (p.age / p.life).clamp(0.0, 1.0);
-            let r = p.size.0 + (p.size.1 - p.size.0) * t;
-            let c = mix(p.color.0, p.color.1, t);
-            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+        let ink = rgb(INK);
+        for p in self.pool.iter().filter(|p| p.age >= 0.0 && !p.is_large()) {
+            let (t, r, c) = p.now();
             match p.kind {
                 Kind::Dot => solid.circle(p.pos, r, c),
                 Kind::Spark => {
-                    let tail = p.pos - p.vel * 0.035;
-                    glow.taper(tail, p.pos, r * 0.2, r, c);
+                    let c = Color { a: 1.0, ..c };
+                    let c = if brightness(c) > 0.6 { rgb(PAPER) } else { c };
+                    let tail = p.pos - p.vel * 0.04;
+                    solid.taper(tail, p.pos, r * 0.4 + 2.0, r + 4.0, ink);
+                    solid.taper(tail, p.pos, r * 0.2, r, c);
                 }
-                Kind::Smoke => solid.circle(p.pos, r, fade(c, 2.0 - 2.0 * t)),
+                Kind::Smoke => {
+                    // Specks from a can.
+                    let (c, r) = (fade(c, 1.1 - 1.1 * t), r * 0.6);
+                    let k = |i: u32| hash(p.seed().wrapping_add(i * 11));
+                    solid.circle(p.pos, r * 0.72, fade(c, 0.6));
+                    for i in 0..9 {
+                        let at = p.pos + dir(k(i) * TAU) * (r * (0.6 + 0.65 * k(i + 20)));
+                        solid.circle(at, r * (0.05 + 0.12 * k(i + 40)), c);
+                    }
+                }
                 Kind::Shard => {
+                    // A scrap of paper, or of whatever broke.
+                    let c = Color { a: 1.0, ..if brightness(c) < 0.3 { rgb(PAPER) } else { c } };
                     let xf = Xf::new(p.pos, p.rot).scale(r, r);
                     let pts = [v2(-1.0, -0.5), v2(0.3, -0.8), v2(1.0, 0.3), v2(-0.4, 0.7)];
-                    solid.poly(&xf.all(&pts), fade(c, 3.0 - 3.0 * t));
+                    solid.poly(&inset(&xf.all(&pts), -2.0), ink);
+                    solid.poly(&xf.all(&pts), c);
                 }
                 Kind::Goo => {
                     let speed = p.vel.length();
@@ -243,12 +330,8 @@ impl Particles {
                     solid.oval(&xf, v2(0.0, 0.0), v2(r, r), c);
                     solid.circle(p.pos + v2(-0.3, -0.35) * r, r * 0.3, lighter(c, 0.6));
                 }
-                Kind::Ring | Kind::GlowRing => {
-                    let r = p.size.0 + (p.size.1 - p.size.0) * ease;
-                    let width = (p.size.1 * 0.22).clamp(3.0, 26.0) * (1.0 - t);
-                    let brush = if p.kind == Kind::Ring { &mut *solid } else { &mut *glow };
-                    brush.ring(p.pos, r, width, fade(c, 1.6 - 1.6 * t));
-                }
+                // Always large.
+                Kind::Ring | Kind::GlowRing => {}
                 Kind::Glow => glow.glow(p.pos, r, fade(c, 1.0 - t)),
                 Kind::Flame => {
                     let up = p.vel.try_normalized().unwrap_or(v2(0.0, -1.0));
@@ -349,6 +432,7 @@ mod tests {
         assert_eq!(ps.len(), CAPACITY);
         ps.update(0.1, |_| None);
         let (mut a, mut b) = <(Brush, Brush)>::default();
+        ps.draw_behind(&mut a);
         ps.draw(&mut a, &mut b);
         assert!(a.points.iter().chain(&b.points).all(|p| p.x.is_finite() && p.y.is_finite()));
         assert!(!a.indices.is_empty() && !b.indices.is_empty());

@@ -1,8 +1,9 @@
-//! Colours per [`Theme`].
+//! Colours per [`Theme`]: [`palette`] for what is there, [`scenery`] for the picture behind it.
 
 use super::brush::rgb;
+use crate::style::colors::{self, CONCRETE, CONCRETE_LOW, PAPER_WHITE, YELLOW};
 use godot::builtin::Color;
-use tumblefire_core::protocol::{PLAYER_COLORS, RosterEntry, Theme};
+use tumblefire_core::protocol::{RosterEntry, Theme};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -23,7 +24,23 @@ pub struct Palette {
     pub dust: Color,
 }
 
+/// Everything solid is made of the same concrete; what differs is the can that was used on it.
 pub fn palette(theme: Theme) -> Palette {
+    Palette {
+        body: [rgb(CONCRETE), rgb(CONCRETE_LOW)],
+        cap: rgb(colors::site(theme).spray),
+        cap_light: rgb(PAPER_WHITE),
+        line: rgb(INK),
+        accent: rgb(YELLOW),
+        dust: rgb(0xd8d0be),
+        ..scenery(theme)
+    }
+}
+
+/// What the scenery is painted with. These colours never reach the screen: the shader of the
+/// billboard prints brightness as sheets of paper in the colours of the [`colors::Site`], and
+/// warm light (more red than blue) as a second ink.
+pub fn scenery(theme: Theme) -> Palette {
     let p = |c: [u32; 12]| Palette {
         sky: [rgb(c[0]), rgb(c[1]), rgb(c[2])],
         far: rgb(c[3]),
@@ -92,17 +109,21 @@ pub fn palette(theme: Theme) -> Palette {
     }
 }
 
-pub fn player_color(r: &RosterEntry) -> Color {
-    rgb(PLAYER_COLORS[r.look.color as usize % PLAYER_COLORS.len()])
+/// The brightest part of the sky.
+pub fn lightest(p: &Palette) -> Color {
+    let [_, mid, low] = p.sky;
+    if colors::brightness(mid) > colors::brightness(low) { mid } else { low }
 }
 
+pub fn player_color(r: &RosterEntry) -> Color {
+    colors::player(r.look.color)
+}
+
+pub use crate::style::colors::{INK, STEEL, WOOD};
 // Colours that mean the same everywhere.
 pub const HEAL: u32 = 0x8dff7a;
 pub const POISON: u32 = 0x9be22d;
 pub const FIRE: u32 = 0xff8a1f;
 pub const ICE: u32 = 0x9fe8ff;
-pub const DANGER: u32 = 0xff3b3b;
+pub const DANGER: u32 = 0xf0322f;
 pub const SHIELD: u32 = 0x7fd4ff;
-pub const WOOD: u32 = 0xcf9657;
-pub const STEEL: u32 = 0x9aa6bd;
-pub const INK: u32 = 0x15111f;

@@ -32,7 +32,7 @@ fn careful(
     };
     button_with(ctx, root, r, color, press, move |pen, size| {
         let text = if time() - asked.get() < SURE { "PRESS AGAIN TO DO IT" } else { label };
-        let style = display(size.y * 0.4, rgb(CREAM)).outline(3.0);
+        let style = display(size.y * 0.4, rgb(PAPER)).outline(3.0);
         let style = style.outline_color(rgb(INK).with_alpha(0.35));
         pen.text_fit(text, size / 2.0, size.x - 30.0, style);
     });
@@ -46,11 +46,11 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(x, 220.0, w, 620.0), move |pen| {
         let s = c.shared.borrow();
-        let style = body(24.0, rgb(LILAC)).left();
+        let style = body(24.0, rgb(QUIET)).left();
         pen.text(
             "Show cards in the codex that you have not been offered yet",
             v2(0.0, 50.0),
-            body(26.0, rgb(CREAM)).left(),
+            body(26.0, rgb(PAPER)).left(),
         );
         for (y, text) in [
             (126.0, "Everybody on this couch has stats and unlocks of their own. They are kept"),
@@ -81,14 +81,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     careful(ctx, &root, r, "LOAD THAT COPY", BLUE, Action::ImportStats);
     careful(ctx, &root, rect(x, 634.0, w, 76.0), "START OVER", RED, Action::ResetStats);
     let c = ctx.clone();
-    button(
-        ctx,
-        &root,
-        rect(x + half / 2.0, 822.0, half + 24.0, 72.0),
-        "DONE",
-        0x3fa655,
-        move || c.act(Action::Back),
-    );
+    button(ctx, &root, rect(x + half / 2.0, 822.0, half + 24.0, 72.0), "DONE", GO, move || {
+        c.act(Action::Back)
+    });
     let mut node = PageNode::new(root, &first);
     let c = ctx.clone();
     node.refresh = Box::new(move || c.shared.borrow_mut().extra.notice.clear());

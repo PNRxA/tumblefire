@@ -1,19 +1,29 @@
 //! Building blocks: colours, a drawing helper, and the custom-drawn controls everything is made
 //! of. Controls are ordinary Godot nodes (so focus, gamepad navigation and text input work) that
 //! are drawn by Rust closures attached to their `draw` signal.
+//!
+//! What they are printed on is in [`sheets`]; the colours are those of [`crate::style::colors`].
 
 use super::{Action, Ctx};
 use crate::arena::brush::Brush;
+pub use crate::style::fonts::Fonts;
+use crate::style::fonts::{TITLE_FROM, Type};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::text_server::JustificationFlag;
 use godot::classes::{
     Button, CanvasItem, Control, Font, HSlider, ImageTexture, LineEdit, Node, RenderingServer,
-    StyleBoxFlat, Texture2D, base_button,
+    Texture2D, base_button,
 };
 use godot::global::HorizontalAlignment;
 use godot::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::fmt::Write;
+use std::rc::Rc;
+
+mod sheets;
+pub use sheets::Touch;
 
 pub type V2 = Vector2;
 pub const fn v2(x: f32, y: f32) -> V2 {
@@ -34,18 +44,24 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     a.lerp(b, t as f64)
 }
 
-pub const INK: u32 = 0x171226;
-pub const NIGHT: u32 = 0x2b2440;
-pub const PANEL: u32 = 0x362d54;
-pub const PANEL_HI: u32 = 0x4b4075;
-pub const LILAC: u32 = 0xb8abdf;
-pub const CREAM: u32 = 0xfff6e3;
-pub const ORANGE: u32 = 0xff6b4a;
-pub const YELLOW: u32 = 0xffd23f;
-pub const GREEN: u32 = 0x5fd068;
-pub const BLUE: u32 = 0x35a9ff;
-pub const RED: u32 = 0xf0455a;
-pub const GREY: u32 = 0x7d739e;
+pub use crate::style::colors::{
+    BAD, BLUE, GOOD, GREEN, GREY, INK, NIGHT, ORANGE, PANEL, PAPER, PAPER_EDGE, PAPER_WHITE, QUIET,
+    RED, YELLOW,
+};
+/// A step brighter than [`PANEL`]: borders, and what is under the mouse.
+pub const PANEL_HI: u32 = 0x4c4745;
+/// The plate of buttons that are neither good, bad nor important.
+pub const PLAIN: u32 = 0x655f59;
+/// ... of those that start or confirm something.
+pub const GO: u32 = 0x3a9a34;
+/// ... and of those about looks and collections.
+pub const VIOLET: u32 = 0x8a4fd8;
+/// Something that is off, empty or not there yet.
+pub const DIM: u32 = 0x5a5450;
+/// The row of the local player.
+pub const OWN_ROW: u32 = 0x4a3a12;
+/// Between the game and what is on top of it.
+pub const SHADE: u32 = 0x0d0b0c;
 
 // ---------------------------------------------------------------- time
 
@@ -102,16 +118,16 @@ pub fn hash(n: u32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Face {
-    /// Chunky, for titles, buttons and numbers.
+    /// For titles, buttons and numbers. [`Type::Title`] when it is large, else [`Type::Stencil`].
     Display,
+    /// [`Type::Stencil`] at any size, where dirt would get in the way.
+    Stencil,
     /// For anything longer than a few words.
     Body,
-}
-
-#[derive(Clone)]
-pub struct Fonts {
-    pub display: Gd<Font>,
-    pub body: Gd<Font>,
+    /// The logo.
+    Logo,
+    /// Tags on walls.
+    Wall,
 }
 
 #[derive(Clone, Copy)]
@@ -132,7 +148,15 @@ pub fn display(size: f32, color: Color) -> Text {
 pub fn body(size: f32, color: Color) -> Text {
     Text { face: Face::Body, ..display(size, color) }
 }
+/// Numbers and names that must stay sharp however large they are.
+pub fn stencil(size: f32, color: Color) -> Text {
+    Text { face: Face::Stencil, ..display(size, color) }
+}
 impl Text {
+    /// For text straight on a wall.
+    pub fn on_wall(self) -> Self {
+        Self { color: rgb(PAPER_WHITE), outline_color: rgb(INK), ..self }.outline(9.0)
+    }
     pub fn left(self) -> Self {
         Self { align: 0.0, ..self }
     }
@@ -144,6 +168,58 @@ impl Text {
     }
     pub fn outline_color(self, outline_color: Color) -> Self {
         Self { outline_color, ..self }
+    }
+}
+
+/// See [`Pen::cached`].
+struct Mesh {
+    points: PackedVector2Array,
+    colors: PackedColorArray,
+    indices: PackedInt32Array,
+    /// By [`Mesh::clock`].
+    used: Cell<u32>,
+}
+
+#[derive(Default)]
+struct Meshes {
+    all: HashMap<String, Rc<Mesh>>,
+    clock: u32,
+    key: String,
+}
+
+thread_local! {
+    static MESHES: RefCell<Meshes> = RefCell::default();
+}
+
+impl Mesh {
+    /// Things that change their size every frame must not fill the memory.
+    const KEPT: usize = 600;
+
+    fn find(key: &impl std::fmt::Debug, paint: impl FnOnce(&mut Brush)) -> Rc<Self> {
+        MESHES.with_borrow_mut(|m| {
+            m.clock += 1;
+            m.key.clear();
+            let _ = write!(m.key, "{key:?}");
+            if let Some(mesh) = m.all.get(&m.key) {
+                mesh.used.set(m.clock);
+                return mesh.clone();
+            }
+            if m.all.len() >= Self::KEPT {
+                let mut ages: Vec<u32> = m.all.values().map(|x| x.used.get()).collect();
+                let middle = *ages.select_nth_unstable(Self::KEPT / 2).1;
+                m.all.retain(|_, x| x.used.get() > middle);
+            }
+            let mut b = Brush::default();
+            paint(&mut b);
+            let mesh = Rc::new(Self {
+                points: b.points.as_slice().into(),
+                colors: b.colors.as_slice().into(),
+                indices: b.indices.as_slice().into(),
+                used: Cell::new(m.clock),
+            });
+            m.all.insert(m.key.clone(), mesh.clone());
+            mesh
+        })
     }
 }
 
@@ -208,6 +284,28 @@ impl Pen {
             &colors,
         );
     }
+    /// A picture that is painted once and kept: `key` must tell everything that `paint` depends
+    /// on. It is painted around the origin and appears at `at`.
+    pub fn cached(&mut self, key: &impl std::fmt::Debug, at: V2, paint: impl FnOnce(&mut Brush)) {
+        let mesh = Mesh::find(key, paint);
+        if mesh.indices.is_empty() || self.alpha < 0.004 {
+            return;
+        }
+        let colors = if self.alpha > 0.996 {
+            mesh.colors.clone()
+        } else {
+            mesh.colors.as_slice().iter().map(|&c| self.a(c)).collect()
+        };
+        let item = self.canvas.get_canvas_item();
+        self.at(at, 0.0, V2::ONE, |_| {
+            RenderingServer::singleton().canvas_item_add_triangle_array(
+                item,
+                &mesh.indices,
+                &mesh.points,
+                &colors,
+            );
+        });
+    }
     pub fn texture(&mut self, texture: &Gd<Texture2D>, r: Rect2) {
         let tint = self.a(Color::WHITE);
         self.canvas.draw_texture_rect_ex(texture, r, false).modulate(tint).done();
@@ -223,33 +321,22 @@ impl Pen {
     pub fn round_line(&mut self, r: Rect2, radius: f32, width: f32, color: Color) {
         self.boxed(r, radius, None, Some((width, color)), None);
     }
-    /// Rounded rectangle with optional fill, border (inside the edge) and shadow (size, offset).
+    /// A scrap of paper with optional fill, border (inside the edge) and shadow (size, offset).
+    /// Small ones are cut straight, larger ones are torn; there are no round corners, whatever
+    /// `radius` says.
     pub fn boxed(
         &mut self,
         r: Rect2,
-        radius: f32,
+        _radius: f32,
         fill: Option<Color>,
         border: Option<(f32, Color)>,
         shadow: Option<(f32, V2, Color)>,
     ) {
-        let mut sb = StyleBoxFlat::new_gd();
-        match fill {
-            Some(c) => sb.set_bg_color(self.a(c)),
-            None => sb.set_draw_center(false),
+        if let Some((_, offset, c)) = shadow {
+            let by = offset.y * 0.6;
+            self.sheet(Rect2::new(r.position + v2(by * 0.75, by), r.size), Some(c), None);
         }
-        let radius = radius.min(r.size.x / 2.0).min(r.size.y / 2.0).max(0.0);
-        sb.set_corner_radius_all(radius as i32);
-        sb.set_corner_detail((radius / 2.0).clamp(4.0, 16.0) as i32);
-        if let Some((w, c)) = border {
-            sb.set_border_width_all(w.max(1.0) as i32);
-            sb.set_border_color(self.a(c));
-        }
-        if let Some((size, offset, c)) = shadow {
-            sb.set_shadow_size(size as i32);
-            sb.set_shadow_offset(offset);
-            sb.set_shadow_color(self.a(c));
-        }
-        self.canvas.draw_style_box(&sb, r);
+        self.sheet(r, fill, border);
     }
 
     pub fn circle(&mut self, p: V2, r: f32, color: Color) {
@@ -318,14 +405,17 @@ impl Pen {
             self.canvas.draw_polyline_ex(&points, c).width(1.0).antialiased(true).done();
         }
     }
-    fn font(&self, face: Face) -> Gd<Font> {
-        match face {
-            Face::Display => self.fonts.display.clone(),
-            Face::Body => self.fonts.body.clone(),
-        }
+    fn font(&self, style: Text) -> &Gd<Font> {
+        self.fonts.get(match style.face {
+            Face::Display if style.size >= TITLE_FROM => Type::Title,
+            Face::Display | Face::Stencil => Type::Stencil,
+            Face::Body => Type::Read,
+            Face::Logo => Type::Logo,
+            Face::Wall => Type::Wall,
+        })
     }
     pub fn width(&self, text: &str, style: Text) -> f32 {
-        let font = self.font(style.face);
+        let font = self.font(style);
         font.get_string_size_ex(text)
             .font_size(style.size.round() as i32)
             .justification_flags(JustificationFlag::NONE)
@@ -337,7 +427,7 @@ impl Pen {
         if text.is_empty() {
             return;
         }
-        let font = self.font(style.face);
+        let font = self.font(style).clone();
         let size = style.size.round() as i32;
         let x = if style.align == 0.0 { 0.0 } else { self.width(text, style) * style.align };
         let baseline = v2(at.x - x, at.y + style.size * 0.35);
@@ -358,9 +448,15 @@ impl Pen {
     }
     /// Like [`Pen::text`], shrunk if needed to be at most `max` wide.
     pub fn text_fit(&mut self, text: &str, at: V2, max: f32, style: Text) {
-        let w = self.width(text, style);
-        let size = if w > max { (style.size * max / w).floor() } else { style.size };
-        self.text(text, at, Text { size, ..style });
+        let mut style = style;
+        // Twice, as a small size may mean another typeface.
+        for _ in 0..2 {
+            let w = self.width(text, style);
+            if w > max {
+                style.size = (style.size * max / w).floor().max(1.0);
+            }
+        }
+        self.text(text, at, style);
     }
     pub fn wrap(&self, text: &str, max: f32, style: Text) -> Vec<String> {
         let mut lines = vec![String::new()];
@@ -388,18 +484,6 @@ impl Pen {
     pub fn image(&mut self, texture: &Gd<ImageTexture>, r: Rect2) {
         let c = self.a(Color::WHITE);
         self.canvas.draw_texture_rect_ex(texture, r, false).modulate(c).done();
-    }
-
-    /// The standard dark panel: `r` is the face, with a darker lip below.
-    pub fn panel(&mut self, r: Rect2, radius: f32) {
-        let lip = Rect2::new(r.position + v2(0.0, 10.0), r.size);
-        let shadow = Some((26.0, v2(0.0, 14.0), Color::BLACK.with_alpha(0.28)));
-        self.boxed(lip, radius, Some(rgb(0x1d1730)), None, shadow);
-        self.boxed(r, radius, Some(rgb(PANEL)), Some((4.0, rgb(PANEL_HI))), None);
-    }
-    /// See-through backing for things on top of the arena.
-    pub fn glass(&mut self, r: Rect2, radius: f32) {
-        self.round(r, radius, rgb(INK).with_alpha(0.62));
     }
 }
 
@@ -485,7 +569,7 @@ pub fn focused(b: &Gd<Button>) -> bool {
     nav() && b.has_focus()
 }
 
-/// The chunky toy button.
+/// A printed button. Labels are always in capitals.
 pub fn button(
     ctx: &Ctx,
     parent: &Gd<Control>,
@@ -494,15 +578,20 @@ pub fn button(
     color: u32,
     on_press: impl FnMut() + 'static,
 ) -> Gd<Button> {
-    let label = label.to_string();
+    let label = label.to_uppercase();
     button_with(ctx, parent, r, color, on_press, move |pen, size| {
-        let style = display(size.y * 0.42, rgb(CREAM));
-        let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
-        pen.text_fit(&label, size / 2.0, size.x - 40.0, style);
+        pen.text_fit(&label, size / 2.0, size.x - 40.0, label_style(size.y * 0.42));
     })
 }
 
-/// A toy button with arbitrary contents.
+/// Lettering on the plate of a button.
+pub fn label_style(size: f32) -> Text {
+    let style = display(size, rgb(PAPER_WHITE));
+    // Outlines fill the dirt of the largest letters.
+    if size < TITLE_FROM { style.outline(2.5) } else { style }
+}
+
+/// A printed button with arbitrary contents.
 pub fn button_with(
     ctx: &Ctx,
     parent: &Gd<Control>,
@@ -526,26 +615,11 @@ pub fn button_with(
             ease_to(&mut press, 0.0, 14.0);
         }
         let color = if me.is_disabled() { GREY } else { color };
-        let radius = (size.y * 0.32).min(26.0);
-        let depth = (size.y * 0.11).clamp(5.0, 10.0);
-        let grow = 1.0 + 0.035 * hover;
+        let grow = 1.0 + 0.02 * hover;
         pen.at(size / 2.0, 0.0, v2(grow, grow), |pen| {
-            let at = |dy: f32| Rect2::new(size / -2.0 + v2(0.0, dy), size);
-            if focused(&me) {
-                let ring = 9.0 + (time() * 5.0).sin() * 1.5;
-                let ring = at(0.0).grow(ring).expand(v2(0.0, size.y / 2.0 + ring + depth));
-                pen.round_line(ring, radius + 9.0, 5.0, rgb(YELLOW));
-            }
-            let base = rgb(color);
-            let shadow = Some((10.0, v2(0.0, 6.0), Color::BLACK.with_alpha(0.25)));
-            pen.boxed(at(depth), radius, Some(base.darkened(0.42)), None, shadow);
-            let top = at(depth * 0.8 * press - 2.0 * hover);
-            pen.round(top, radius, mix(base, base.lightened(0.18), hover));
-            // Sheen along the upper edge.
-            let sheen =
-                Rect2::new(top.position + v2(radius * 0.6, 5.0), v2(size.x - radius * 1.2, 4.0));
-            pen.round(sheen, 2.0, Color::WHITE.with_alpha(0.35));
-            pen.at(top.position, 0.0, V2::ONE, |pen| face(pen, size));
+            let touch = Touch { hover, press, focused: focused(&me) };
+            let at = pen.button_face(size, rgb(color), touch);
+            pen.at(at - size / 2.0, 0.0, V2::ONE, |pen| face(pen, size));
         });
     });
     b
@@ -578,17 +652,18 @@ pub fn slider(
         let size = me.get_size();
         let focus = nav() && me.has_focus();
         ease_to(&mut shown, me.get_value() as f32, 30.0);
-        let (y, knob) = (size.y / 2.0, 17.0);
+        let (y, knob) = (size.y / 2.0, 11.0);
         let x = knob + shown * (size.x - 2.0 * knob);
-        let track = rect(0.0, y - 8.0, size.x, 16.0);
-        pen.round(track, 8.0, rgb(INK));
-        pen.round(rect(0.0, y - 8.0, x, 16.0), 8.0, rgb(color));
+        let track = rect(0.0, y - 9.0, size.x, 18.0);
+        pen.progress(track, x / size.x, rgb(color), 1);
         if focus {
-            pen.round_line(track.grow(10.0), 18.0, 4.0, rgb(YELLOW));
+            pen.focus_ring(track.grow(8.0));
         }
-        pen.circle(v2(x, y + 3.0), knob, rgb(INK));
-        pen.circle(v2(x, y), knob, rgb(CREAM));
-        pen.circle(v2(x, y), 7.0, rgb(color));
+        // A scrap of paper with a line on it.
+        pen.fill(rect(x - knob + 3.0, y - 17.0, knob * 2.0, 40.0), rgb(INK));
+        pen.fill(rect(x - knob, y - 20.0, knob * 2.0, 40.0), rgb(INK));
+        pen.fill(rect(x - knob + 3.0, y - 17.0, knob * 2.0 - 6.0, 34.0), rgb(PAPER));
+        pen.fill(rect(x - 1.5, y - 10.0, 3.0, 20.0), rgb(INK));
     });
     s
 }
@@ -601,7 +676,7 @@ pub fn toggle(
     initial: bool,
     mut set: impl FnMut(bool) + 'static,
 ) -> Gd<Button> {
-    let state = std::rc::Rc::new(Cell::new(initial));
+    let state = Rc::new(Cell::new(initial));
     let flip = state.clone();
     let b = bare_button(ctx, parent, r, ("ui_hover", "ui_click"), move || {
         flip.set(!flip.get());
@@ -614,15 +689,20 @@ pub fn toggle(
         ease_to(&mut shown, state.get() as u8 as f32, 18.0);
         let all = Rect2::new(V2::ZERO, size);
         if focused(&me) {
-            pen.round_line(all.grow(8.0), size.y / 2.0 + 8.0, 4.0, rgb(YELLOW));
+            pen.focus_ring(all.grow(4.0));
         }
-        pen.round(all, size.y / 2.0, mix(rgb(INK), rgb(GREEN), shown));
-        let r = size.y / 2.0;
-        let x = r + shown * (size.x - 2.0 * r);
-        pen.circle(v2(x, r + 2.0), r - 5.0, rgb(INK).with_alpha(0.5));
-        pen.circle(v2(x, r), r - 5.0, rgb(CREAM));
-        let (label, lx) = if state.get() { ("ON", r * 1.15) } else { ("OFF", size.x - r * 1.2) };
-        pen.text(label, v2(lx, r), display(size.y * 0.4, rgb(CREAM)));
+        pen.fill(all.grow(3.0), rgb(PAPER_EDGE));
+        pen.fill(all, mix(rgb(NIGHT), rgb(GO), shown));
+        let half = size.x / 2.0;
+        let (label, lx) = if state.get() { ("ON", half * 0.5) } else { ("OFF", half * 1.5) };
+        pen.text(label, v2(lx, size.y / 2.0), display(size.y * 0.46, rgb(PAPER)));
+        let knob = rect(shown * half, 0.0, half, size.y);
+        pen.fill(knob, rgb(INK));
+        pen.fill(knob.grow(-3.0), rgb(PAPER));
+        for dx in [-5.0, 0.0, 5.0] {
+            let x = knob.center().x + dx;
+            pen.fill(rect(x - 1.0, size.y * 0.28, 2.0, size.y * 0.44), rgb(INK));
+        }
     });
     b
 }

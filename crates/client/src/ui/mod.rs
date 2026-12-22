@@ -1,7 +1,8 @@
 //! Everything in screen space. [`Ui`] owns the nodes; `game_root` feeds it state once per frame
 //! and carries out the [`Action`]s the player asked for.
 //!
-//! * [`kit`] - drawing helper and custom-drawn controls; [`theme`] - fonts and Godot theme.
+//! * [`kit`] - drawing helper and custom-drawn controls; [`theme`] - Godot's own controls;
+//!   [`wall`] - what is behind the menus, and the logo.
 //! * [`state`] - what the HUD shows, as a function of protocol events (no Godot in there).
 //! * [`couch`] - what is different with several people on this machine; [`controls`] - the page
 //!   for changing keys.
@@ -42,6 +43,7 @@ mod tabs;
 pub mod talk;
 pub mod teams;
 mod theme;
+pub mod wall;
 mod wardrobe;
 
 use crate::app::{Remedy, Stage};
@@ -280,7 +282,7 @@ pub struct Ui {
 impl Ui {
     /// Builds all nodes below `parent`, on a canvas layer of their own.
     pub fn new(mut parent: Gd<Node>, settings: Settings) -> Self {
-        let fonts = theme::fonts();
+        let fonts = Fonts::load();
         let theme = theme::build(&fonts);
         let shared = Shared {
             settings,
@@ -331,7 +333,7 @@ impl Ui {
         let hud = hud::build(&ctx, &root);
         let pick = pick::PickView::new(&ctx, &root);
         hud::build_scoreboard(&ctx, &root);
-        let backdrop = pages::backdrop(&ctx, &root);
+        let backdrop = wall::build(&ctx, &root);
         let dim = pages::dim(&ctx, &root);
         let pages = pages::build(&ctx, &root);
         hud::build_party(&ctx, &root);

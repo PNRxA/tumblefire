@@ -18,11 +18,13 @@ use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, RoomLister, Scenario};
 use crate::session::{News, Session};
 use crate::settings::{self, Settings};
+use crate::style::finish::{self, Finish};
 use crate::tutorial::Wish;
 use crate::ui::controls::Capture;
 use crate::ui::rules::{self, Form, Purpose};
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{self, Action, Page, SeatView, Ui};
+use godot::classes::performance::Monitor;
 use godot::classes::{
     CanvasLayer, DisplayServer, INode2D, InputEvent, Label, Node2D, Os, ProjectSettings,
     display_server, window,
@@ -91,6 +93,10 @@ pub struct GameRoot {
     elapsed: f64,
     /// Seconds until the process ends, once that has been decided.
     quit_in: Option<f64>,
+    /// Over everything, and what was on in the last frame, to notice cuts.
+    finish: Option<Finish>,
+    /// Where the player is, and whether a round is about to start.
+    scene: Option<(Stage, bool)>,
     /// `--net-debug`, and the time of its last line in the log.
     net_debug: Option<(Gd<Label>, f64)>,
     base: Base<Node2D>,
@@ -126,6 +132,8 @@ impl INode2D for GameRoot {
             window: (false, true),
             elapsed: 0.0,
             quit_in: None,
+            finish: None,
+            scene: None,
             net_debug: None,
             base,
         }
@@ -141,9 +149,10 @@ impl INode2D for GameRoot {
         let (settings, new) = if args.automated() { Default::default() } else { load_settings() };
         // Names that were made up are there to stay.
         self.save_in = new.then_some(0.0);
-        let me: Gd<Node> = self.to_gd().upcast();
+        let mut me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
+        self.finish = Some(Finish::new(&mut me));
         self.ui = Some(Ui::new(me, settings));
         if let Some(window) = self.base().get_window() {
             // Closing the window goes through `quit`, too.
@@ -279,13 +288,21 @@ impl INode2D for GameRoot {
         }
         self.hotkeys();
         self.update_ui(dt);
+        self.update_finish(dt as f32);
         if let (Some((label, logged)), Some(session)) = (&mut self.net_debug, &self.session) {
             let text = session.diagnosis();
             label.set_text(&text);
             if self.elapsed - *logged >= 1.0 {
                 *logged = self.elapsed;
-                let fps = godot::classes::Engine::singleton().get_frames_per_second();
-                godot_print!("[net] {fps} fps; {}", text.replace('\n', "; "));
+                let monitor = |m| godot::classes::Performance::singleton().get_monitor(m);
+                godot_print!(
+                    "[net] {} fps, {:.0} ms of work, {} draw calls, {} triangles; {}",
+                    monitor(Monitor::TIME_FPS),
+                    monitor(Monitor::TIME_PROCESS) * 1000.0,
+                    monitor(Monitor::RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+                    monitor(Monitor::RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+                    text.replace('\n', "; ")
+                );
             }
         }
         self.audio().update(dt);
@@ -338,6 +355,8 @@ impl INode2D for GameRoot {
         self.ui = None;
         self.audio = None;
         self.arena = None;
+        self.finish = None;
+        finish::release();
         if let Some(mut workshop) = self.workshop.take() {
             workshop.shut_down();
         }
@@ -403,6 +422,28 @@ impl GameRoot {
         }
     }
 
+    /// Only what is worth it damages the picture: hard hits, cuts, and sudden death.
+    fn update_finish(&mut self, dt: f32) {
+        let stage = self.flow.stage();
+        let phase = self.ui().ctx.shared.borrow().hud.as_ref().map(|h| h.phase.phase);
+        let scene = (stage, phase == Some(Phase::Countdown));
+        // Into the game, out of it, and onto the next map.
+        let cut = self
+            .scene
+            .replace(scene)
+            .is_some_and(|(before, counting)| before != stage || (!counting && scene.1));
+        // Nothing damages what somebody is reading.
+        let playing = stage == Stage::Playing
+            && self.ui().page().is_none()
+            && !matches!(phase, Some(Phase::CardPick | Phase::MatchEnd));
+        let trauma = self.arena.as_ref().filter(|_| playing).map_or(0.0, Arena::trauma);
+        let doom =
+            playing && self.ui().ctx.shared.borrow().hud.as_ref().is_some_and(|h| h.sudden_death);
+        if let Some(finish) = &mut self.finish {
+            finish.update(dt, trauma, cut, doom);
+        }
+    }
+
     fn apply_settings(&mut self) {
         let s = self.ui().ctx.shared.borrow().settings.clone();
         let audio = self.audio();
@@ -414,6 +455,7 @@ impl GameRoot {
         if let Some(arena) = &mut self.arena {
             arena.set_shake(s.shake);
         }
+        finish::set_calm(s.calm);
         if let Some(session) = &mut self.session {
             session.predict = s.prediction && !self.args.no_prediction;
         }

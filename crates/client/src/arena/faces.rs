@@ -1,5 +1,8 @@
 //! Faces: which eyes, which mouth, and what goes with them. Whatever somebody has chosen, everyone
 //! winces, panics and rejoices in the same way, so that it can be read in a fight.
+//!
+//! All of them have been in a few already: bags and heavy lids, thick ink, and here and there a
+//! plaster, a scar or a missing tooth.
 
 use super::brush::*;
 use super::theme::INK;
@@ -36,7 +39,7 @@ pub const NAMES: [&str; FACES as usize] = [
 
 #[derive(Clone, Copy, PartialEq)]
 enum Eyes {
-    /// White, with pupils; offset and size of each.
+    /// Pale, with pupils; offset and size of each.
     Round(&'static [(f32, f32, f32)]),
     Beads,
     Stars,
@@ -51,6 +54,8 @@ use Eyes::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mouth {
+    /// Clenched teeth, one of them lost.
+    Clench,
     Smile,
     Grin,
     Frown,
@@ -67,14 +72,18 @@ enum Mouth {
     Smirk,
 }
 
-const TWO: Eyes = Round(&[(-0.32, 0.0, 1.0), (0.32, 0.0, 1.0)]);
+const TWO: Eyes = Round(&[(-0.34, 0.0, 1.05), (0.34, 0.0, 1.05)]);
+/// Eyes and teeth.
+const EYE: u32 = 0xfdfbf4;
+const TONGUE: u32 = 0xff4d6a;
 
 fn parts(face: u8) -> (Eyes, Mouth) {
     match face {
-        1 => (Round(&[(0.0, 0.0, 1.45)]), Mouth::Smile),
+        0 | 5 => (TWO, Mouth::Clench),
+        1 => (Round(&[(0.0, 0.0, 1.5)]), Mouth::Grin),
+        2 => (TWO, Mouth::Tongue),
         3 => (Round(&[(-0.31, 0.0, 1.2), (0.33, 0.0, 0.8)]), Mouth::Fang),
         4 => (TWO, Mouth::Grin),
-        5 => (TWO, Mouth::Frown),
         6 => (Beads, Mouth::Smile),
         7 => (TWO, Mouth::Smirk),
         9 => (TWO, Mouth::Moustache),
@@ -87,6 +96,7 @@ fn parts(face: u8) -> (Eyes, Mouth) {
         16 => (TWO, Mouth::Moustache),
         17 => (TWO, Mouth::Beak),
         18 => (TWO, Mouth::Teeth),
+        8 => (TWO, Mouth::Frown),
         19 => (Visor, Mouth::Grille),
         20 => (Round(&[(-0.31, 0.0, 1.1), (0.31, 0.0, 1.1)]), Mouth::Wobble),
         21 => (Buttons, Mouth::Stitches),
@@ -129,10 +139,11 @@ pub fn heart_points(c: Vector2, r: f32) -> Vec<Vector2> {
         .collect()
 }
 
-/// `body` maps the unit circle to the upright body; `r` is its radius in pixels, `base` its colour
-/// and `line` that of its outline.
-pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Color, m: Mood) {
+/// `body` maps the unit circle to the upright body; `r` is its radius in pixels, `base` its
+/// colour.
+pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
     let ink = rgb(INK);
+    let (line, white) = (ink, rgb(EYE));
     let (eyes, mouth) = parts(face);
     let (look, t) = (m.look, m.time);
     let shiver = if m.panic { (t * 38.0).sin() * 0.02 } else { 0.0 };
@@ -189,7 +200,7 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
                 let shift = look * v2(0.06, 0.06);
                 let k = if m.panic { 0.7 } else { 1.0 };
                 b.oval(body, at + shift, v2(0.13, 0.17) * k, ink);
-                b.oval(body, at + shift + v2(-0.04, -0.06), v2(0.045, 0.05), Color::WHITE);
+                b.oval(body, at + shift + v2(-0.04, -0.06), v2(0.045, 0.05), white);
             }
             Visor => {
                 let shift = look * v2(0.1, 0.05);
@@ -224,8 +235,17 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
                 }
             }
             Round(_) | Arcs => {
-                b.oval(body, at, v2(w + edge, h + edge), line);
-                b.oval(body, at, v2(w, h), Color::WHITE);
+                // Bags: this one has not slept.
+                if y > -0.2 && !matches!(face, 7..=9) {
+                    let bag: Vec<_> = (0..=6)
+                        .map(|k| dir(0.45 + k as f32 * (PI - 0.9) / 6.0))
+                        .map(|d| body.p(at + d * v2(w * 1.05, h) + v2(0.0, 0.13)))
+                        .collect();
+                    b.polyline(&bag, r * 0.055, ink);
+                }
+                let rim = v2(w + 0.095, h + 0.095);
+                b.oval(body, at, rim, line);
+                b.oval(body, at, v2(w, h), white);
                 if m.stunned {
                     // spirals
                     let coil: Vec<_> = (0..14)
@@ -237,33 +257,32 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
                     b.polyline(&coil, 2.4, ink);
                     continue;
                 }
-                let pupil = (if m.panic { 0.085 } else { 0.145 }) * size;
-                let shift = v2(look.x * (w - pupil * 0.75), look.y * (h - pupil * 0.75)) * 0.92;
+                let pupil = (if m.panic { 0.075 } else { 0.125 }) * size;
+                let shift = v2(look.x * (w - pupil * 0.7), look.y * (h - pupil * 0.7)) * 0.95;
                 let iris = if face == 22 { rgb(0xc2203c) } else { ink };
-                b.oval(body, at + shift, v2(pupil, pupil * 1.12), iris);
-                let shine = at + shift + v2(-0.3, -0.4) * pupil;
-                b.oval(body, shine, v2(pupil, pupil) * 0.36, Color::WHITE);
-                if matches!(face, 2 | 22) && !m.panic {
-                    // eyelids
-                    let low = if face == 2 { -0.03 } else { -0.12 };
-                    let lid = [
-                        v2(-w - edge, -h - edge),
-                        v2(w + edge, -h - edge),
-                        v2(w + edge, low),
-                        v2(-w - edge, low),
-                    ];
-                    let lid = body.all(&lid.map(|p| at + p));
-                    let eye: Vec<_> = (0..24)
-                        .map(|k| dir(k as f32 * TAU / 24.0))
-                        .map(|d| body.p(at + d * v2(w + edge, h + edge)))
-                        .collect();
-                    b.poly(&clip(&eye, &lid), darker(base, 0.22));
-                    b.line(lid[3], lid[2], 3.0, line);
+                b.oval(body, at + shift, v2(pupil, pupil * 1.1), iris);
+                if !m.panic {
+                    // Heavy lids, slanting towards the nose, or away from it for worriers.
+                    let slant = match face {
+                        2 => 0.0,
+                        20 => -0.3 * side,
+                        _ if x == 0.0 => 0.0,
+                        _ => 0.42 * side,
+                    };
+                    let low = if face == 2 { 0.0 } else { h * 0.5 };
+                    let mid = at - v2(0.0, low);
+                    let eye: Vec<_> =
+                        (0..20).map(|k| at + dir(k as f32 * TAU / 20.0) * rim).collect();
+                    let lid = clip_half(&eye, mid, v2(-slant, 1.0));
+                    b.poly(&body.all(&lid), darker(base, 0.35));
+                    let reach = v2(w + 0.13, (w + 0.13) * slant);
+                    let thick = if face == 2 { 0.08 } else { 0.13 };
+                    b.line(body.p(mid - reach), body.p(mid + reach), thick * r, ink);
                 }
             }
         }
         let sad = face == 20 && !m.angry;
-        if (m.angry || face == 5 || sad) && y > -0.2 {
+        if (m.angry || sad) && !matches!(eyes, Round(_)) && y > -0.2 {
             let (inner, outer) = if sad { (-1.5, -1.15) } else { (-0.55, -1.15) };
             let a = at + v2(-w * side * 1.1, h * outer);
             let z = at + v2(w * side * 1.1, h * inner);
@@ -271,12 +290,12 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
         }
     }
     if !m.dead {
-        eyewear(b, body, r, face, c, line);
+        eyewear(b, body, r, face, c);
     }
 
     // --- mouth
     let at = c + v2(look.x * 0.05, 0.47);
-    let stroke = r * 0.09;
+    let stroke = r * 0.1;
     let curve = |from: f32, to: f32, size: Vector2| -> Vec<Vector2> {
         (0..=8).map(|k| body.p(at + dir(from + (to - from) * k as f32 / 8.0) * size)).collect()
     };
@@ -301,20 +320,41 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
         b.polyline(&wave(0.045, 22.0), stroke, ink);
     } else if m.wince || m.gasp {
         b.oval(body, at + v2(0.0, 0.02), v2(0.13, 0.16), ink);
-        b.oval(body, at + v2(0.0, 0.1), v2(0.07, 0.06), rgb(0xe8637a));
+        b.oval(body, at + v2(0.0, 0.1), v2(0.07, 0.06), rgb(TONGUE));
     } else if m.happy || mouth == Mouth::Grin {
-        let mut grin = curve(0.0, PI, v2(0.25, 0.23));
-        grin.iter_mut().for_each(|p| *p -= body.vec(v2(0.0, 0.07)));
-        b.poly(&grin, ink);
-        let teeth = [v2(-0.17, -0.06), v2(0.17, -0.06), v2(0.15, 0.0), v2(-0.15, 0.0)];
-        b.poly(&body.all(&teeth.map(|p| at + p)), Color::WHITE);
+        // Teeth of all sizes, with a gap.
+        let half = |k: Vector2| -> Vec<Vector2> {
+            (0..=10).map(|i| at + dir(i as f32 * PI / 10.0) * k - v2(0.0, 0.12)).collect()
+        };
+        let grin = half(v2(0.4, 0.31));
+        b.poly(&body.all(&inset(&grin, -0.05)), ink);
+        b.poly(&body.all(&grin), rgb(0x2a1118));
+        let tongue: Vec<_> = (0..16)
+            .map(|k| at + v2(0.06, 0.2) + dir(k as f32 * TAU / 16.0) * v2(0.2, 0.13))
+            .collect();
+        b.poly(&body.all(&clip(&tongue, &grin)), rgb(TONGUE));
+        for (x, tall) in [(-0.27, 0.055), (-0.11, 0.08), (0.06, 0.05), (0.26, 0.075)] {
+            let tooth = rect_points(at + v2(x, -0.1 + tall), v2(0.068, tall));
+            b.poly(&body.all(&clip(&tooth, &grin)), white);
+        }
     } else {
         let smile = curve(PI * 0.12, PI * 0.88, v2(0.2, 0.13));
         let tooth = |b: &mut Brush, pts: &[Vector2]| {
             let pts: Vec<_> = pts.iter().map(|&p| body.p(at + p)).collect();
-            b.poly(&pts, Color::WHITE);
+            b.poly(&pts, white);
         };
         match mouth {
+            Mouth::Clench => {
+                let (wide, tall) = if face == 5 { (0.36, 0.14) } else { (0.33, 0.125) };
+                let (teeth, lost) = if face == 5 { (5, 9) } else { (4, 2) };
+                b.poly(&body.all(&inset(&rect_points(at, v2(wide, tall)), -0.055)), ink);
+                for i in (0..teeth * 2).filter(|&i| i != lost) {
+                    let w = wide / teeth as f32;
+                    let mid = v2(w * (2 * (i % teeth) + 1) as f32 - wide, tall * 0.5);
+                    let mid = if i < teeth { v2(mid.x, -mid.y) } else { mid };
+                    b.poly(&body.all(&rect_points(at + mid, v2(w * 0.84, tall * 0.44))), white);
+                }
+            }
             Mouth::Frown => b.polyline(&curve(PI * 1.15, PI * 1.85, v2(0.2, 0.12)), stroke, ink),
             Mouth::Fang | Mouth::Fangs => {
                 b.polyline(&smile, stroke, ink);
@@ -325,7 +365,7 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
             }
             Mouth::Tongue => {
                 b.oval(body, at + v2(0.08, 0.16), v2(0.1 + 2.0 / r, 0.12 + 2.0 / r), ink);
-                b.oval(body, at + v2(0.08, 0.16), v2(0.1, 0.12), rgb(0xff6f8a));
+                b.oval(body, at + v2(0.08, 0.16), v2(0.1, 0.12), rgb(TONGUE));
                 b.polyline(&smile, stroke, ink);
             }
             Mouth::Cat => {
@@ -365,7 +405,7 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
                     let tooth = rect_points(at + v2(x, 0.17), v2(0.065, 0.085));
                     let tooth = body.all(&tooth);
                     b.poly(&inset(&tooth, -1.6), ink);
-                    b.poly(&tooth, Color::WHITE);
+                    b.poly(&tooth, white);
                 }
             }
             Mouth::Grille => {
@@ -396,15 +436,43 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, line: Colo
             Mouth::Smile | Mouth::Grin | Mouth::Beak => b.polyline(&smile, stroke, ink),
         }
     }
-    if matches!(face, 0 | 4 | 6 | 13 | 18 | 23) && !m.dead {
-        for x in [-0.52, 0.52] {
-            b.oval(body, c + v2(x, 0.33), v2(0.11, 0.07), fade(rgb(0xff5a6e), 0.45));
+    souvenirs(b, body, r, face, c);
+}
+
+/// What is left of earlier fights.
+fn souvenirs(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2) {
+    let ink = rgb(INK);
+    match face {
+        0 | 6 | 11 | 18 => {
+            // a plaster
+            let xf = body.shift(c + v2(0.52, -0.52)).rotate(0.7);
+            let strip = |x: f32| rect_points(v2(0.0, 0.0), v2(x, 0.1));
+            let tan = rgb(0xf0c9a0);
+            b.poly(&xf.all(&inset(&strip(0.27), -0.045)), ink);
+            b.poly(&xf.all(&strip(0.27)), tan);
+            b.poly(&xf.all(&strip(0.085)), darker(tan, 0.2));
         }
+        1 | 3 | 5 | 22 => {
+            // a scar with its stitches still in
+            let (from, to) = (v2(-0.72, -0.42), v2(-0.42, -0.72));
+            b.line(body.p(from), body.p(to), 0.06 * r, ink);
+            for k in [0.15, 0.5, 0.85] {
+                let (at, side) = (from + (to - from) * k, v2(0.09, 0.09));
+                b.line(body.p(at - side), body.p(at + side), 0.05 * r, ink);
+            }
+        }
+        4 | 7 | 17 => {
+            // a ring through the brow
+            let at = body.p(c + v2(0.62, -0.42));
+            b.ring(at, r * 0.12, r * 0.12, ink);
+            b.ring(at, r * 0.12, r * 0.05, rgb(0xd9dde4));
+        }
+        _ => {}
     }
 }
 
 /// What is worn in front of the eyes.
-fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2, line: Color) {
+fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2) {
     let ink = rgb(INK);
     let ring = |b: &mut Brush, x: f32, size: f32, color: Color| {
         let ring: Vec<_> =
@@ -424,7 +492,7 @@ fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2, line: Color) 
             for x in [-0.42, 0.2] {
                 let glint =
                     [v2(x, -0.1), v2(x + 0.1, -0.1), v2(x + 0.02, 0.06), v2(x - 0.06, 0.06)];
-                b.poly(&body.all(&glint.map(|p| c + p)), fade(Color::WHITE, 0.45));
+                b.poly(&body.all(&glint.map(|p| c + p)), fade(rgb(EYE), 0.45));
             }
         }
         8 => {
@@ -439,7 +507,7 @@ fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2, line: Color) 
             }
         }
         9 => {
-            ring(b, 0.32, 0.36, line);
+            ring(b, 0.32, 0.36, ink);
             ring(b, 0.32, 0.34, rgb(0xffcf3f));
             let chain = [v2(0.62, 0.16), v2(0.74, 0.4), v2(0.64, 0.62)];
             b.polyline(&body.all(&chain.map(|p| c + p)), 0.045 * r, rgb(0xffcf3f));

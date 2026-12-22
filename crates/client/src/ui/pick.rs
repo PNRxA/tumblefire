@@ -281,7 +281,7 @@ fn draw_full(pen: &mut Pen, shown: &Shown, card: Card, s: &Shared) {
         pen.at(at, turn, v2(scale, scale), |pen| {
             if focus && shown.offer.chosen.is_none() {
                 let r = Rect2::new(-mid, cards::CARD).grow(12.0 + (time() * 5.0).sin() * 2.0);
-                pen.round_line(r, 44.0, 6.0, rgb(YELLOW));
+                pen.focus_ring(r.grow(-4.0));
             }
             cards::flipping(pen, id, (age - 0.32) / 0.45, hover, owned);
         });
@@ -337,7 +337,7 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
         let pop = back_out(o.age as f32 / 0.4);
         pen.at(v2(W / 2.0, 188.0), -0.012, v2(pop, pop), |pen| {
             let title = if o.offer.catch_up { "CATCH-UP PICK" } else { "PICK A CARD" };
-            pen.text(title, V2::ZERO, display(78.0, rgb(CREAM)).outline(7.0));
+            pen.text(title, V2::ZERO, display(78.0, rgb(PAPER_WHITE)).outline(9.0));
         });
         let hint = match (o.offer.catch_up, o.offer.more) {
             (true, 0) => "to make up for the rounds you missed".to_string(),
@@ -345,7 +345,7 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
             (false, 0) => "To even the odds. Yours until the match is over.".to_string(),
             (false, n) => format!("{n} more after this"),
         };
-        pen.text(&hint, v2(W / 2.0, 250.0), body(27.0, rgb(LILAC)));
+        pen.text(&hint, v2(W / 2.0, 250.0), body(27.0, rgb(QUIET)));
         timer(pen, &shown.offer, rect(W / 2.0 - 300.0, 280.0, 600.0, 22.0));
     });
 }
@@ -356,9 +356,9 @@ fn heading_side(pen: &mut Pen, shown: &Shown, s: &Shared) {
     let leave =
         smooth((shown.leaving.unwrap_or(0.0) - 0.25) / 0.3) * (o.offer.more == 0) as u8 as f32;
     pen.at(v2((1.0 - arrive + leave) * 480.0, 0.0), 0.0, V2::ONE, |pen| {
-        pen.boxed(SIDE, 28.0, Some(rgb(INK).with_alpha(0.8)), Some((4.0, rgb(ORANGE))), None);
+        pen.glass_rim(SIDE, rgb(ORANGE), 5.0);
         let (x, y) = (SIDE.position.x + 20.0, SIDE.position.y + 32.0);
-        pen.text("CATCH-UP PICK", v2(x, y), display(29.0, rgb(CREAM)).left());
+        pen.text("CATCH-UP PICK", v2(x, y), display(29.0, rgb(PAPER)).left());
         if o.offer.more > 0 {
             let more = format!("{} more", o.offer.more);
             pen.text(&more, v2(SIDE.end().x - 20.0, y), body(22.0, rgb(YELLOW)).right());
@@ -377,7 +377,7 @@ fn heading_side(pen: &mut Pen, shown: &Shown, s: &Shared) {
             &hint,
             v2(SIDE.center().x, bottom - 18.0),
             SIDE.size.x - 30.0,
-            body(18.0, rgb(LILAC)),
+            body(18.0, rgb(QUIET)),
         );
     });
 }

@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const root = path.resolve(__dirname, "../..");
 const out = (p) => path.join(root, "godot", p);
 const svg = fs.readFileSync(path.join(__dirname, "icon.svg"), "utf8");
-const font = fs.readFileSync(out("assets/fonts/LilitaOne-Regular.ttf")).toString("base64");
+const font = fs.readFileSync(out("assets/fonts/SairaStencilOne-Regular.ttf")).toString("base64");
 
 const LETTERS = [
   ["T", "#ffd23f", -3], ["U", "#7be36b", 2], ["M", "#35c2ff", -5], ["B", "#c77dff", 3],

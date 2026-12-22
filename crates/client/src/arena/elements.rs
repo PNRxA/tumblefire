@@ -1,4 +1,4 @@
-//! Zones, portals, conveyor belts, crumbling platforms, breakable blocks, cannons, lasers, magnets
+//! Zones, portals, conveyor belts, cannons, lasers, magnets
 //! and buttons, and what cards leave lying around:
 //! mines, decoys, gravity wells, molasses and moons.
 
@@ -351,94 +351,6 @@ pub fn paint_belt(b: &mut Brush, outline: &[Vector2], xf: &Xf, belt: f32, line: 
             b.line(at(x, depth * 0.5 + 1.0) - spoke, at(x, depth * 0.5 + 1.0) + spoke, 2.0, line);
         }
     }
-}
-
-// ---------------------------------------------------------------- crumbling platforms
-
-/// One that will not hold, as a mesh in its own frame.
-pub fn crumbling(raw: &[Vector2], cloud: bool, p: &super::theme::Palette, seed: u32) -> Brush {
-    let mut b = Brush::default();
-    let (mid, half) = bounds(raw);
-    if cloud {
-        let puff = |b: &mut Brush, grow: f32, shift: Vector2, color: Color| {
-            let n = (half.x / 20.0).ceil().max(3.0) as u32;
-            for i in 0..=n {
-                let x = (i as f32 / n as f32 * 2.0 - 1.0) * (half.x - 12.0);
-                let edge = 1.0 - (x / half.x).powi(2) * 0.45;
-                let r = (half.y + 5.0 + 9.0 * hash(seed + i)) * edge;
-                b.circle(mid + v2(x, half.y * 0.45 + (1.0 - edge) * 5.0) + shift, r + grow, color);
-            }
-        };
-        puff(&mut b, 4.0, v2(0.0, 0.0), rgb(0x5f8fc0));
-        puff(&mut b, 0.0, v2(0.0, 0.0), rgb(0xb9d9f2));
-        puff(&mut b, -4.0, v2(0.0, -4.0), rgb(0xf4fbff));
-        // Flat on top, where the feet go.
-        let top = rect_points(mid - v2(0.0, half.y - 4.0), v2(half.x - 6.0, 4.0));
-        b.poly(&rounded(&top, 4.0), Color::WHITE);
-        return b;
-    }
-    let hull = rounded(raw, 6.0);
-    let inner = rounded(&inset(raw, 4.0), 3.0);
-    b.poly(&hull, p.line);
-    let deck = mix(p.cap, rgb(0xb8a48a), 0.55);
-    b.poly_with(&inner, |q| {
-        let k = ((q.y - mid.y) / half.y.max(1.0) * 0.5 + 0.5).clamp(0.0, 1.0);
-        mix(lighter(deck, 0.2), darker(deck, 0.25), k)
-    });
-    // cracks all the way through
-    for i in 0..(half.x / 26.0) as u32 {
-        let x = (hash(seed + i * 5) * 1.8 - 0.9) * half.x;
-        let bend = (hash(seed + i) - 0.5) * 26.0;
-        let crack = [
-            mid + v2(x, -half.y + 3.0),
-            mid + v2(x + bend * 0.7, -half.y * 0.1),
-            mid + v2(x + bend * 0.2, half.y * 0.3),
-            mid + v2(x + bend, half.y - 3.0),
-        ];
-        b.polyline(&crack, 3.0, fade(p.line, 0.85));
-    }
-    b
-}
-
-// ---------------------------------------------------------------- breakable blocks
-
-/// Brickwork, as a mesh in its own frame; chocolate in the land of sweets.
-pub fn brick(raw: &[Vector2], theme: Theme, p: &super::theme::Palette, seed: u32) -> Brush {
-    let mut b = Brush::default();
-    let (mid, half) = bounds(raw);
-    let [light, dark] = match theme {
-        Theme::Candy => [0x9c5f3f, 0x6b3a28],
-        Theme::Playroom => [0xe3bd7c, 0xb98a4c],
-        Theme::Glacier => [0xa9d6e6, 0x6a9fbd],
-        _ => [0xc98a6a, 0x96573f],
-    }
-    .map(rgb);
-    b.poly(&rounded(raw, 7.0), p.line);
-    let inner = rounded(&inset(raw, 4.0), 4.0);
-    b.poly(&inner, darker(dark, 0.25));
-    let rows = (half.y / 13.0).round().max(1.0) as i32;
-    let h = half.y / rows as f32;
-    for r in 0..rows {
-        let n = (half.x / 19.0).round().max(1.0) as i32;
-        let w = half.x / n as f32;
-        let shift = if theme != Theme::Candy && r % 2 == 1 { w } else { 0.0 };
-        for i in 0..=n {
-            let c = mid
-                + v2(-half.x + w * (2 * i + 1) as f32 - shift, -half.y + h * (2 * r + 1) as f32);
-            let one = clip(&rect_points(c, v2(w - 1.8, h - 1.8)), &inner);
-            if one.len() < 3 {
-                continue;
-            }
-            let k = 0.7 * hash(seed + (r * 17 + i) as u32);
-            b.poly(&one, mix(light, dark, k));
-            let shine = rect_points(c - v2(0.0, h - 4.0), v2(w - 4.0, 1.4));
-            let shine = clip(&shine, &inner);
-            if shine.len() > 2 {
-                b.poly(&shine, fade(Color::WHITE, 0.28));
-            }
-        }
-    }
-    b
 }
 
 // ---------------------------------------------------------------- cannons

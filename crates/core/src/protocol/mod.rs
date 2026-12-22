@@ -140,9 +140,10 @@ pub enum RoomSelector {
     Create { private: bool },
 }
 
-/// `0xRRGGBB`, one per slot.
+/// `0xRRGGBB`, one per slot. Chosen to stay apart in brightness, too, for those who cannot tell
+/// some of the hues; the client has a test for that.
 pub const PLAYER_COLORS: [u32; crate::MAX_PLAYERS] =
-    [0xff6b4a, 0x35c2ff, 0xffd23f, 0x7be36b, 0xc77dff, 0xff7ac6, 0x2ee6c0, 0xf2f0e6];
+    [0xc8501e, 0x4a90dc, 0xffe12e, 0x74c43e, 0x8236ff, 0xff2f9a, 0x3adfe2, 0xfffdf4];
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

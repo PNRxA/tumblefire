@@ -15,7 +15,7 @@ use tumblefire_core::Vec2;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 
-const NIGHTLY: u32 = 0x100c1e;
+const NIGHTLY: u32 = INK;
 
 pub fn draw(desk: &mut Desk, pen: &mut Pen) {
     let cam = desk.stage.camera;
@@ -47,7 +47,7 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
         && model::exists(ed.map(), item)
     {
         for part in model::whole(ed.map(), item) {
-            outline(pen, ed.map(), part, cam, rgb(CREAM).with_alpha(0.75), 3.0);
+            outline(pen, ed.map(), part, cam, rgb(PAPER).with_alpha(0.75), 3.0);
         }
     }
     if ed.mirror {
@@ -161,7 +161,7 @@ fn mirror_line(pen: &mut Pen, map: &MapDef, cam: Camera) {
     dashes(pen, a, b, 12.0, 4.0, rgb(BLUE));
     let c = a + v2(0.0, -2.0);
     pen.circle(c, 17.0, rgb(BLUE));
-    sign(pen, "mirror", c, 10.0, rgb(CREAM), rgb(BLUE));
+    sign(pen, "mirror", c, 10.0, rgb(PAPER), rgb(BLUE));
 }
 
 /// Outline in pixels.
@@ -191,7 +191,7 @@ fn spawn(pen: &mut Pen, c: V2, r: f32, i: usize, alpha: f32) {
     pen.faded(alpha, |pen| {
         for k in 0..8 {
             let a = k as f32 / 8.0 * TAU + time() * 0.5;
-            pen.arc(c, r + 5.0, a, a + 0.45, 3.0, rgb(CREAM));
+            pen.arc(c, r + 5.0, a, a + 0.45, 3.0, rgb(PAPER));
         }
         let look = PlayerLook { color: i as u8, ..Default::default() };
         blob(pen, c, r * 0.9, look, Pose::default());
@@ -205,7 +205,7 @@ fn paths(pen: &mut Pen, ed: &Editor, cam: Camera) {
     let hazards = map.hazards.iter().enumerate().map(|(i, h)| (Item::Hazard(i), h.motion));
     let moving = statics.chain(hazards).filter_map(|(item, motion)| {
         let m = motion.filter(|m| m.period > 0.0)?;
-        Some((item, m.offset, ed.doc.sel.contains(&item), rgb(CREAM)))
+        Some((item, m.offset, ed.doc.sel.contains(&item), rgb(PAPER)))
     });
     let doors = map.plates.iter().enumerate().flat_map(|(i, p)| {
         p.doors.iter().filter(|d| (d.piece as usize) < map.statics.len()).map(move |d| {
@@ -251,7 +251,7 @@ fn wires(pen: &mut Pen, ed: &Editor, cam: Camera) {
     }
     for (i, m) in map.magnets.iter().enumerate() {
         let chosen = ed.doc.sel.contains(&Item::Magnet(i));
-        let color = if chosen { rgb(YELLOW) } else { rgb(CREAM).with_alpha(0.4) };
+        let color = if chosen { rgb(YELLOW) } else { rgb(PAPER).with_alpha(0.4) };
         let (c, r) = (cam.to_screen(m.pos), m.radius * cam.zoom);
         for k in 0..24 {
             let a = k as f32 / 24.0 * TAU;
@@ -280,7 +280,7 @@ fn joints(pen: &mut Pen, ed: &Editor, cam: Camera) {
         let (a, b) = model::anchors(map, i);
         let (a, b) = (cam.to_screen(a), cam.to_screen(b));
         let r = (0.2 * cam.zoom).clamp(6.0, 12.0);
-        let color = if ed.doc.sel.contains(&Item::Joint(i)) { rgb(YELLOW) } else { rgb(CREAM) };
+        let color = if ed.doc.sel.contains(&Item::Joint(i)) { rgb(YELLOW) } else { rgb(PAPER) };
         match j.kind {
             JointKind::Hinge { motor, .. } => {
                 pen.circle(a, r + 2.0, rgb(INK));
@@ -346,7 +346,7 @@ fn corners(pen: &mut Pen, ed: &Editor, cam: Camera) {
     }
     for p in &points {
         pen.circle(*p, 8.0, rgb(INK));
-        pen.circle(*p, 5.5, rgb(CREAM));
+        pen.circle(*p, 5.5, rgb(PAPER));
     }
 }
 
@@ -358,7 +358,7 @@ fn grips(pen: &mut Pen, desk: &Desk, cam: Camera) {
         let c = cam.to_screen(g.at);
         let hot = on_map && near == Some(g);
         let r = if hot { 10.0 } else { 7.5 };
-        let fill = if hot { rgb(YELLOW) } else { rgb(CREAM) };
+        let fill = if hot { rgb(YELLOW) } else { rgb(PAPER) };
         match g.handle {
             Handle::Size(..) => {
                 pen.circle(c, r + 3.0, rgb(INK));
@@ -369,7 +369,7 @@ fn grips(pen: &mut Pen, desk: &Desk, cam: Camera) {
                 pen.fill(rect(-r + 1.0, -r + 1.0, 2.0 * r - 2.0, 2.0 * r - 2.0), fill);
             }),
             Handle::Edge(_) => {
-                pen.circle(c, r, rgb(INK).with_alpha(0.8));
+                pen.circle(c, r, rgb(INK));
                 sign(pen, "plus", c, r * 0.6, fill, rgb(INK));
             }
             Handle::Turn => {
@@ -428,8 +428,8 @@ fn measure(pen: &mut Pen, ed: &Editor, cam: Camera) {
     let at = cam.to_screen(vec2((lo.x + hi.x) / 2.0, hi.y)) + v2(0.0, 34.0);
     let place = format!("{}, {}", plain((lo.x + hi.x) / 2.0), plain(-(lo.y + hi.y) / 2.0));
     let line = if text.is_empty() { place } else { format!("{text}   at {place}") };
-    let style = display(19.0, rgb(CREAM));
+    let style = display(19.0, rgb(PAPER));
     let w = pen.width(&line, style) + 28.0;
-    pen.round(rect(at.x - w / 2.0, at.y - 16.0, w, 32.0), 12.0, rgb(INK).with_alpha(0.88));
+    pen.glass(rect(at.x - w / 2.0, at.y - 16.0, w, 32.0), 12.0);
     pen.text(&line, at, style);
 }

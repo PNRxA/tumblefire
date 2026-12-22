@@ -1,8 +1,7 @@
 //! `--fx-demo[=option,...]`: a local match on a map with one of everything, with extra events and
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
-//! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`,
-//! `lagoon`, `orbit`, `cloudtop`), `calm` (no extra events) and `closing` (sudden death from the start).
+//! Options: a theme name (`dusk`, `neon`, ... all of `Theme`), `calm` (no extra events) and `closing` (sudden death from the start).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
 //! out some cards at the start of each match, `fresh` the newest ones; `absurd` hands out the piles that fill the arena with
@@ -60,6 +59,10 @@ impl Demo {
             ("lagoon", Theme::Lagoon),
             ("orbit", Theme::Orbit),
             ("cloudtop", Theme::Cloudtop),
+            ("carnival", Theme::Carnival),
+            ("candy", Theme::Candy),
+            ("fungus", Theme::Fungus),
+            ("playroom", Theme::Playroom),
         ];
         let theme = themes.iter().find(|t| has(t.0)).map_or(Theme::Dusk, |t| t.1);
         let real = tumblefire_core::maps::all()

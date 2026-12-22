@@ -38,21 +38,13 @@ pub fn tabs(
             show(&mut c.shared.borrow_mut(), which, i);
         });
         let (me, c) = (b.clone(), ctx.clone());
-        let (mut hover, mut open) = (0.0, 0.0);
+        let mut hover = 0.0;
         drawn(ctx, &b, move |pen| {
             let on = *which(&mut c.shared.borrow_mut().extra) == i;
             ease_to(&mut hover, (me.is_hovered() || focused(&me)) as u8 as f32, 18.0);
-            ease_to(&mut open, on as u8 as f32, 18.0);
             let all = Rect2::new(V2::ZERO, me.get_size());
-            let bg = mix(mix(rgb(NIGHT), rgb(PANEL_HI), hover), rgb(0x9a5fe0), open);
-            pen.round(rect(0.0, 0.0, all.size.x, all.size.y + 5.0), 18.0, bg.darkened(0.4));
-            pen.round(all, 18.0, bg);
-            if focused(&me) {
-                pen.round_line(all.grow(6.0), 23.0, 4.0, rgb(YELLOW));
-            }
-            let ink = mix(rgb(LILAC), rgb(CREAM), open.max(hover));
-            let style = display(all.size.y * 0.42, ink);
-            pen.text_fit(title, all.size / 2.0, all.size.x - 20.0, style);
+            let touch = Touch { hover, focused: focused(&me), ..Default::default() };
+            pen.tab(all, &title.to_uppercase(), on, touch);
         });
         buttons.push(b);
     }
@@ -72,8 +64,8 @@ pub fn tabs(
         for (x, name) in [(24.0, "LB"), (r.size.x - 24.0, "RB")] {
             let cap = rect(x - 24.0, r.size.y / 2.0 - 16.0, 48.0, 32.0);
             pen.round(cap, 10.0, rgb(INK));
-            pen.round_line(cap, 10.0, 3.0, rgb(LILAC));
-            pen.text(name, cap.center(), display(18.0, rgb(CREAM)));
+            pen.round_line(cap, 10.0, 3.0, rgb(QUIET));
+            pen.text(name, cap.center(), display(18.0, rgb(PAPER)));
         }
     });
     Tabs { buttons }
@@ -91,8 +83,8 @@ pub fn cycle(
     let c = ctx.clone();
     button_with(ctx, parent, r, PANEL_HI, next, move |pen, size| {
         let value = value(&c.shared.borrow());
-        pen.text(label, v2(18.0, size.y * 0.28), body(size.y * 0.25, rgb(LILAC)).left());
-        let style = display(size.y * 0.36, rgb(CREAM)).left();
+        pen.text(label, v2(18.0, size.y * 0.3), body(size.y * 0.27, rgb(PAPER)).left());
+        let style = stencil(size.y * 0.36, rgb(PAPER)).left();
         pen.text_fit(&value, v2(18.0, size.y * 0.66), size.x - 32.0, style);
     })
 }

@@ -79,7 +79,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                     for i in 0..5 {
                         let p = at + v2(-120.0 + i as f32 * 60.0, 62.0);
                         let on = (time() * 0.9) as usize % 7 > i;
-                        pen.circle(p, 17.0, rgb(0x5a4f80));
+                        pen.circle(p, 17.0, rgb(DIM));
                         pen.circle(p, 13.0, rgb(if on { YELLOW } else { INK }));
                     }
                     let pose = Pose { cheer: Some(time()), ..Default::default() };
@@ -94,7 +94,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let x = r.center().x;
             pen.at(V2::ZERO, 0.0, V2::ONE, |pen| picture(pen, &s, v2(x, 112.0)));
             pen.text(title, v2(x, 226.0), display(30.0, rgb(YELLOW)));
-            pen.paragraph(text, v2(x, 306.0), w - 40.0, body(21.0, rgb(CREAM)));
+            pen.paragraph(text, v2(x, 306.0), w - 40.0, body(21.0, rgb(PAPER)));
         }
         // Good to know
         let tips = rect(0.0, 398.0, 928.0, 292.0);
@@ -112,7 +112,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         for (i, (icon, text)) in lines.into_iter().enumerate() {
             let y = tips.position.y + 76.0 + i as f32 * 36.0;
             glyph(pen, icon, v2(42.0, y), 12.0, rgb(ORANGE), rgb(NIGHT));
-            pen.text_fit(text, v2(70.0, y), 830.0, body(23.0, rgb(CREAM)).left());
+            pen.text_fit(text, v2(70.0, y), 830.0, body(23.0, rgb(PAPER)).left());
         }
 
         // Controls, as they are now
@@ -130,13 +130,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 pen.round(rect(x + 14.0, y, 684.0, step), 12.0, rgb(PANEL));
             }
             let y = y + step / 2.0;
-            let bright = body(23.0, rgb(CREAM)).left();
-            pen.text(what, v2(x + 30.0, y), body(23.0, rgb(LILAC)).left());
+            let bright = body(23.0, rgb(PAPER)).left();
+            pen.text(what, v2(x + 30.0, y), body(23.0, rgb(QUIET)).left());
             pen.text_fit(keys, v2(x + 272.0, y), 204.0, bright);
             pen.text_fit(pad, v2(x + 492.0, y), 200.0, bright);
         }
         let text = "They can be changed in the settings.";
-        pen.text(text, v2(r.center().x, 670.0), body(18.0, rgb(LILAC)));
+        pen.text(text, v2(r.center().x, 670.0), body(18.0, rgb(QUIET)));
     });
 
     let act = |a: Action| {
@@ -158,10 +158,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         &root,
         rect(1118.0, y, 380.0, 78.0),
         "CODEX",
-        0x9a5fe0,
+        VIOLET,
         act(Action::Open(Page::Codex)),
     );
-    button(ctx, &root, rect(1522.0, y, 268.0, 78.0), "DONE", 0x3fa655, act(Action::Back));
+    button(ctx, &root, rect(1522.0, y, 268.0, 78.0), "DONE", GO, act(Action::Back));
     PageNode::new(root, &first)
 }
 
@@ -181,7 +181,7 @@ pub fn invite(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             ..Default::default()
         };
         blob(pen, v2(170.0, 196.0 - hop * 22.0), 74.0, s.mirror(), pose);
-        let style = display(38.0, rgb(CREAM)).left();
+        let style = display(38.0, rgb(PAPER)).left();
         pen.text("A lesson takes two minutes.", v2(290.0, 140.0), style);
         for (i, line) in [
             "Move, jump, shoot, push, pick a card.",
@@ -191,7 +191,7 @@ pub fn invite(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         .into_iter()
         .enumerate()
         {
-            pen.text(line, v2(290.0, 192.0 + i as f32 * 34.0), body(25.0, rgb(LILAC)).left());
+            pen.text(line, v2(290.0, 192.0 + i as f32 * 34.0), body(25.0, rgb(QUIET)).left());
         }
     });
     let act = |a: Action| {
@@ -228,7 +228,7 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         blob(pen, v2(500.0, 186.0), 70.0, s.mirror(), pose);
         pen.text(Step::Done.title(), v2(500.0, 326.0), display(46.0, rgb(YELLOW)));
         let text = "The rest is practice, luck and cards.";
-        pen.text(text, v2(500.0, 374.0), body(26.0, rgb(CREAM)));
+        pen.text(text, v2(500.0, 374.0), body(26.0, rgb(PAPER)));
     });
     let act = |a: Action| {
         let c = ctx.clone();
@@ -242,7 +242,7 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         ORANGE,
         act(Action::Setup(Purpose::Offline)),
     );
-    button(ctx, &root, rect(944.0, 654.0, 216.0, 96.0), "STAY HERE", 0x6a5aa8, act(Action::Back));
+    button(ctx, &root, rect(944.0, 654.0, 216.0, 96.0), "STAY HERE", PLAIN, act(Action::Back));
     button(ctx, &root, rect(1184.0, 654.0, 216.0, 96.0), "MENU", GREY, act(Action::Leave));
     PageNode::new(root, &play)
 }
@@ -255,7 +255,7 @@ fn word_cap(pen: &mut Pen, x: f32, y: f32, text: &str, size: f32) -> f32 {
     let w = pen.width(text, style) + size * 1.1;
     let r = rect(x, y - size, w, size * 2.0);
     pen.round(Rect2::new(r.position + v2(0.0, size * 0.22), r.size), size * 0.5, rgb(INK));
-    pen.round(Rect2::new(r.position, r.size - v2(0.0, 2.0)), size * 0.5, rgb(CREAM));
+    pen.round(Rect2::new(r.position, r.size - v2(0.0, 2.0)), size * 0.5, rgb(PAPER));
     pen.text(text, r.center() - v2(0.0, 1.0), style);
     w
 }
@@ -267,7 +267,7 @@ fn keys(pen: &mut Pen, s: &Shared, kind: Kind, step: Step, mut x: f32, y: f32) -
     let (walk, aim) = if s.settings.controls.swap_sticks { (1, 0) } else { (0, 1) };
     if matches!(step, Step::Shoot | Step::Fight) {
         x += word_cap(pen, x, y, if kind == Kind::Pad { sticks[aim] } else { "Mouse" }, size) + 8.0;
-        pen.text("+", v2(x + 5.0, y), display(24.0, rgb(LILAC)));
+        pen.text("+", v2(x + 5.0, y), display(24.0, rgb(QUIET)));
         x += 18.0;
     }
     if step == Step::Move && kind == Kind::Pad {
@@ -317,7 +317,7 @@ pub fn coach(pen: &mut Pen, s: &Shared, coach: &Coach) {
     }
     let x = keys(pen, s, kind, step, p.x + 136.0, p.y + 86.0);
     let room = r.end().x - x - 26.0;
-    let text = body(22.0, rgb(CREAM)).left();
+    let text = body(22.0, rgb(PAPER)).left();
     let lines = pen.wrap(step.text(), room, text);
     for (i, line) in lines.iter().enumerate() {
         let y = p.y + 86.0 + (i as f32 - (lines.len() - 1) as f32 / 2.0) * 26.0;
@@ -333,11 +333,11 @@ pub fn coach(pen: &mut Pen, s: &Shared, coach: &Coach) {
         } else if *one == coach.step {
             (YELLOW, 8.0 + (time() * 4.0).sin())
         } else {
-            (0x5a4f80, 6.0)
+            (DIM, 6.0)
         };
         pen.circle(at, size, rgb(color));
     }
-    pen.text("skip", v2(r.end().x - 24.0, p.y + 34.0), body(20.0, rgb(LILAC)).right());
+    pen.text("skip", v2(r.end().x - 24.0, p.y + 34.0), body(20.0, rgb(QUIET)).right());
     key_cap(pen, v2(r.end().x - 100.0, p.y + 33.0), s, kind, Deed::Scores, 13.0);
     if !choosing && coach.share > 0.0 {
         let bar = rect(p.x + 24.0, r.end().y - 8.0, w - 48.0, 7.0);

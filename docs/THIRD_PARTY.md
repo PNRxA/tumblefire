@@ -12,8 +12,11 @@ What Tumblefire is built from. Every download contains the full texts, in `licen
 | [rustls](https://github.com/rustls/rustls), [ring](https://github.com/briansmith/ring) | TLS for `wss://` | Apache-2.0, ISC or MIT; Apache-2.0 and ISC |
 | [webpki-roots](https://github.com/rustls/webpki-roots) | Mozilla's root certificates | CDLA-Permissive-2.0 |
 | other Rust crates | | see `licenses/rust-crates.txt`, or `python3 tools/package/crate_licenses.py` |
-| [Lilita One](https://fonts.google.com/specimen/Lilita+One) | display font | SIL OFL 1.1, [text](../godot/assets/fonts/LilitaOne-OFL.txt) |
-| [Fredoka](https://github.com/hafontia/Fredoka-One) | body font | SIL OFL 1.1, [text](../godot/assets/fonts/Fredoka-OFL.txt) |
+| [Rubik Wet Paint](https://fonts.google.com/specimen/Rubik+Wet+Paint) | font: logo | SIL OFL 1.1, [text](../godot/assets/fonts/RubikWetPaint-OFL.txt) |
+| [Rubik Dirt](https://fonts.google.com/specimen/Rubik+Dirt) | font: titles | SIL OFL 1.1, [text](../godot/assets/fonts/RubikDirt-OFL.txt) |
+| [Saira Stencil One](https://fonts.google.com/specimen/Saira+Stencil+One) | font: names, buttons, numbers | SIL OFL 1.1, [text](../godot/assets/fonts/SairaStencilOne-OFL.txt) |
+| [Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed) | font: everything that is read | SIL OFL 1.1, [text](../godot/assets/fonts/BarlowCondensed-OFL.txt) |
+| [Sedgwick Ave Display](https://fonts.google.com/specimen/Sedgwick+Ave+Display) | font: tags on walls | SIL OFL 1.1, [text](../godot/assets/fonts/SedgwickAveDisplay-OFL.txt) |
 
 Sound effects and music were generated with [ElevenLabs](https://elevenlabs.io), see
 [`tools/audio`](../tools/audio/README.md). All graphics are drawn by the game's own code or made

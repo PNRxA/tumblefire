@@ -104,7 +104,7 @@ impl Im {
             && let Some(t) = &self.tip
         {
             let alpha = smooth((self.tip_age - 0.35) / 0.12);
-            pen.faded(alpha, |pen| draw_tip(pen, t));
+            pen.faded(alpha, |pen| pen.tooltip(t.at, &t.title, &t.text, &t.key));
         }
     }
 
@@ -157,9 +157,9 @@ impl Im {
 
     // ------------------------------------------------------------ widgets
 
-    /// The toy button, with contents drawn by `face` around the middle. `on`: stays down.
+    /// The printed button, with contents drawn by `face` around the middle. `on`: stays down.
     #[allow(clippy::too_many_arguments)]
-    pub fn toy(
+    pub fn plate(
         &mut self,
         pen: &mut Pen,
         id: Id,
@@ -171,19 +171,16 @@ impl Im {
     ) -> bool {
         let act = self.act_if(id, r, enabled);
         let color = if enabled { color } else { GREY };
-        let base = rgb(color);
-        let radius = (r.size.y * 0.3).min(22.0);
-        let depth = (r.size.y * 0.1).clamp(4.0, 8.0);
         let press = if on { 0.75 } else { act.press };
-        let low = Rect2::new(r.position + v2(0.0, depth), r.size);
-        pen.round(low, radius, base.darkened(0.45));
-        let top = Rect2::new(r.position + v2(0.0, depth * press - 2.0 * act.hover), r.size);
-        pen.round(top, radius, mix(base, base.lightened(0.18), act.hover));
-        let sheen =
-            Rect2::new(top.position + v2(radius * 0.6, 4.0), v2(r.size.x - radius * 1.2, 3.0));
-        pen.round(sheen, 1.5, Color::WHITE.with_alpha(0.3));
+        let mid = r.position + r.size / 2.0;
+        let mut by = V2::ZERO;
+        pen.at(mid, 0.0, V2::ONE, |pen| {
+            // What is chosen is lit all the time.
+            let hover = act.hover.max(on as u8 as f32 * 0.45);
+            by = pen.button_face(r.size, rgb(color), Touch { hover, press, focused: false });
+        });
         let fade = if enabled { 1.0 } else { 0.55 };
-        pen.faded(fade, |pen| face(pen, top.position + top.size / 2.0));
+        pen.faded(fade, |pen| face(pen, mid + by));
         act.clicked
     }
 
@@ -196,10 +193,8 @@ impl Im {
         enabled: bool,
         label: &str,
     ) -> bool {
-        self.toy(pen, id, r, color, enabled, false, |pen, c| {
-            let style = display(r.size.y * 0.42, rgb(CREAM));
-            let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
-            pen.text_fit(label, c, r.size.x - 24.0, style);
+        self.plate(pen, id, r, color, enabled, false, |pen, c| {
+            pen.text_fit(&label.to_uppercase(), c, r.size.x - 24.0, label_style(r.size.y * 0.42));
         })
     }
 
@@ -211,15 +206,14 @@ impl Im {
         let shown = self.anim.entry(slot).or_insert((state, 0.0));
         ease_to(&mut shown.0, state, 20.0);
         let k = shown.0;
-        let base = mix(rgb(INK), rgb(GREEN), k);
-        pen.round(r, r.size.y / 2.0, mix(base, base.lightened(0.15), act.hover));
-        let radius = r.size.y / 2.0;
-        let x = r.position.x + radius + k * (r.size.x - 2.0 * radius);
-        let y = r.position.y + radius;
-        pen.circle(v2(x, y + 2.0), radius - 4.0, rgb(INK).with_alpha(0.5));
-        pen.circle(v2(x, y), radius - 4.0, rgb(CREAM));
+        pen.fill(r.grow(2.0), rgb(PAPER_EDGE));
+        pen.fill(r, mix(rgb(NIGHT), rgb(GO), k).lightened(0.15 * act.hover as f64));
+        let half = r.size.x / 2.0;
+        let knob = rect(r.position.x + k * half, r.position.y, half, r.size.y);
+        pen.fill(knob, rgb(INK));
+        pen.fill(knob.grow(-2.0), rgb(PAPER));
         if on.is_none() {
-            pen.text("–", v2(x, y), display(20.0, rgb(INK)));
+            pen.text("–", knob.center(), display(20.0, rgb(INK)));
         }
         act.clicked
     }
@@ -242,11 +236,11 @@ impl Im {
             let on = chosen == Some(i);
             let inner = cell.grow(-3.0);
             if on {
-                pen.round(inner, 10.0, rgb(ORANGE));
+                pen.fill(inner, rgb(YELLOW));
             } else if act.hover > 0.02 {
                 pen.round(inner, 10.0, rgb(PANEL_HI).with_alpha(act.hover));
             }
-            let color = if on { rgb(CREAM) } else { rgb(LILAC) };
+            let color = if on { rgb(INK) } else { rgb(QUIET) };
             let middle = cell.position + cell.size / 2.0;
             pen.text_fit(name, middle, w - 10.0, display(19.0, color));
             if act.clicked && !on {
@@ -329,7 +323,7 @@ impl Im {
         };
         let middle = r.position + r.size / 2.0;
         let unit = if unit == "°" || value.is_none() { "" } else { unit };
-        let style = display(21.0, if value.is_some() { rgb(CREAM) } else { rgb(GREY) });
+        let style = display(21.0, if value.is_some() { rgb(PAPER) } else { rgb(GREY) });
         let small = body(15.0, rgb(GREY));
         let gap = if unit.is_empty() { 0.0 } else { 5.0 };
         let (a, b) = (pen.width(&text, style), pen.width(unit, small));
@@ -359,37 +353,4 @@ pub fn plain(v: f32) -> String {
     let s = format!("{:.2}", v);
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
-}
-
-fn draw_tip(pen: &mut Pen, t: &Tip) {
-    let (title, text) = (display(23.0, rgb(CREAM)).left(), body(19.0, rgb(LILAC)).left());
-    let lines = if t.text.is_empty() { vec![] } else { pen.wrap(&t.text, 300.0, text) };
-    let key = display(17.0, rgb(INK));
-    let key_w = if t.key.is_empty() { 0.0 } else { pen.width(&t.key, key) + 18.0 };
-    let widest = lines.iter().map(|l| pen.width(l, text)).fold(0.0, f32::max);
-    let gap = if key_w > 0.0 { 14.0 } else { 0.0 };
-    let w = widest.max(pen.width(&t.title, title) + gap + key_w) + 36.0;
-    let h = 46.0 + lines.len() as f32 * 24.0 + if lines.is_empty() { 0.0 } else { 6.0 };
-    // To the side of what is on the left, below what is at the top, else to the left.
-    let a = t.at;
-    let mut p = if a.position.x < 330.0 {
-        v2(a.position.x + a.size.x + 14.0, a.position.y)
-    } else if a.position.y < 120.0 {
-        v2(a.position.x + a.size.x / 2.0 - w / 2.0, a.position.y + a.size.y + 18.0)
-    } else {
-        v2(a.position.x - w - 14.0, a.position.y)
-    };
-    p = v2(p.x.clamp(8.0, W - w - 8.0), p.y.clamp(8.0, H - h - 8.0));
-    let r = Rect2::new(p, v2(w, h));
-    let shadow = Some((14.0, v2(0.0, 6.0), Color::BLACK.with_alpha(0.35)));
-    pen.boxed(r, 16.0, Some(rgb(INK)), Some((3.0, rgb(PANEL_HI))), shadow);
-    pen.text(&t.title, p + v2(18.0, 24.0), title);
-    if key_w > 0.0 {
-        let k = rect(p.x + w - 14.0 - key_w, p.y + 11.0, key_w, 26.0);
-        pen.round(k, 8.0, rgb(YELLOW));
-        pen.text(&t.key, k.position + k.size / 2.0, key);
-    }
-    for (i, line) in lines.iter().enumerate() {
-        pen.text(line, p + v2(18.0, 54.0 + i as f32 * 24.0), text);
-    }
 }

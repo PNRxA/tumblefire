@@ -2,8 +2,8 @@
 //! edges one can fall off.
 
 use super::brush::*;
-use super::elements;
 use super::theme::{DANGER, FIRE, INK, Palette, STEEL, palette};
+use super::{elements, slab};
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::Vec2;
@@ -70,13 +70,10 @@ impl Terrain {
             .map(|(i, s)| Piece {
                 outline: outline(&s.shape),
                 reach: outline(&s.shape).iter().map(|p| p.length()).fold(0.0, f32::max),
-                mesh: if s.crumble.is_some() {
-                    let cloud = map.theme == Theme::Cloudtop;
-                    elements::crumbling(&outline(&s.shape), cloud, &palette, i as u32 * 77)
-                } else if s.brick.is_some() {
-                    elements::brick(&outline(&s.shape), map.theme, &palette, i as u32 * 77)
-                } else {
-                    platform(s, map.theme, &palette, i as u32)
+                mesh: {
+                    let door =
+                        map.plates.iter().any(|p| p.doors.iter().any(|d| d.piece as usize == i));
+                    slab::platform(s, s.motion.is_some() || door, &palette, i as u32)
                 },
                 pos: s.pos,
                 rot: s.rot,
@@ -345,7 +342,7 @@ impl Terrain {
             let plate = rounded(&rect_points(v2(0.0, plate_y), v2(w, 8.0)), 6.0);
             shadow.poly(&p.xf.all(&plate).iter().map(|&q| q + SHADOW).collect::<Vec<_>>(), shade());
             b.poly(&p.xf.all(&inset(&foot, -LINE)), self.palette.line);
-            b.poly(&p.xf.all(&foot), rgb(0x5a6478));
+            b.poly(&p.xf.all(&foot), rgb(0x4c4a4b));
             // coil
             let coils = 5;
             let top = plate_y + 6.0;
@@ -491,441 +488,7 @@ impl Piece {
 }
 
 pub fn shade() -> Color {
-    Color::from_rgba(0.02, 0.01, 0.06, 0.32)
-}
-
-// ---------------------------------------------------------------- platforms
-
-/// A platform in local coordinates. `rot` of the definition decides which edges are on top.
-fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
-    let mut b = Brush::default();
-    let raw = outline(&s.shape);
-    let ball = matches!(s.shape, Shape::Ball { .. });
-    let corner = if ball { 0.0 } else { 9.0 };
-    let hull = rounded(&raw, corner);
-    let inner = rounded(&inset(&raw, LINE), corner - 3.0);
-    if inner.len() < 3 {
-        return b;
-    }
-    let world = Xf::new(v2(0.0, 0.0), s.rot);
-    let (mid, half) = bounds(&world.all(&raw));
-    let down = |q: Vector2| ((world.p(q).y - mid.y) / half.y.max(1.0) * 0.5 + 0.5).clamp(0.0, 1.0);
-
-    if s.one_way {
-        one_way(&mut b, &world, &hull, &inner, p);
-        return b;
-    }
-
-    let (mut body, mut cap, mut cap_light) = (p.body, p.cap, p.cap_light);
-    match s.surface {
-        Surface::Normal => {}
-        Surface::Ice => {
-            body = [rgb(0x8fd0ea), rgb(0x4f93bb)];
-            (cap, cap_light) = (rgb(0xd6f6ff), Color::WHITE);
-        }
-        Surface::Rubber => {
-            body = [rgb(0xb8478a), rgb(0x7c2f6b)];
-            (cap, cap_light) = (rgb(0xff7dbd), rgb(0xffc4e2));
-        }
-    }
-
-    if theme == Theme::Glacier && s.motion.is_none() {
-        icicles(&mut b, &world, &raw, p, seed);
-    }
-    b.poly(&hull, p.line);
-    b.poly_with(&inner, |q| mix(body[0], body[1], down(q)));
-    details(&mut b, s, theme, p, body, &inner, seed);
-
-    // Covering on every edge that faces up.
-    let n = raw.len();
-    let sign = if area(&raw) > 0.0 { 1.0 } else { -1.0 };
-    for i in 0..n {
-        let (a, c) = (raw[i], raw[(i + 1) % n]);
-        let along = c - a;
-        let len = along.length();
-        if len < 1.0 {
-            continue;
-        }
-        let u = along / len;
-        let normal = v2(u.y, -u.x) * sign;
-        let up = world.vec(normal).y < -0.6;
-        if !up && theme != Theme::Neon {
-            continue;
-        }
-        // Extent of the piece below this edge.
-        let deep = raw.iter().map(|&p| (a - p).dot(normal)).fold(0.0, f32::max);
-        let thick = (deep * 0.4).clamp(5.0, 13.0);
-        let strip = |depth: f32| clip_half(&inner, a - normal * depth, -normal);
-        if theme == Theme::Neon && s.surface == Surface::Normal {
-            // Glowing trim all around instead.
-            b.poly(&strip(LINE + 3.0), if up { p.cap } else { fade(p.accent, 0.65) });
-            if up {
-                b.poly(&strip(LINE + 11.0), fade(p.cap, 0.25));
-            }
-            continue;
-        }
-        b.poly(&strip(LINE + thick), cap);
-        if !matches!(theme, Theme::Foundry | Theme::Orbit | Theme::Carnival | Theme::Playroom)
-            && !ball
-            && deep > 40.0
-        {
-            // scalloped lower edge
-            let count = (len / 27.0) as i32;
-            for k in 0..count {
-                let x = (k as f32 + 0.5) / count as f32;
-                let r = 6.0 + 5.0 * hash(seed * 97 + i as u32 * 31 + k as u32);
-                if len * x > r + 8.0 && len * (1.0 - x) > r + 8.0 {
-                    b.circle(a + along * x - normal * (LINE + thick - 1.0), r, cap);
-                }
-            }
-        }
-        b.poly(&strip(LINE + 4.0), cap_light);
-        if s.surface == Surface::Rubber {
-            for k in 0..(len / 24.0) as i32 {
-                let x = (k as f32 + 0.5) * 24.0;
-                b.circle(a + u * x - normal * (LINE + 9.0), 3.2, cap_light);
-            }
-        }
-        if s.surface == Surface::Normal {
-            growth(&mut b, theme, p, a, u, normal, len, seed + i as u32 * 17);
-        }
-    }
-    b
-}
-
-/// Thin deck with brackets and little arrows underneath: "you can come through here".
-fn one_way(b: &mut Brush, world: &Xf, hull: &[Vector2], inner: &[Vector2], p: &Palette) {
-    let (mid, half) = bounds(inner);
-    let up = if world.vec(v2(0.0, -1.0)).y <= 0.0 { -1.0 } else { 1.0 };
-    let n = ((half.x * 2.0) / 46.0).max(1.0) as i32;
-    for i in 0..n {
-        let x = mid.x - half.x + half.x * 2.0 * (i as f32 + 0.5) / n as f32;
-        let y = mid.y - up * (half.y + 17.0);
-        let c = fade(p.cap_light, 0.42);
-        b.line(v2(x - 8.0, y - up * 6.0), v2(x, y), 4.0, c);
-        b.line(v2(x + 8.0, y - up * 6.0), v2(x, y), 4.0, c);
-    }
-    b.poly(hull, p.line);
-    let deck = mix(p.cap, p.body[0], 0.3);
-    b.poly_with(inner, |q| {
-        if (q.y - mid.y) * up > 0.0 { lighter(deck, 0.25) } else { darker(deck, 0.2) }
-    });
-    let planks = ((half.x * 2.0) / 38.0) as i32;
-    for i in 1..planks {
-        let x = mid.x - half.x + half.x * 2.0 * i as f32 / planks as f32;
-        b.line(v2(x, mid.y - half.y + 2.0), v2(x, mid.y + half.y - 2.0), 2.5, fade(p.line, 0.55));
-    }
-    let edge = mid.y + up * half.y;
-    let top = clip_half(inner, v2(0.0, edge - up * 4.0), v2(0.0, -up));
-    b.poly(&top, p.cap_light);
-}
-
-/// Texture inside a platform.
-fn details(
-    b: &mut Brush,
-    s: &StaticDef,
-    theme: Theme,
-    p: &Palette,
-    body: [Color; 2],
-    inner: &[Vector2],
-    seed: u32,
-) {
-    let (mid, half) = bounds(inner);
-    let at = |i: u32| {
-        let k = seed * 1009 + i * 7;
-        mid + v2((hash(k) * 2.0 - 1.0) * half.x, (hash(k + 1) * 2.0 - 1.0) * half.y)
-    };
-    let room = |q: Vector2| -distance_to(inner, q).0;
-    let amount = ((half.x * half.y / 1500.0) as u32).clamp(2, 60);
-    let (light, dark) = (lighter(body[0], 0.12), darker(body[1], 0.22));
-    if s.surface == Surface::Ice || theme == Theme::Glacier {
-        // slanted glints
-        for i in 0..amount / 2 + 2 {
-            let q = at(i);
-            let (w, h) = (6.0 + 10.0 * hash(i + seed), half.y * 2.0);
-            let bar =
-                [v2(-w + h, -h), v2(w + h, -h), v2(w - h, h), v2(-w - h, h)].map(|k| q + k * 0.5);
-            b.poly(&clip(&bar, inner), fade(Color::WHITE, 0.09));
-        }
-        return;
-    }
-    match theme {
-        Theme::Carnival => {
-            // Slanted stripes, like everything there.
-            let mut x = -half.x - half.y;
-            while x < half.x + half.y {
-                let bar = [
-                    v2(x + half.y, -half.y),
-                    v2(x + half.y + 15.0, -half.y),
-                    v2(x - half.y + 15.0, half.y),
-                    v2(x - half.y, half.y),
-                ];
-                b.poly(&clip(&bar.map(|q| q + mid), inner), fade(rgb(0xf0c9a0), 0.2));
-                x += 34.0;
-            }
-        }
-        Theme::Candy => {
-            // Chocolate with cream in it, and sprinkles.
-            let cream = rect_points(mid + v2(0.0, half.y * 0.25), v2(half.x, half.y * 0.13));
-            b.poly(&clip(&cream, inner), fade(rgb(0xffe6d0), 0.75));
-            for i in 0..amount {
-                let q = at(i);
-                if room(q) > 9.0 {
-                    let c = rgb([0xff8fb8, 0x8ff0d0, 0xffe28a, 0xa9c8ff][i as usize % 4]);
-                    let d = dir(hash(i + 3) * PI) * 4.5;
-                    b.line(q - d, q + d, 4.0, fade(c, 0.75));
-                }
-            }
-        }
-        Theme::Playroom => {
-            // Building blocks: joints, with a stud of its own colour in each.
-            let n = (half.x / 34.0).round().max(1.0) as i32;
-            let hues = [0xc8504a, 0x3f74b8, 0x4a9a5c, 0xd9a03a];
-            let cell = half.x / n as f32;
-            for i in 0..n {
-                let x = mid.x - half.x + cell * (2 * i + 1) as f32;
-                let hue = rgb(hues[((hash(seed * 31 + i as u32) * 4.0) as usize).min(3)]);
-                let block = rect_points(v2(x, mid.y), v2(cell - 1.5, half.y));
-                let block = clip(&block, inner);
-                b.poly_with(&block, |q| {
-                    darker(hue, 0.12 + 0.3 * ((q.y - mid.y) / half.y * 0.5 + 0.5))
-                });
-                if half.y > 26.0 {
-                    let r = (cell * 0.45).min(half.y * 0.4);
-                    b.ring(v2(x, mid.y), r, 4.0, fade(Color::WHITE, 0.14));
-                }
-            }
-        }
-        Theme::Fungus => {
-            for i in 0..amount {
-                let q = at(i);
-                let r = 3.0 + 6.0 * hash(i * 3 + seed);
-                if room(q) > r + 5.0 {
-                    let glow = hash(i + seed + 5) > 0.72;
-                    b.circle(q, r, if glow { fade(p.cap, 0.5) } else { fade(dark, 0.7) });
-                }
-            }
-        }
-        Theme::Foundry | Theme::Orbit => {
-            let panels = (half.x / 75.0).round().max(1.0) as i32;
-            for i in 1..panels {
-                let x = mid.x - half.x + 2.0 * half.x * i as f32 / panels as f32;
-                let seam = rect_points(v2(x, mid.y), v2(1.8, half.y));
-                b.poly(&clip(&seam, inner), dark);
-            }
-            for i in 0..panels {
-                for (sx, sy) in [(-1.0, -0.3), (1.0, -0.3), (-1.0, 1.0), (1.0, 1.0)] {
-                    let cell = half.x / panels as f32;
-                    let x = mid.x - half.x + cell * (2 * i + 1) as f32 + sx * (cell - 13.0);
-                    let q = v2(x, mid.y + sy * (half.y - 11.0));
-                    if room(q) > 7.0 && half.y > 14.0 {
-                        b.circle(q, 4.0, dark);
-                        b.circle(q - v2(0.8, 1.0), 2.6, light);
-                    }
-                }
-            }
-        }
-        Theme::Desert => {
-            let mut y = -half.y + 30.0;
-            while y < half.y {
-                let k = |x: f32| (x * 0.02 + y).sin() * 4.0;
-                let bar = [
-                    v2(-half.x, y + k(0.0)),
-                    v2(half.x, y - k(3.0)),
-                    v2(half.x, y + 7.0),
-                    v2(-half.x, y + 9.0),
-                ];
-                b.poly(&clip(&bar.map(|q| q + mid), inner), fade(light, 0.45));
-                y += 28.0;
-            }
-        }
-        Theme::Neon => {
-            for i in 0..amount.min(16) {
-                let q = at(i);
-                if room(q) > 14.0 {
-                    let r = (room(q) - 8.0).min(40.0);
-                    let turn = dir((hash(i + seed) * 4.0).floor() * FRAC_PI_2);
-                    let c = fade(p.cap, 0.2);
-                    b.line(q, q + turn * r, 2.5, c);
-                    b.circle(q, 4.0, c);
-                }
-            }
-        }
-        _ => {
-            // stones
-            for i in 0..amount {
-                let q = at(i);
-                let r = 4.0 + 8.0 * hash(i * 3 + seed);
-                if room(q) > r + 5.0 {
-                    let c = if hash(i + 5) > 0.5 { light } else { dark };
-                    let xf = Xf::new(q, hash(i) * 0.8 - 0.4);
-                    let stone = rounded(&rect_points(v2(0.0, 0.0), v2(r * 1.4, r)), r * 0.8);
-                    b.poly(&xf.all(&stone), fade(c, 0.6));
-                }
-            }
-        }
-    }
-}
-
-/// Little things standing on top edges.
-#[allow(clippy::too_many_arguments)]
-fn growth(
-    b: &mut Brush,
-    theme: Theme,
-    p: &Palette,
-    a: Vector2,
-    u: Vector2,
-    up: Vector2,
-    len: f32,
-    seed: u32,
-) {
-    match theme {
-        Theme::Meadow | Theme::Cloudtop => {
-            for k in 0..(len / 34.0) as u32 {
-                let x = 12.0 + (len - 24.0) * hash(seed + k * 3);
-                let foot = a + u * x - up * 3.0;
-                for (lean, h) in [(-0.45, 9.0), (0.0, 13.0), (0.5, 8.0)] {
-                    let tip = foot + up * (h + 4.0 * hash(seed + k)) + u * (lean * 9.0);
-                    b.taper(
-                        foot + u * (lean * 5.0),
-                        tip,
-                        4.5,
-                        1.0,
-                        mix(p.cap, p.cap_light, 0.3 + lean),
-                    );
-                }
-                if hash(seed + k * 11) > 0.72 {
-                    let head = foot + up * 19.0;
-                    b.line(foot, head, 2.0, p.cap);
-                    for i in 0..5 {
-                        b.circle(head + dir(i as f32 * TAU / 5.0) * 4.2, 3.0, Color::WHITE);
-                    }
-                    b.circle(head, 2.8, p.accent);
-                }
-            }
-        }
-        Theme::Dusk => {
-            for k in 0..(len / 150.0) as u32 {
-                if hash(seed + k * 5) < 0.45 {
-                    continue;
-                }
-                // glowing mushroom
-                let foot = a + u * (16.0 + (len - 32.0) * hash(seed + k * 3)) - up * 2.0;
-                let h = 9.0 + 7.0 * hash(seed + k);
-                let xf = Xf::at(foot + up * h);
-                b.line(foot, foot + up * h, 4.0, p.cap_light);
-                let hat =
-                    [v2(-9.0, 1.0), v2(-7.0, -5.0), v2(0.0, -9.0), v2(7.0, -5.0), v2(9.0, 1.0)];
-                b.poly(&inset(&xf.all(&hat), -2.5), p.line);
-                b.poly(&xf.all(&hat), p.accent);
-                b.circle(xf.p(v2(-2.0, -4.0)), 1.8, Color::WHITE);
-            }
-        }
-        Theme::Lagoon => {
-            for k in 0..(len / 120.0) as u32 {
-                let foot = a + u * (18.0 + (len - 36.0) * hash(seed + k * 3)) - up * 2.0;
-                if hash(seed + k * 5) < 0.5 {
-                    // a tuft of dune grass
-                    for (lean, h) in [(-0.7, 16.0), (-0.25, 23.0), (0.2, 21.0), (0.65, 14.0)] {
-                        let tip = foot + up * h + u * (lean * 16.0);
-                        b.taper(foot + u * (lean * 7.0), tip, 5.0, 1.2, rgb(0x5fae6b));
-                    }
-                } else {
-                    // a shell
-                    let xf = Xf::at(foot + up * 3.0);
-                    for i in 0..5 {
-                        let spread = (i as f32 - 2.0) * 0.45;
-                        let tip = up.rotated(spread) * 11.0;
-                        b.taper(xf.origin(), xf.origin() + tip, 5.0, 8.5, p.line);
-                    }
-                    for i in 0..5 {
-                        let spread = (i as f32 - 2.0) * 0.45;
-                        let tip = up.rotated(spread) * 10.0;
-                        let c = if i % 2 == 0 { rgb(0xffb9a3) } else { rgb(0xffe0d0) };
-                        b.taper(xf.origin(), xf.origin() + tip, 2.5, 5.5, c);
-                    }
-                }
-            }
-        }
-        Theme::Orbit => {
-            // Position lights.
-            for x in [16.0, len - 16.0].iter().take(if len > 90.0 { 2 } else { 0 }) {
-                let foot = a + u * *x;
-                b.line(foot - up * 2.0, foot + up * 9.0, 6.0, p.line);
-                b.circle(foot + up * 10.0, 6.0, p.line);
-                b.circle(foot + up * 10.0, 4.0, p.accent);
-            }
-        }
-        Theme::Carnival => {
-            // Lamps along the edge.
-            for k in 0..(len / 44.0) as u32 {
-                let q = a + u * (22.0 + k as f32 * 44.0) + up * -9.0;
-                b.circle(q, 5.0, p.line);
-                b.circle(q, 3.4, rgb([0xfff3c0, 0xff8f7a][k as usize % 2]));
-            }
-        }
-        Theme::Candy => {
-            for k in 0..(len / 130.0) as u32 {
-                if hash(seed + k * 5) < 0.4 {
-                    continue;
-                }
-                // a gumdrop
-                let q = a + u * (18.0 + (len - 36.0) * hash(seed + k * 3));
-                let c = rgb([0xff7fae, 0x7fe0c0, 0xffcf6a][(k + seed) as usize % 3]);
-                b.circle(q + up * 3.0, 11.0, p.line);
-                b.circle(q + up * 3.0, 8.0, c);
-                b.circle(q + up * 6.0 - u * 2.5, 2.2, fade(Color::WHITE, 0.8));
-            }
-        }
-        Theme::Fungus => {
-            for k in 0..(len / 74.0) as u32 {
-                let foot = a + u * (14.0 + (len - 28.0) * hash(seed + k * 3)) - up * 2.0;
-                let (h, r) = (8.0 + 16.0 * hash(seed + k), 7.0 + 5.0 * hash(seed + k + 9));
-                let c = if k % 2 == 0 { p.accent } else { p.cap_light };
-                let top = foot + up * h;
-                b.line(foot, top, 4.0, rgb(0xcfd8d0));
-                let hat: Vec<_> = (0..=8)
-                    .map(|i| i as f32 / 8.0 * PI)
-                    .map(|w| top + u * (w.cos() * r) + up * (w.sin() * r * 0.8))
-                    .collect();
-                b.poly(&inset(&hat, -2.5), p.line);
-                b.poly(&hat, c);
-                b.circle(top + up * r * 0.4, 1.8, Color::WHITE);
-            }
-        }
-        Theme::Playroom => {
-            // Studs, to put the next block on.
-            for k in 0..(len / 68.0) as u32 {
-                let q = a + u * (34.0 + k as f32 * 68.0);
-                let stud =
-                    [q - u * 13.0, q + u * 13.0, q + u * 11.0 + up * 6.0, q - u * 11.0 + up * 6.0];
-                b.poly(&stud, p.line);
-                b.line(q - u * 9.0 + up * 1.5, q + u * 9.0 + up * 1.5, 5.0, p.cap);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn icicles(b: &mut Brush, world: &Xf, raw: &[Vector2], p: &Palette, seed: u32) {
-    let n = raw.len();
-    let sign = if area(raw) > 0.0 { 1.0 } else { -1.0 };
-    for i in 0..n {
-        let (a, c) = (raw[i], raw[(i + 1) % n]);
-        let len = (c - a).length().max(1.0);
-        let u = (c - a) / len;
-        let out = v2(u.y, -u.x) * sign;
-        if world.vec(out).y < 0.8 {
-            continue;
-        }
-        for k in 0..(len / 26.0) as u32 {
-            let r = hash(seed * 7 + k);
-            let foot = a + u * (10.0 + (len - 20.0) * hash(seed + k * 3)) - out * 5.0;
-            let tip = foot + out * (12.0 + 22.0 * r);
-            b.taper(foot, tip + out * 3.0, 13.0, 3.0, p.line);
-            b.taper(foot, tip, 7.0, 1.5, p.cap);
-        }
-    }
+    Color::from_rgba(0.03, 0.02, 0.03, 0.38)
 }
 
 // ---------------------------------------------------------------- hazards
@@ -1018,11 +581,11 @@ fn saw(b: &mut Brush, h: &Hazard, t: f32) {
             .collect()
     };
     b.star(at, &blade(4.0), rgb(INK), rgb(INK));
-    b.star(at, &blade(-1.0), rgb(STEEL), rgb(0xe9eef8));
-    b.ring(at, r * 0.7, r * 0.06, rgb(0x6d7890));
+    b.star(at, &blade(-1.0), rgb(STEEL), rgb(0xe4e0d6));
+    b.ring(at, r * 0.7, r * 0.06, rgb(0x6f6c69));
     for i in 0..4 {
         let a = spin + i as f32 * FRAC_PI_2;
-        b.circle(at + dir(a) * r * 0.47, r * 0.1, rgb(0x5a6478));
+        b.circle(at + dir(a) * r * 0.47, r * 0.1, rgb(0x4c4a4b));
         b.arc(at, r * 0.58, r * 0.05, a + 0.35, a + 0.9, fade(Color::WHITE, 0.7));
     }
     b.circle(at, r * 0.26 + 3.0, rgb(INK));
@@ -1042,9 +605,9 @@ fn spikes(b: &mut Brush, h: &Hazard) {
         let rot = rot.y.atan2(rot.x);
         b.poly(&star_points(at, r + 5.0, r * 0.62 + 4.0, tips, rot), ink);
         let pts = star_points(at, r - 1.0, r * 0.62, tips, rot);
-        b.star(at, &pts, rgb(0x7b8499), rgb(0xe3e8f2));
-        b.circle(at, r * 0.55, rgb(0x4a5266));
-        b.circle(at - v2(0.18, 0.18) * r, r * 0.12, rgb(0x9aa6bd));
+        b.star(at, &pts, rgb(0x7d7a76), rgb(0xe4e0d6));
+        b.circle(at, r * 0.55, rgb(0x4c4a4b));
+        b.circle(at - v2(0.18, 0.18) * r, r * 0.12, rgb(0xb0aca4));
         return;
     }
     // A tall box is a strip on a wall, pointing towards the middle of the arena.
@@ -1065,8 +628,8 @@ fn spikes(b: &mut Brush, h: &Hazard) {
             if pass == 0 {
                 b.poly(&xf.all(&[tip, r, l]), ink);
             } else {
-                b.poly(&xf.all(&[tip, r, v2(x + w * 0.1, foot)]), rgb(0x8d97ad));
-                b.poly(&xf.all(&[tip, v2(x + w * 0.1, foot), l]), rgb(0xe3e8f2));
+                b.poly(&xf.all(&[tip, r, v2(x + w * 0.1, foot)]), rgb(0x8f8b85));
+                b.poly(&xf.all(&[tip, v2(x + w * 0.1, foot), l]), rgb(0xe4e0d6));
                 let k = 0.28;
                 let point = [tip, tip + (r - tip) * k, tip + (l - tip) * k];
                 b.poly(&xf.all(&point), fade(rgb(DANGER), 0.85));
@@ -1075,7 +638,7 @@ fn spikes(b: &mut Brush, h: &Hazard) {
     }
     let base = rect_points(v2(c.x, foot - 3.0), v2(half.x + 2.0, 6.0));
     b.poly(&xf.all(&rounded(&inset(&base, -3.0), 4.0)), ink);
-    b.poly(&xf.all(&rounded(&base, 3.0)), rgb(0x5a6478));
+    b.poly(&xf.all(&rounded(&base, 3.0)), rgb(0x4c4a4b));
 }
 
 fn pad(def: &BouncePadDef) -> Pad {

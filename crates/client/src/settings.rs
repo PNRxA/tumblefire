@@ -57,6 +57,8 @@ pub struct Settings {
     pub music: f32,
     pub sfx: f32,
     pub shake: f32,
+    /// "Reduce screen effects": see `style::finish::calm`.
+    pub calm: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     /// Show the own blob ahead of the server's word; see `predict.rs`.
@@ -90,6 +92,7 @@ impl Default for Settings {
             music: 0.6,
             sfx: 0.9,
             shake: 1.0,
+            calm: false,
             fullscreen: false,
             vsync: true,
             prediction: true,
@@ -187,6 +190,7 @@ impl Settings {
                 "music" => unit(&mut s.music),
                 "sfx" => unit(&mut s.sfx),
                 "screen_shake" => unit(&mut s.shake),
+                "reduce_effects" => flag(&mut s.calm),
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
@@ -215,7 +219,7 @@ impl Settings {
         out += &format!(
             "\n[network]\nserver=\"{}\"\nprediction={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\n\n\
-             [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\n\n",
+             [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\nreduce_effects={}\n\n",
             escape(&self.server),
             self.prediction,
             self.master,
@@ -224,6 +228,7 @@ impl Settings {
             self.fullscreen,
             self.vsync,
             self.shake,
+            self.calm,
         );
         if !self.offline_setup.is_empty() {
             out += &format!("[game]\noffline_setup=\"{}\"\n\n", escape(&self.offline_setup));
@@ -296,6 +301,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             prediction: false,
+            calm: true,
             offline_setup: "7x00ff".into(),
             ..Default::default()
         };

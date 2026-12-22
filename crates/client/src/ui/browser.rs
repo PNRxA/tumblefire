@@ -128,26 +128,25 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     // Filters
     let c = ctx.clone();
     let r = rect(200.0, 178.0, 340.0, 60.0);
-    let mode =
-        button_with(ctx, &root, r, 0x6a5aa8, change(Browser::next_mode), move |pen, size| {
-            let mode = c.shared.borrow().browser.mode;
-            let text = mode.map_or("Any mode", mode_name);
-            let icon = mode.map_or("star", mode_icon);
-            glyph(pen, icon, v2(34.0, size.y / 2.0), 14.0, rgb(CREAM), rgb(0x6a5aa8));
-            let style = display(25.0, rgb(CREAM)).left();
-            pen.text_fit(text, v2(62.0, size.y / 2.0), size.x - 76.0, style);
-        });
+    let mode = button_with(ctx, &root, r, PLAIN, change(Browser::next_mode), move |pen, size| {
+        let mode = c.shared.borrow().browser.mode;
+        let text = mode.map_or("Any mode", mode_name);
+        let icon = mode.map_or("star", mode_icon);
+        glyph(pen, icon, v2(34.0, size.y / 2.0), 14.0, rgb(PAPER), rgb(PLAIN));
+        let style = display(25.0, rgb(PAPER)).left();
+        pen.text_fit(text, v2(62.0, size.y / 2.0), size.x - 76.0, style);
+    });
     let c = ctx.clone();
     let space = |b: &mut Browser| (b.space, b.page) = (!b.space, 0);
     let r = rect(560.0, 178.0, 270.0, 60.0);
-    button_with(ctx, &root, r, 0x6a5aa8, change(space), move |pen, size| {
+    button_with(ctx, &root, r, PLAIN, change(space), move |pen, size| {
         let on = c.shared.borrow().browser.space;
         let at = v2(36.0, size.y / 2.0);
         pen.round(Rect2::new(at - v2(15.0, 15.0), v2(30.0, 30.0)), 9.0, rgb(INK));
         if on {
             glyph(pen, "check", at, 10.0, rgb(YELLOW), rgb(INK));
         }
-        let style = display(25.0, rgb(CREAM)).left();
+        let style = display(25.0, rgb(PAPER)).left();
         pen.text_fit("Has space", v2(66.0, size.y / 2.0), size.x - 80.0, style);
     });
     let c = ctx.clone();
@@ -156,9 +155,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let busy = c.shared.borrow().browser.busy();
         let turn = if busy { time() * 6.0 } else { 0.0 };
         pen.at(v2(38.0, size.y / 2.0), turn, V2::ONE, |pen| {
-            glyph(pen, "reload", V2::ZERO, 14.0, rgb(CREAM), rgb(BLUE));
+            glyph(pen, "reload", V2::ZERO, 14.0, rgb(PAPER), rgb(BLUE));
         });
-        let style = display(25.0, rgb(CREAM)).left();
+        let style = display(25.0, rgb(PAPER)).left();
         pen.text("REFRESH", v2(66.0, size.y / 2.0), style);
     });
     let c = ctx.clone();
@@ -171,7 +170,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             (_, 1, _) => "1 room".into(),
             (_, n, _) => format!("{n} rooms"),
         };
-        pen.text(&text, v2(0.0, -11.0), display(23.0, rgb(CREAM)).left());
+        pen.text(&text, v2(0.0, -11.0), display(23.0, rgb(PAPER)).left());
         let server = format!("on {}", s.server);
         pen.text_fit(&server, v2(0.0, 15.0), 580.0, body(18.0, rgb(GREY)).left());
     });
@@ -192,13 +191,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 }
             }
         };
-        let watch = button(ctx, &root, rect(1370.0, y, 160.0, 60.0), "WATCH", 0x6a5aa8, go(true));
+        let watch = button(ctx, &root, rect(1370.0, y, 160.0, 60.0), "WATCH", PLAIN, go(true));
         let c = ctx.clone();
         let r = rect(1546.0, y, 160.0, 60.0);
-        let join = button_with(ctx, &root, r, 0x3fa655, go(false), move |pen, size| {
+        let join = button_with(ctx, &root, r, GO, go(false), move |pen, size| {
             let s = c.shared.borrow();
             let full = s.browser.row(i).is_some_and(|r| !has_space(r));
-            let style = display(27.0, rgb(CREAM));
+            let style = display(27.0, rgb(PAPER));
             pen.text(if full { "FULL" } else { "JOIN" }, size / 2.0, style);
         });
         shown.push((i, watch, join));
@@ -227,8 +226,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let c = ctx.clone();
         let act = move || c.shared.borrow_mut().browser.turn(by);
         let r = rect(x, 880.0, 60.0, 60.0);
-        turn.push(button_with(ctx, &root, r, 0x6a5aa8, act, move |pen, size| {
-            glyph(pen, icon, size / 2.0, 14.0, rgb(CREAM), rgb(0x6a5aa8));
+        turn.push(button_with(ctx, &root, r, PLAIN, act, move |pen, size| {
+            glyph(pen, icon, size / 2.0, 14.0, rgb(PAPER), rgb(PLAIN));
         }));
     }
     let c = ctx.clone();
@@ -244,7 +243,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
         if pages > 1 {
             let text = format!("{} / {pages}", page + 1);
-            pen.text(&text, V2::ZERO, display(28.0, rgb(LILAC)));
+            pen.text(&text, V2::ZERO, display(28.0, rgb(QUIET)));
         }
     });
 
@@ -277,8 +276,8 @@ fn list(pen: &mut Pen, s: &Shared) {
     let mid = v2(FRAME.size.x / 2.0, 400.0);
     let sign = |pen: &mut Pen, icon, title: &str, text: &str, color| {
         glyph(pen, icon, mid - v2(0.0, 110.0), 46.0, color, rgb(PANEL));
-        pen.text(title, mid, display(42.0, rgb(CREAM)));
-        pen.paragraph(text, mid + v2(0.0, 64.0), 900.0, body(25.0, rgb(LILAC)));
+        pen.text(title, mid, display(42.0, rgb(PAPER)));
+        pen.paragraph(text, mid + v2(0.0, 64.0), 900.0, body(25.0, rgb(QUIET)));
     };
     if let Some(why) = &b.error {
         let why = format!("{}{}. Trying again in a moment.", why[..1].to_uppercase(), &why[1..]);
@@ -286,7 +285,7 @@ fn list(pen: &mut Pen, s: &Shared) {
     }
     if !b.known() {
         let dots = ".".repeat(1 + (time() * 2.5) as usize % 3);
-        pen.text(&format!("Looking around{dots}"), mid, display(42.0, rgb(LILAC)));
+        pen.text(&format!("Looking around{dots}"), mid, display(42.0, rgb(QUIET)));
         return;
     }
     if b.total() == 0 {
@@ -304,13 +303,13 @@ fn list(pen: &mut Pen, s: &Shared) {
         pen.round(r, 22.0, rgb(NIGHT));
         let cy = r.center().y;
         pen.circle(v2(92.0, cy), 31.0, rgb(ORANGE));
-        glyph(pen, mode_icon(room.mode), v2(92.0, cy), 19.0, rgb(CREAM), rgb(ORANGE));
+        glyph(pen, mode_icon(room.mode), v2(92.0, cy), 19.0, rgb(PAPER), rgb(ORANGE));
         let teams = if room.teams > 0 { format!(", {} teams", room.teams) } else { String::new() };
         let title = format!("{}{teams}", mode_name(room.mode));
-        let style = display(29.0, rgb(CREAM)).left();
+        let style = display(29.0, rgb(PAPER)).left();
         pen.text_fit(&title, v2(142.0, cy - 16.0), 400.0, style);
         let line = format!("{}   |   {}", room.map, room.code);
-        pen.text_fit(&line, v2(142.0, cy + 18.0), 400.0, body(20.0, rgb(LILAC)).left());
+        pen.text_fit(&line, v2(142.0, cy + 18.0), 400.0, body(20.0, rgb(QUIET)).left());
 
         // Who is there: people, bots and free places.
         let (x, n) = (570.0, room.max_players.min(8));
@@ -333,16 +332,16 @@ fn list(pen: &mut Pen, s: &Shared) {
         if room.spectators > 0 {
             who += &format!(", {} watching", room.spectators);
         }
-        pen.text_fit(&who, v2(x, cy + 18.0), 300.0, body(19.0, rgb(LILAC)).left());
+        pen.text_fit(&who, v2(x, cy + 18.0), 300.0, body(19.0, rgb(QUIET)).left());
 
         // How it stands
         let x = 890.0;
-        pen.text(&state_line(room), v2(x, cy - 16.0), display(24.0, rgb(CREAM)).left());
+        pen.text(&state_line(room), v2(x, cy - 16.0), display(24.0, rgb(PAPER)).left());
         if room.teams > 0 {
             for (t, score) in room.scores.iter().enumerate() {
                 let at = v2(x + 12.0 + t as f32 * 62.0, cy + 18.0);
                 emblem(pen, at, 9.0, t as u8);
-                pen.text(&score.to_string(), at + v2(18.0, 0.0), display(22.0, rgb(CREAM)).left());
+                pen.text(&score.to_string(), at + v2(18.0, 0.0), display(22.0, rgb(PAPER)).left());
             }
         } else {
             let best: Vec<_> = room.scores.iter().take(4).map(u8::to_string).collect();
@@ -350,7 +349,7 @@ fn list(pen: &mut Pen, s: &Shared) {
                 true => format!("first to {}", room.points_to_win),
                 false => format!("{}  of {}", best.join(" - "), room.points_to_win),
             };
-            pen.text(&text, v2(x, cy + 18.0), body(20.0, rgb(LILAC)).left());
+            pen.text(&text, v2(x, cy + 18.0), body(20.0, rgb(QUIET)).left());
         }
         if room.match_point {
             pen.round(rect(1030.0, cy - 32.0, 150.0, 30.0), 13.0, rgb(YELLOW));

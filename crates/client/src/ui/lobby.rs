@@ -31,7 +31,7 @@ const MAPS_PER_PAGE: usize = 24;
 const CARDS_PER_PAGE: usize = 32;
 /// Everybody who plays; those who watch are mentioned below.
 const ROWS: usize = tumblefire_core::MAX_PLAYERS;
-const PURPLE: u32 = 0x6a5aa8;
+const PURPLE: u32 = PLAIN;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -333,7 +333,7 @@ impl Site {
                 move |pen, _, now| {
                     slab(pen, now, false);
                     let c = now.size / 2.0;
-                    let ink = rgb(if now.on { CREAM } else { GREY });
+                    let ink = rgb(if now.on { PAPER } else { GREY });
                     pen.line(c - v2(10.0, 0.0), c + v2(10.0, 0.0), 6.0, ink);
                     if by > 0 {
                         pen.line(c - v2(0.0, 10.0), c + v2(0.0, 10.0), 6.0, ink);
@@ -346,7 +346,7 @@ impl Site {
         sketch(&self.ctx, parent, Rect2::new(r.center(), V2::ONE), move |pen| {
             let s = c.shared.borrow();
             if let Some(f) = &s.form {
-                pen.text_fit(&value(&f.draft), V2::ZERO, room, display(29.0, rgb(CREAM)));
+                pen.text_fit(&value(&f.draft), V2::ZERO, room, display(29.0, rgb(PAPER)));
             }
         });
     }
@@ -374,9 +374,9 @@ impl Site {
                     let ink = rgb(if lit {
                         INK
                     } else if now.on {
-                        CREAM
+                        PAPER
                     } else {
-                        LILAC
+                        QUIET
                     });
                     pen.text_fit(name, now.size / 2.0, now.size.x - 12.0, display(24.0, ink));
                 },
@@ -391,7 +391,7 @@ fn slab(pen: &mut Pen, now: Now, lit: bool) {
     let color = if lit {
         rgb(YELLOW)
     } else if now.hot {
-        rgb(0x6a5aa8)
+        rgb(PLAIN)
     } else {
         rgb(if now.on { PANEL_HI } else { NIGHT })
     };
@@ -470,7 +470,7 @@ fn tabs(site: &Site, root: &Gd<Control>) -> Gd<Button> {
             move |pen, s, now| {
                 let on = s.looking.tab == tab;
                 slab(pen, now, on);
-                let ink = rgb(if on { INK } else { CREAM });
+                let ink = rgb(if on { INK } else { PAPER });
                 glyph(
                     pen,
                     icon,
@@ -487,7 +487,7 @@ fn tabs(site: &Site, root: &Gd<Control>) -> Gd<Button> {
                     Tab::Maps => (d.maps.len() + d.custom_maps.len()).to_string(),
                     Tab::Cards => cards_left(d).to_string(),
                 };
-                let quiet = body(20.0, rgb(if on { 0x5a4a20 } else { LILAC })).right();
+                let quiet = body(20.0, rgb(if on { INK } else { QUIET })).right();
                 pen.text_fit(&count, v2(now.size.x - 16.0, 29.0), 90.0, quiet);
             },
         );
@@ -501,7 +501,7 @@ fn note(site: &Site, parent: &Gd<Control>, at: V2, field: Field) {
     let c = site.ctx.clone();
     sketch(&site.ctx, parent, Rect2::new(at, V2::ONE), move |pen| {
         let live = c.shared.borrow().form.as_ref().is_some_and(Form::live);
-        pen.text(when(field).note(live), V2::ZERO, body(18.0, rgb(LILAC)).left());
+        pen.text(when(field).note(live), V2::ZERO, body(18.0, rgb(QUIET)).left());
     });
 }
 
@@ -520,9 +520,9 @@ fn rules(site: &Site, root: &Gd<Control>) {
                 let on = s.mode == mode;
                 let r = Rect2::new(V2::ZERO, now.size);
                 let fill = rgb(if on {
-                    0x5b3b52
+                    PLAIN
                 } else if now.hot {
-                    0x3d3360
+                    PANEL_HI
                 } else {
                     NIGHT
                 });
@@ -532,14 +532,14 @@ fn rules(site: &Site, root: &Gd<Control>) {
                 let c = v2(now.size.x / 2.0, 46.0);
                 pen.circle(c, 30.0, rgb(if on { ORANGE } else { PANEL_HI }));
                 let hole = rgb(if on { ORANGE } else { PANEL_HI });
-                glyph(pen, mode_icon(mode), c, 18.0, rgb(CREAM), hole);
-                let name = display(26.0, rgb(if on { YELLOW } else { CREAM }));
+                glyph(pen, mode_icon(mode), c, 18.0, rgb(PAPER), hole);
+                let name = display(26.0, rgb(if on { YELLOW } else { PAPER }));
                 pen.text_fit(mode_name(mode), v2(c.x, 98.0), now.size.x - 24.0, name);
                 pen.paragraph(
                     mode_about(mode),
                     v2(c.x, 154.0),
                     now.size.x - 32.0,
-                    body(18.0, rgb(LILAC)),
+                    body(18.0, rgb(QUIET)),
                 );
             },
         );
@@ -557,7 +557,7 @@ fn rules(site: &Site, root: &Gd<Control>) {
             pen.round(Rect2::new(V2::ZERO, r.size), 20.0, rgb(NIGHT));
             let live = c.shared.borrow().form.as_ref().is_some_and(Form::live);
             let y = if live { 34.0 } else { 45.0 };
-            pen.text(title, v2(20.0, y), display(25.0, rgb(CREAM)).left());
+            pen.text(title, v2(20.0, y), display(25.0, rgb(PAPER)).left());
         });
         note(site, root, r.position + v2(20.0, 63.0), field);
     };
@@ -576,10 +576,10 @@ fn rules(site: &Site, root: &Gd<Control>) {
         let teams = f.draft.teams > 0;
         pen.round(Rect2::new(V2::ZERO, r.size), 20.0, rgb(NIGHT));
         let y = if f.live() || !teams { 34.0 } else { 45.0 };
-        let ink = rgb(if teams { CREAM } else { GREY });
+        let ink = rgb(if teams { PAPER } else { GREY });
         pen.text("Friendly fire", v2(20.0, y), display(25.0, ink).left());
         let hint = if teams { when(Field::FriendlyFire).note(f.live()) } else { "Needs teams" };
-        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(LILAC)).left());
+        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(QUIET)).left());
     });
     let choices = [(false, "Off"), (true, "On")];
     let at = control(r, 200.0);
@@ -607,9 +607,9 @@ fn rules(site: &Site, root: &Gd<Control>) {
             return;
         };
         let y = if f.live() { 34.0 } else { 45.0 };
-        pen.text_fit(title, v2(20.0, y), 270.0, display(25.0, rgb(CREAM)).left());
+        pen.text_fit(title, v2(20.0, y), 270.0, display(25.0, rgb(PAPER)).left());
         let hint = when(Field::ModeNumber).note(f.live());
-        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(LILAC)).left());
+        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(QUIET)).left());
     });
     let number = layer(root);
     site.stepper(
@@ -647,10 +647,10 @@ fn rules(site: &Site, root: &Gd<Control>) {
         pen.text(
             "Open to",
             v2(20.0, if f.live() { 34.0 } else { 45.0 }),
-            display(25.0, rgb(CREAM)).left(),
+            display(25.0, rgb(PAPER)).left(),
         );
         let hint = when(Field::Public).note(f.live());
-        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(LILAC)).left());
+        pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(QUIET)).left());
     });
     let choices = [(true, "Everybody"), (false, "By code")];
     site.segments(&online, control(r, 306.0), &choices, |s| s.public, |s, p| s.public = p);
@@ -675,9 +675,9 @@ fn twist_list(site: &Site, root: &Gd<Control>) {
                 let on = s.mutators.contains(t.flag);
                 let r = Rect2::new(V2::ZERO, now.size);
                 let fill = rgb(if on {
-                    0x5b3b52
+                    PLAIN
                 } else if now.hot {
-                    0x3d3360
+                    PANEL_HI
                 } else {
                     NIGHT
                 });
@@ -685,15 +685,15 @@ fn twist_list(site: &Site, root: &Gd<Control>) {
                 pen.boxed(r, 22.0, Some(fill), Some(edge), None);
                 let disc = rgb(if on { ORANGE } else { PANEL_HI });
                 pen.circle(v2(54.0, 55.0), 32.0, disc);
-                glyph(pen, t.icon, v2(54.0, 55.0), 19.0, rgb(CREAM), disc);
-                let name = display(27.0, rgb(if on { YELLOW } else { CREAM })).left();
+                glyph(pen, t.icon, v2(54.0, 55.0), 19.0, rgb(PAPER), disc);
+                let name = display(27.0, rgb(if on { YELLOW } else { PAPER })).left();
                 pen.text(t.name, v2(102.0, 34.0), name);
-                let about = body(19.0, rgb(LILAC)).left();
+                let about = body(19.0, rgb(QUIET)).left();
                 pen.paragraph(t.about, v2(102.0, 72.0), 350.0, about);
                 let pill = rect(now.size.x - 86.0, 36.0, 68.0, 38.0);
                 pen.round(pill, 19.0, if on { rgb(GREEN) } else { rgb(INK) });
                 let knob = if on { pill.end().x - 19.0 } else { pill.position.x + 19.0 };
-                pen.circle(v2(knob, 55.0), 14.0, rgb(if now.on { CREAM } else { GREY }));
+                pen.circle(v2(knob, 55.0), 14.0, rgb(if now.on { PAPER } else { GREY }));
             },
         );
     }
@@ -725,7 +725,7 @@ fn arrows(
             },
             move |pen, _, now| {
                 slab(pen, now, false);
-                glyph(pen, icon, now.size / 2.0 - v2(0.0, 2.0), 11.0, rgb(CREAM), rgb(PANEL_HI));
+                glyph(pen, icon, now.size / 2.0 - v2(0.0, 2.0), 11.0, rgb(PAPER), rgb(PANEL_HI));
             },
         );
         site.when(&b.upcast(), move |s| more(s) > 1);
@@ -734,7 +734,7 @@ fn arrows(
 fn page_number(pen: &mut Pen, at: V2, page: usize, pages: usize) {
     if pages > 1 {
         let text = format!("{}/{pages}", page + 1);
-        pen.text(&text, at + v2(89.0, 21.0), display(23.0, rgb(LILAC)));
+        pen.text(&text, at + v2(89.0, 21.0), display(23.0, rgb(QUIET)));
     }
 }
 
@@ -771,10 +771,10 @@ fn map_pool(site: &Site, root: &Gd<Control>) {
         let Some(f) = &s.form else { return };
         let n = f.draft.maps.len() + f.draft.custom_maps.len();
         let text = if n == 1 { "Just one map".to_string() } else { format!("{n} maps in the mix") };
-        pen.text(&text, v2(6.0, 20.0), display(26.0, rgb(CREAM)).left());
-        let w = pen.width(&text, display(26.0, rgb(CREAM)));
+        pen.text(&text, v2(6.0, 20.0), display(26.0, rgb(PAPER)).left());
+        let w = pen.width(&text, display(26.0, rgb(PAPER)));
         let hint = when(Field::Maps).note(f.live());
-        pen.text(hint, v2(w + 24.0, 21.0), body(18.0, rgb(LILAC)).left());
+        pen.text(hint, v2(w + 24.0, 21.0), body(18.0, rgb(QUIET)).left());
         page_number(pen, v2(932.0, 0.0), s.looking.maps, map_pages(&s));
     });
     arrows(site, root, v2(x + 932.0, y), |s| &mut s.looking.maps, map_pages);
@@ -794,7 +794,7 @@ fn map_pool(site: &Site, root: &Gd<Control>) {
             },
             move |pen, _, now| {
                 slab(pen, now, false);
-                let ink = rgb(if now.on { CREAM } else { GREY });
+                let ink = rgb(if now.on { PAPER } else { GREY });
                 pen.text(name, now.size / 2.0 - v2(0.0, 2.0), display(22.0, ink));
             },
         );
@@ -854,7 +854,7 @@ fn map_pool(site: &Site, root: &Gd<Control>) {
                 let edge = rgb(if on {
                     YELLOW
                 } else if now.hot {
-                    LILAC
+                    QUIET
                 } else {
                     PANEL_HI
                 });
@@ -867,9 +867,9 @@ fn map_pool(site: &Site, root: &Gd<Control>) {
                 }
                 if own {
                     pen.round(rect(6.0, 6.0, 74.0, 24.0), 9.0, rgb(PURPLE));
-                    pen.text("CUSTOM", v2(43.0, 18.0), display(15.0, rgb(CREAM)));
+                    pen.text("CUSTOM", v2(43.0, 18.0), display(15.0, rgb(PAPER)));
                 }
-                let ink = rgb(if on { CREAM } else { LILAC });
+                let ink = rgb(if on { PAPER } else { QUIET });
                 pen.text_fit(&map.name, v2(w / 2.0, h + 13.0), w - 8.0, display(18.0, ink));
             },
         );
@@ -912,9 +912,9 @@ fn card_pool(site: &Site, root: &Gd<Control>) {
         let s = c.shared.borrow();
         let Some(f) = &s.form else { return };
         let text = format!("{} of {} in the deck", cards_left(&f.draft), CARDS.len());
-        pen.text(&text, v2(384.0, 14.0), display(22.0, rgb(CREAM)).left());
+        pen.text(&text, v2(384.0, 14.0), display(22.0, rgb(PAPER)).left());
         let hint = if f.live() { when(Field::Cards).note(true) } else { "Click to leave out" };
-        pen.text(hint, v2(384.0, 38.0), body(17.0, rgb(LILAC)).left());
+        pen.text(hint, v2(384.0, 38.0), body(17.0, rgb(QUIET)).left());
         page_number(pen, v2(932.0, 0.0), s.looking.cards, card_pages(&s));
         if found(&s).is_empty() {
             let at = v2(BODY.size.x / 2.0, 300.0);
@@ -929,7 +929,7 @@ fn card_pool(site: &Site, root: &Gd<Control>) {
         |pen, s, now| {
             slab(pen, now, false);
             let any = !s.banned_cards.is_empty();
-            let ink = rgb(if now.on && any { CREAM } else { GREY });
+            let ink = rgb(if now.on && any { PAPER } else { GREY });
             pen.text("ALLOW ALL", now.size / 2.0 - v2(0.0, 2.0), display(22.0, ink));
         },
     );
@@ -951,10 +951,10 @@ fn card_pool(site: &Site, root: &Gd<Control>) {
                 let r = Rect2::new(V2::ZERO, now.size);
                 cards::line(pen, def.id, r, now.hot);
                 if form.draft.banned_cards.contains(&def.id) {
-                    pen.round(r, 13.0, rgb(INK).with_alpha(0.72));
+                    pen.glass(r, 13.0);
                     let c = v2(34.0, h / 2.0);
                     pen.circle(c, 20.0, rgb(RED));
-                    glyph(pen, "cross", c, 10.0, rgb(CREAM), rgb(RED));
+                    glyph(pen, "cross", c, 10.0, rgb(PAPER), rgb(RED));
                     pen.round_line(r, 13.0, 3.0, rgb(RED).with_alpha(0.8));
                 }
             },
@@ -980,9 +980,9 @@ fn presets(site: &Site, root: &Gd<Control>) {
                 let ink = rgb(if on {
                     INK
                 } else if now.on {
-                    CREAM
+                    PAPER
                 } else {
-                    LILAC
+                    QUIET
                 });
                 let hole = rgb(if on { YELLOW } else { PANEL_HI });
                 glyph(pen, p.icon, v2(26.0, 26.0), 11.0, ink, hole);
@@ -1000,7 +1000,7 @@ fn people(site: &Site, root: &Gd<Control>) {
     sketch(&site.ctx, root, SIDE, move |pen| {
         let s = c.shared.borrow();
         let Some(form) = &s.form else { return };
-        pen.round(Rect2::new(V2::ZERO, SIDE.size), 28.0, rgb(0x2b2440));
+        pen.round(Rect2::new(V2::ZERO, SIDE.size), 28.0, rgb(NIGHT));
         let all = rows(&s);
         pen.text("PLAYERS", v2(22.0, 32.0), display(27.0, rgb(YELLOW)).left());
         let fill = form.draft.bot_fill as usize;
@@ -1009,19 +1009,19 @@ fn people(site: &Site, root: &Gd<Control>) {
         } else {
             format!("{} + {} bots to fill up", all.len(), fill - all.len())
         };
-        pen.text(&count, v2(150.0, 33.0), body(21.0, rgb(LILAC)).left());
+        pen.text(&count, v2(150.0, 33.0), body(21.0, rgb(QUIET)).left());
         if let Some(hud) = s.hud.as_ref().filter(|_| form.live()) {
             if !s.offline {
                 let host = hud.host.map_or("nobody".into(), |id| hud.who(id).name);
                 let text = format!("Host: {host}");
-                let style = body(21.0, rgb(CREAM)).right();
+                let style = body(21.0, rgb(PAPER)).right();
                 pen.text_fit(&text, v2(SIDE.size.x - 20.0, 33.0), 270.0, style);
             }
             let watching: Vec<_> = hud.spectators().map(|r| r.name.as_str()).collect();
             if !watching.is_empty() {
-                glyph(pen, "eye", v2(36.0, 520.0), 11.0, rgb(LILAC), rgb(NIGHT));
+                glyph(pen, "eye", v2(36.0, 520.0), 11.0, rgb(QUIET), rgb(NIGHT));
                 let text = format!("Watching: {}", watching.join(", "));
-                pen.text_fit(&text, v2(58.0, 520.0), 510.0, body(19.0, rgb(LILAC)).left());
+                pen.text_fit(&text, v2(58.0, 520.0), 510.0, body(19.0, rgb(QUIET)).left());
             }
         }
         for (i, row) in all.iter().take(ROWS).enumerate() {
@@ -1086,7 +1086,7 @@ fn people(site: &Site, root: &Gd<Control>) {
                 let muted = rows(s).get(i).is_some_and(|r| r.muted);
                 slab(pen, now, false);
                 let c = now.size / 2.0 - v2(0.0, 2.0);
-                let ink = rgb(if muted { GREY } else { CREAM });
+                let ink = rgb(if muted { GREY } else { PAPER });
                 glyph(pen, "chat", c, 11.0, ink, rgb(PANEL_HI));
                 if muted {
                     pen.line(c + v2(-13.0, 12.0), c + v2(13.0, -12.0), 5.0, rgb(RED));
@@ -1107,7 +1107,7 @@ fn people(site: &Site, root: &Gd<Control>) {
                 pen.round(Rect2::new(v2(0.0, 0.0), now.size), 15.0, color.darkened(0.4));
                 pen.round(r, 15.0, color);
                 let icon = if human { "boot" } else { "cross" };
-                glyph(pen, icon, r.center(), 10.0, rgb(CREAM), color);
+                glyph(pen, icon, r.center(), 10.0, rgb(PAPER), color);
             },
         );
         site.when(&b.upcast(), move |s| {
@@ -1139,8 +1139,8 @@ fn people(site: &Site, root: &Gd<Control>) {
         },
         |pen, _, now| {
             slab(pen, now, false);
-            glyph(pen, "plus", v2(34.0, 25.0), 11.0, rgb(CREAM), rgb(PANEL_HI));
-            pen.text("ADD A BOT", v2(60.0, 25.0), display(25.0, rgb(CREAM)).left());
+            glyph(pen, "plus", v2(34.0, 25.0), 11.0, rgb(PAPER), rgb(PANEL_HI));
+            pen.text("ADD A BOT", v2(60.0, 25.0), display(25.0, rgb(PAPER)).left());
         },
     );
     site.pad(
@@ -1160,7 +1160,7 @@ fn people(site: &Site, root: &Gd<Control>) {
         |_| Some(Action::Send(None, ClientMsg::ShuffleTeams)),
         |pen, _, now| {
             slab(pen, now, false);
-            pen.text("SHUFFLE", now.size / 2.0 - v2(0.0, 2.0), display(22.0, rgb(CREAM)));
+            pen.text("SHUFFLE", now.size / 2.0 - v2(0.0, 2.0), display(22.0, rgb(PAPER)));
         },
     );
     site.when(&b.upcast(), |s| {
@@ -1176,13 +1176,13 @@ fn people(site: &Site, root: &Gd<Control>) {
         let filled = f.live() && f.draft.bot_fill > 0 && editable(&s);
         let hint = if filled { "Counts those you add" } else { "" };
         let y = if hint.is_empty() { 27.0 } else { 17.0 };
-        pen.text("Fill up with bots to", v2(24.0, y), body(21.0, rgb(CREAM)).left());
-        pen.text(hint, v2(24.0, 41.0), body(17.0, rgb(LILAC)).left());
+        pen.text("Fill up with bots to", v2(24.0, y), body(21.0, rgb(PAPER)).left());
+        pen.text(hint, v2(24.0, 41.0), body(17.0, rgb(QUIET)).left());
         if !editable(&s) {
             let n = f.draft.bot_fill;
             let kind = f.draft.bot_level.map_or("mixed", level_name).to_lowercase();
             let text = if n == 0 { "never".into() } else { format!("{n} ({kind})") };
-            pen.text(&text, v2(576.0, 27.0), display(24.0, rgb(LILAC)).right());
+            pen.text(&text, v2(576.0, 27.0), display(24.0, rgb(QUIET)).right());
         }
     });
     let fill = |s: &mut RoomSettings, by| {
@@ -1229,7 +1229,7 @@ fn people(site: &Site, root: &Gd<Control>) {
 fn level_face(pen: &mut Pen, now: Now, level: Option<BotLevel>) {
     slab(pen, now, false);
     let c = now.size / 2.0 - v2(0.0, 2.0);
-    let (name, color) = level.map_or(("Mixed", CREAM), |l| (level_name(l), level_color(l)));
+    let (name, color) = level.map_or(("Mixed", PAPER), |l| (level_name(l), level_color(l)));
     let ink = mix(rgb(color), Color::WHITE, 0.4);
     let style = display(20.0, ink);
     pen.text_fit(name, c - v2(0.0, 6.0), now.size.x - 14.0, style);
@@ -1247,7 +1247,7 @@ fn level_face(pen: &mut Pen, now: Now, level: Option<BotLevel>) {
 fn draw_row(pen: &mut Pen, s: &Shared, row: &Row, y: f32) {
     let r = rect(10.0, y, SIDE.size.x - 20.0, 52.0);
     let here = matches!(row.kind, Kind::Here { .. });
-    pen.round(r, 16.0, rgb(if here { 0x51447f } else { PANEL }));
+    pen.round(r, 16.0, rgb(if here { PANEL_HI } else { PANEL }));
     if let Some(t) = row.team {
         pen.round_line(r, 16.0, 3.0, team_color(t).with_alpha(0.8));
     }
@@ -1263,7 +1263,7 @@ fn draw_row(pen: &mut Pen, s: &Shared, row: &Row, y: f32) {
     let left = if teams { 114.0 } else { 70.0 };
     let bot = matches!(row.kind, Kind::Bot { .. });
     let end = if bot { 344.0 } else { 440.0 };
-    let name = display(23.0, rgb(CREAM)).left();
+    let name = display(23.0, rgb(PAPER)).left();
     let w = pen.width(&row.name, name).min(end - left);
     pen.text_fit(&row.name, v2(left, mid), end - left, name);
     if row.host && !s.offline {
@@ -1275,7 +1275,7 @@ fn draw_row(pen: &mut Pen, s: &Shared, row: &Row, y: f32) {
             None if s.couch() => String::new(),
             None => "YOU".into(),
         };
-        pen.text(&hint, v2(572.0, mid), display(18.0, rgb(LILAC)).right());
+        pen.text(&hint, v2(572.0, mid), display(18.0, rgb(QUIET)).right());
     }
 }
 
@@ -1301,7 +1301,7 @@ fn footer(site: &Site, root: &Gd<Control>) {
             Some(Purpose::Live) => "DONE",
             _ => "START",
         };
-        let style = display(46.0, rgb(CREAM)).outline(3.0);
+        let style = display(46.0, rgb(PAPER)).outline(3.0);
         let style = style.outline_color(rgb(INK).with_alpha(0.35));
         pen.text_fit(label, size / 2.0, size.x - 40.0, style);
     });
@@ -1311,11 +1311,11 @@ fn footer(site: &Site, root: &Gd<Control>) {
         let Some((error, age)) = s.form.as_ref().and_then(|f| f.error.as_ref()) else { return };
         let shake = (1.0 - (*age as f32 / 0.4).min(1.0)) * (*age as f32 * 60.0).sin() * 8.0;
         let text = sentence(error);
-        let style = body(24.0, rgb(CREAM)).left();
+        let style = body(24.0, rgb(PAPER)).left();
         let w = pen.width(&text, style).min(800.0) + 80.0;
-        pen.round(rect(shake, 4.0, w, 54.0), 20.0, rgb(0x8d2338));
+        pen.round(rect(shake, 4.0, w, 54.0), 20.0, rgb(RED).darkened(0.35));
         pen.circle(v2(30.0 + shake, 31.0), 15.0, rgb(RED));
-        pen.text("!", v2(30.0 + shake, 31.0), display(24.0, rgb(CREAM)));
+        pen.text("!", v2(30.0 + shake, 31.0), display(24.0, rgb(PAPER)));
         pen.text_fit(&text, v2(58.0 + shake, 31.0), 800.0, style);
     });
 }

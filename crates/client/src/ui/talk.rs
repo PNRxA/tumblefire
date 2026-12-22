@@ -42,13 +42,7 @@ pub fn menus(pen: &mut Pen, s: &Shared, hud: &HudState) {
     for (&slot, menu) in &hud.social.menus {
         let r = menu_rect(s.couch(), slot);
         let look = hud.me(Some(slot)).map(|r| r.look).unwrap_or_default();
-        pen.boxed(
-            r,
-            22.0,
-            Some(rgb(PANEL).with_alpha(0.95)),
-            Some((4.0, player_color(look))),
-            None,
-        );
+        pen.boxed(r, 22.0, Some(rgb(PANEL)), Some((4.0, player_color(look))), None);
         let title = menu.group.map_or("Say something", |g| GROUPS[g].0);
         let head = r.position + v2(16.0, 24.0);
         pen.text(title, head, display(22.0, rgb(YELLOW)).left());
@@ -62,7 +56,7 @@ pub fn menus(pen: &mut Pen, s: &Shared, hud: &HudState) {
         for i in 0..4 {
             let row = row_rect(r, i);
             let hot = row.contains_point(mouse) && !nav();
-            pen.round(row, 14.0, rgb(if hot { 0x5b4b92 } else { NIGHT }));
+            pen.round(row, 14.0, rgb(if hot { OWN_ROW } else { NIGHT }));
             let cap = row.position + v2(24.0, row.size.y / 2.0);
             key_cap(pen, cap, s, s.kind_of(slot), Deed::EMOTES[i], 15.0);
             let at = row.position + v2(50.0, row.size.y / 2.0);
@@ -70,15 +64,15 @@ pub fn menus(pen: &mut Pen, s: &Shared, hud: &HudState) {
             match menu.group {
                 None => {
                     let (name, lines) = GROUPS[i];
-                    let style = display(21.0, rgb(CREAM)).left();
+                    let style = display(21.0, rgb(PAPER)).left();
                     pen.text(name, at, style);
                     let w = pen.width(name, style) + 12.0;
                     let hint = format!("{} ...", CHAT_PRESETS[lines[0]]);
-                    let quiet = body(16.0, rgb(LILAC)).left();
+                    let quiet = body(16.0, rgb(QUIET)).left();
                     pen.text_fit(&hint, at + v2(w, 1.0), room - w, quiet);
                 }
                 Some(g) => {
-                    let color = if hush > 0.0 { rgb(GREY) } else { rgb(CREAM) };
+                    let color = if hush > 0.0 { rgb(GREY) } else { rgb(PAPER) };
                     let line = CHAT_PRESETS[GROUPS[g].1[i]];
                     pen.text_fit(line, at, room, body(22.0, color).left());
                 }
@@ -97,7 +91,7 @@ pub fn log(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let y = bottom - 38.0 * i as f32;
         let alpha = smooth((9.0 - line.age) as f32 / 0.8) * smooth(line.age as f32 / 0.15);
         let name = display(19.0, mix(player_color(line.who.look), Color::WHITE, 0.35)).left();
-        let text = body(20.0, rgb(CREAM)).left();
+        let text = body(20.0, rgb(PAPER)).left();
         let words = CHAT_PRESETS[line.preset];
         let nw = pen.width(&line.who.name, name);
         let w = nw + pen.width(words, text) + 62.0;
@@ -118,15 +112,15 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let per_seat = if hud.couch() { 34.0 * voters.len() as f32 } else { 0.0 };
     let r = rect(20.0, 424.0, 412.0, 168.0 + per_seat);
     let (x, y) = (r.position.x, r.position.y);
-    pen.boxed(r, 24.0, Some(rgb(PANEL).with_alpha(0.95)), Some((4.0, rgb(ORANGE))), None);
+    pen.boxed(r, 24.0, Some(rgb(PANEL)), Some((4.0, rgb(ORANGE))), None);
     blob(pen, v2(x + 46.0, y + 48.0), 26.0, v.target.look, Pose::default());
     if let Some(t) = v.target.team {
         emblem(pen, v2(x + 26.0, y + 68.0), 9.0, t);
     }
     let title = format!("Remove {}?", v.target.name);
-    pen.text_fit(&title, v2(x + 86.0, y + 34.0), 310.0, display(29.0, rgb(CREAM)).left());
+    pen.text_fit(&title, v2(x + 86.0, y + 34.0), 310.0, display(29.0, rgb(PAPER)).left());
     let by = format!("{} has called a vote", v.by.name);
-    pen.text_fit(&by, v2(x + 86.0, y + 64.0), 310.0, body(18.0, rgb(LILAC)).left());
+    pen.text_fit(&by, v2(x + 86.0, y + 64.0), 310.0, body(18.0, rgb(QUIET)).left());
 
     // One box per vote it takes.
     let bar = rect(x + 20.0, y + 88.0, r.size.x - 40.0, 14.0);
@@ -139,9 +133,9 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let mid = y + 128.0;
     if let Some((result, _)) = v.verdict {
         let (text, color) = match result {
-            VoteResult::Passed => ("Voted out", 0x8fe57f),
+            VoteResult::Passed => ("Voted out", GOOD),
             VoteResult::Failed | VoteResult::TimedOut => ("May stay", YELLOW),
-            _ => ("Called off", LILAC),
+            _ => ("Called off", QUIET),
         };
         pen.text(text, v2(r.center().x, mid + 6.0), display(30.0, rgb(color)));
         return;
@@ -150,7 +144,7 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
         for (yes, dx) in [(true, 0.0), (false, 150.0)] {
             let deed = if yes { Deed::VoteYes } else { Deed::VoteNo };
             let chosen = said == Some(yes);
-            let color = rgb(if yes { 0x8fe57f } else { 0xff8f8f });
+            let color = rgb(if yes { GOOD } else { BAD });
             let c = at + v2(dx, 0.0);
             let word = s.settings.controls.label(kind, deed);
             // The names of stick buttons are long.
@@ -183,10 +177,10 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
         answer(s.kind_of(l.slot), v2(x + 64.0, mid), v.said.get(&l.slot).copied());
     }
     let left = format!("{:.0} s", v.left.ceil());
-    pen.text(&left, v2(r.end().x - 20.0, mid), display(20.0, rgb(LILAC)).right());
+    pen.text(&left, v2(r.end().x - 20.0, mid), display(20.0, rgb(QUIET)).right());
     if v.no > 0 {
         let no = format!("{} against", v.no);
-        pen.text(&no, v2(r.end().x - 20.0, r.end().y - 16.0), body(15.0, rgb(LILAC)).right());
+        pen.text(&no, v2(r.end().x - 20.0, r.end().y - 16.0), body(15.0, rgb(QUIET)).right());
     }
 }
 

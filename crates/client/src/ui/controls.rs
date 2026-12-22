@@ -43,7 +43,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             if i % 2 == 0 {
                 pen.round(rect(116.0, y, 1246.0, ROW), 12.0, rgb(NIGHT));
             }
-            let style = body(21.0, rgb(CREAM)).left();
+            let style = body(21.0, rgb(PAPER)).left();
             pen.text(deed.title(), v2(134.0, y + ROW / 2.0), style);
         }
         let head = display(25.0, rgb(YELLOW)).left();
@@ -57,13 +57,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.text(
             hint,
             v2(134.0, TOP + Deed::ALL.len() as f32 * ROW + 26.0),
-            body(20.0, rgb(LILAC)).left(),
+            body(20.0, rgb(QUIET)).left(),
         );
         let more = "Menus, joining (A) and dropping out (hold View) always work the same.";
         pen.text(
             more,
             v2(134.0, TOP + Deed::ALL.len() as f32 * ROW + 52.0),
-            body(20.0, rgb(LILAC)).left(),
+            body(20.0, rgb(QUIET)).left(),
         );
     });
 
@@ -93,18 +93,18 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                         return;
                     }
                     let source = s.settings.controls.get(kind, deed)[place];
-                    let base = if source.is_some() { 0x43396a } else { 0x241d38 };
-                    pen.round(r, 11.0, mix(rgb(base), rgb(0x6a5aa8), hover));
+                    let base = if source.is_some() { PANEL_HI } else { NIGHT };
+                    pen.round(r, 11.0, mix(rgb(base), rgb(PLAIN), hover));
                     if focused(&me) {
                         pen.round_line(r.grow(4.0), 14.0, 4.0, rgb(YELLOW));
                     }
                     match source {
                         Some(x) => {
-                            let style = display(20.0, rgb(CREAM));
+                            let style = display(20.0, rgb(PAPER));
                             pen.text_fit(&x.label(), r.center(), CELL.x - 16.0, style);
                         }
                         None if hot => {
-                            glyph(pen, "plus", r.center(), 9.0, rgb(CREAM), rgb(INK));
+                            glyph(pen, "plus", r.center(), 9.0, rgb(PAPER), rgb(INK));
                         }
                         None => {}
                     }
@@ -125,10 +125,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         controls.swap_sticks = !controls.swap_sticks;
         c.act(Action::SettingsChanged);
     };
-    button_with(ctx, &root, rect(x, TOP + 6.0, w, 72.0), 0x6a5aa8, flip, move |pen, size| {
+    button_with(ctx, &root, rect(x, TOP + 6.0, w, 72.0), PLAIN, flip, move |pen, size| {
         let swapped = look.shared.borrow().settings.controls.swap_sticks;
         let text = if swapped { "Left aims, right moves" } else { "Left moves, right aims" };
-        pen.text_fit(text, size / 2.0, size.x - 30.0, display(26.0, rgb(CREAM)));
+        pen.text_fit(text, size / 2.0, size.x - 30.0, display(26.0, rgb(PAPER)));
     });
     type Get = fn(&mut Controls) -> &mut f32;
     // Name, what the ends of the slider mean, and which value it is.
@@ -142,10 +142,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let y = TOP + 118.0 + i as f32 * 104.0;
         let c = ctx.clone();
         sketch(ctx, &root, rect(x, y, 1.0, 1.0), move |pen| {
-            pen.text(name, V2::ZERO, body(24.0, rgb(CREAM)).left());
+            pen.text(name, V2::ZERO, body(24.0, rgb(PAPER)).left());
             pen.text(hint, v2(0.0, 26.0), body(17.0, rgb(GREY)).left());
             let v = *get(&mut c.shared.borrow().settings.controls.clone());
-            pen.text(&format!("{:.0}%", v * 100.0), v2(w, 0.0), display(24.0, rgb(LILAC)).right());
+            pen.text(&format!("{:.0}%", v * 100.0), v2(w, 0.0), display(24.0, rgb(QUIET)).right());
         });
         let share = move |c: &Controls| (*get(&mut c.clone()) - min) / (max - min);
         let c = ctx.clone();
@@ -167,7 +167,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     }
     let c = ctx.clone();
     let done = rect(x, 850.0, w, 84.0);
-    button(ctx, &root, done, "DONE", 0x3fa655, move || c.act(Action::Back));
+    button(ctx, &root, done, "DONE", GO, move || c.act(Action::Back));
 
     conflict(ctx, &root);
     let mut node = PageNode::new(root, first.as_ref().expect("there are deeds"));
@@ -188,14 +188,14 @@ fn conflict(ctx: &Ctx, root: &Gd<Control>) {
     cover.set_visible(false);
     let c = ctx.clone();
     sketch(ctx, &cover, rect(0.0, 0.0, W, H), move |pen| {
-        pen.fill(rect(0.0, 0.0, W, H), rgb(0x120d20).with_alpha(0.6));
+        pen.fill(rect(0.0, 0.0, W, H), rgb(SHADE).with_alpha(0.6));
         let r = rect(W / 2.0 - 420.0, 360.0, 840.0, 330.0);
         pen.panel(r, 34.0);
         let s = c.shared.borrow();
         let Some(capture) = s.capture else { return };
         let Some((source, other)) = capture.conflict else { return };
         let title = format!("{} is taken", source.label());
-        pen.text_fit(&title, v2(W / 2.0, 426.0), 760.0, display(46.0, rgb(CREAM)));
+        pen.text_fit(&title, v2(W / 2.0, 426.0), 760.0, display(46.0, rgb(PAPER)));
         let before = s.settings.controls.get(capture.kind, capture.deed)[capture.place];
         let title = |d: Deed| d.title().to_lowercase();
         let text = match before {
@@ -206,7 +206,7 @@ fn conflict(ctx: &Ctx, root: &Gd<Control>) {
             ),
             None => format!("It is used to {}. Take it away from there?", as_verb(&title(other))),
         };
-        pen.paragraph(&text, v2(W / 2.0, 506.0), 740.0, body(27.0, rgb(LILAC)));
+        pen.paragraph(&text, v2(W / 2.0, 506.0), 740.0, body(27.0, rgb(QUIET)));
     });
     let c = ctx.clone();
     let yes = rect(W / 2.0 - 380.0, 576.0, 430.0, 84.0);
