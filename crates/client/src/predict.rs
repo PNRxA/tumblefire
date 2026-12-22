@@ -70,7 +70,7 @@ fn take_match(from: &mut Expected, event: &GameEvent, tick: Tick) -> Option<Tick
     from.remove(i).map(|e| e.0)
 }
 fn forget_old(from: &mut Expected, tick: Tick) {
-    while from.front().is_some_and(|e| e.0 + MATCH_TICKS < tick) {
+    while from.front().is_some_and(|e| e.0.saturating_add(MATCH_TICKS) < tick) {
         from.pop_front();
     }
 }
@@ -211,7 +211,7 @@ impl Predictor {
     fn target(&self) -> Option<Tick> {
         let tick = self.last_sent.seq as i64 + self.rhythm?;
         let newest = self.newest.as_ref()?.tick;
-        Some((tick.max(0) as Tick).clamp(newest, newest + MAX_AHEAD))
+        Some((tick.max(0) as Tick).clamp(newest, newest.saturating_add(MAX_AHEAD)))
     }
 
     fn fraction(&self) -> f32 {
@@ -295,7 +295,7 @@ impl Predictor {
             (false, _) => 0,
             // The countdown says when it will be over.
             (true, Some(left)) if snapshot.phase.phase == Phase::Countdown => {
-                snapshot.tick + left as Tick
+                snapshot.tick.saturating_add(left as Tick)
             }
             (true, _) => Tick::MAX,
         };
@@ -304,7 +304,7 @@ impl Predictor {
         let past = self.past.iter().find(|m| m.tick == snapshot.tick);
         self.active = self.sim.rewind(snapshot, self.me, self.used, past, before.as_ref());
         // One more is needed for what is between two ticks.
-        self.past.retain(|m| self.active && m.tick + 1 == snapshot.tick);
+        self.past.retain(|m| self.active && m.tick.checked_add(1) == Some(snapshot.tick));
         if !self.active {
             self.prop_offsets.clear();
             return;

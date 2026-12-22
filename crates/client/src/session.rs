@@ -18,6 +18,27 @@ use tumblefire_core::{DT, TICK_RATE, Vec2};
 /// How far back a new feed can fill a gap.
 const MEMORY: Tick = 2 * TICK_RATE;
 
+/// Time does not jump further than this; whoever says so is mistaken. Five minutes.
+const LEAP: Tick = 300 * TICK_RATE;
+
+/// Whether the physics can deal with it. Outlines without an area would make them panic.
+fn is_solid(shape: &Shape) -> bool {
+    let Shape::Poly { points } = shape else { return true };
+    let Some(&a) = points.first() else { return false };
+    let far = |p: &Vec2| p.distance(a);
+    let Some(&b) = points.iter().max_by(|p, q| far(p).total_cmp(&far(q))) else { return false };
+    let off =
+        |p: &Vec2| ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)).abs() / a.distance(b);
+    points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+        && points.iter().any(|p| off(p) > 0.001)
+}
+
+/// Whether everything in there can be simulated.
+fn is_sound(map: &MapDef) -> bool {
+    let props = map.props.iter().map(|p| &p.shape);
+    map.statics.iter().map(|s| &s.shape).chain(props).all(is_solid)
+}
+
 /// One local player's connection.
 pub struct Link {
     /// Their seat; see [`crate::couch`].
@@ -39,6 +60,8 @@ pub struct Link {
     /// What the feed is expected to have reported, too. Not kept by the feed itself.
     recent: VecDeque<EventBatch>,
     latest: Option<Snapshot>,
+    /// The newest moment heard of.
+    tick: Tick,
 }
 
 pub struct Session {
@@ -90,7 +113,17 @@ impl Link {
             private: VecDeque::new(),
             recent: VecDeque::new(),
             latest: None,
+            tick: 0,
         }
+    }
+
+    /// Whether something can be from that moment.
+    fn believable(&mut self, tick: Tick) -> bool {
+        let ok = tick <= self.tick.saturating_add(LEAP);
+        if ok {
+            self.tick = self.tick.max(tick);
+        }
+        ok
     }
 
     fn send(&mut self, msg: ClientMsg) {
@@ -194,6 +227,9 @@ impl Session {
         for slot in slots {
             let Some(link) = self.link(slot) else { continue };
             for event in link.net.poll(dt) {
+                if self.link(slot).is_none() {
+                    break;
+                }
                 match event {
                     NetEvent::Message(msg) => {
                         news.extend(self.hear(slot, msg).map(|n| (slot, n)));
@@ -214,6 +250,21 @@ impl Session {
     }
 
     fn hear(&mut self, slot: usize, msg: ServerMsg) -> Option<News> {
+        let sound = match &msg {
+            ServerMsg::Welcome(w) => {
+                is_sound(&w.map.def) && w.extra_props.iter().all(|p| is_solid(&p.1.shape))
+            }
+            ServerMsg::Events(batch) => batch.events.iter().all(|e| match e {
+                GameEvent::MapChanged(map) => is_sound(&map.def),
+                GameEvent::PropSpawned { def, .. } => is_solid(&def.shape),
+                _ => true,
+            }),
+            _ => true,
+        };
+        if !sound {
+            self.remove(slot);
+            return Some(News::Closed("the server sent a broken arena".into()));
+        }
         let feeding = self.feed == Some(slot);
         let link = self.link(slot)?;
         if let Some(pilot) = &mut link.pilot {
@@ -231,6 +282,7 @@ impl Session {
                 link.private.clear();
                 link.recent.clear();
                 link.latest = None;
+                link.tick = welcome.tick;
                 let fresh = feeding || self.feed.is_none();
                 if fresh {
                     self.feed = Some(slot);
@@ -241,7 +293,9 @@ impl Session {
                 return Some(News::Joined { welcome, fresh });
             }
             ServerMsg::Snapshot(snapshot) => {
-                link.you?;
+                if link.you.is_none() || !link.believable(snapshot.tick) {
+                    return None;
+                }
                 if let Some(predictor) = &mut link.predictor {
                     predictor.snapshot(&snapshot);
                 }
@@ -253,7 +307,9 @@ impl Session {
                 return Some(News::Snapshot(snapshot));
             }
             ServerMsg::Events(mut batch) => {
-                link.you?;
+                if link.you.is_none() || !link.believable(batch.tick) {
+                    return None;
+                }
                 if let Some(predictor) = &mut link.predictor {
                     predictor.observe(&batch);
                 }
@@ -575,6 +631,63 @@ mod tests {
         for (id, missing) in deeds {
             assert!((-3..=6).contains(&missing), "{missing} for {id}");
         }
+    }
+
+    /// Neither must an arena that the physics choke on.
+    #[test]
+    fn broken_arenas_are_refused() {
+        let at = |points: &[(f32, f32)]| Shape::Poly {
+            points: points.iter().map(|p| Vec2 { x: p.0, y: p.1 }).collect(),
+        };
+        assert!(is_solid(&at(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])));
+        for bad in [
+            at(&[]),
+            at(&[(1.0, 1.0); 3]),
+            at(&[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]),
+            at(&[(0.0, 0.0), (1.0, f32::NAN), (2.0, 0.0)]),
+        ] {
+            assert!(!is_solid(&bad), "{bad:?}");
+            let mut server = Server::new(Timing::default());
+            let mut session = Session::new(0, server.join("0"), true);
+            (0..30).for_each(|_| drop(step(&mut server, &mut session)));
+            let mut map = server.house.borrow().room.sim().map().clone();
+            map.def.statics[0].shape = bad;
+            let map = GameEvent::MapChanged(Box::new(map));
+            let batch = EventBatch { tick: 40, events: vec![map] };
+            server.guests[0].1.borrow_mut().push(NetEvent::Message(ServerMsg::Events(batch)));
+            let news = session.poll(DT as f64);
+            assert!(matches!(news.last(), Some((0, News::Closed(_)))));
+        }
+        for map in &tumblefire_core::maps::all() {
+            assert!(is_sound(map), "{}", map.name);
+        }
+    }
+
+    /// Nonsense from the server must not end the game.
+    #[test]
+    fn impossible_ticks_are_ignored() {
+        let mut server = Server::new(Timing::default());
+        let mut session = Session::new(0, server.join("0"), true);
+        for tick in 0..200 {
+            if tick == 100 {
+                let snapshot = Snapshot { tick: u32::MAX - 3, ack_seq: 1, ..Default::default() };
+                let batch = EventBatch { tick: u32::MAX, events: vec![GameEvent::SuddenDeath] };
+                let mut out = server.guests[0].1.borrow_mut();
+                out.push(NetEvent::Message(ServerMsg::Snapshot(snapshot.clone())));
+                out.push(NetEvent::Message(ServerMsg::Events(batch)));
+                drop(out);
+                // Even if it gets through.
+                let predictor = session.links[0].predictor.as_mut().unwrap();
+                let mut lost = Predictor::new(&server.house.borrow().room.welcome_for(0));
+                lost.snapshot(&snapshot);
+                lost.input(InputFrame::default());
+                lost.advance(0.1);
+                assert!(predictor.trusted());
+            }
+            step(&mut server, &mut session);
+        }
+        assert!(session.view.as_ref().unwrap().shown_tick() < 300.0);
+        assert!(session.links[0].predictor.as_ref().unwrap().trusted());
     }
 
     /// Offers reach whom they are for, and not before the picks begin on screen.

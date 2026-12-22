@@ -3,6 +3,7 @@
 
 use crate::controls::Controls;
 use crate::couch::SEATS;
+use std::io::{self, ErrorKind};
 use tumblefire_core::protocol::{MAX_NAME_CHARS, PLAYER_COLORS, PlayerLook};
 
 /// A name for people who have not chosen one yet, e.g. "Zesty Noodle".
@@ -194,6 +195,24 @@ fn suffix(slot: usize) -> String {
     if slot == 0 { String::new() } else { (slot + 1).to_string() }
 }
 
+/// From this file, and whether something should be saved. Damaged parts of it are left out. If it
+/// is there but cannot be read at all, it stays as it is.
+pub fn read(path: &str, random: u64) -> (Settings, bool) {
+    match std::fs::read(path) {
+        Ok(bytes) => Settings::load(Some(&String::from_utf8_lossy(&bytes)), random),
+        // Not having any yet is normal.
+        Err(e) if e.kind() == ErrorKind::NotFound => Settings::load(None, random),
+        Err(_) => (Settings::load(None, random).0, false),
+    }
+}
+
+/// All or nothing: a crash does not leave half a file.
+pub fn write(path: &str, text: &str) -> io::Result<()> {
+    let new = format!("{path}.new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)
+}
+
 fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ")
 }
@@ -270,6 +289,25 @@ mod tests {
             assert!(name.len() <= MAX_NAME_CHARS, "{name}");
             assert!(!tumblefire_core::bots::BOT_NAMES.contains(&name.as_str()));
         }
+    }
+
+    #[test]
+    fn files_survive_damage() {
+        let dir = std::env::temp_dir().join(format!("tumblefire-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.cfg");
+        let path = path.to_str().unwrap();
+        assert!(read(path, 1).1, "a first run");
+        // Saved by an editor in another encoding.
+        let bytes = b"name=\"Jos\xe9\"\nmusic=0.25\n".to_vec();
+        std::fs::write(path, bytes).unwrap();
+        let (s, _) = read(path, 1);
+        assert_eq!((s.music, &s.profiles[0].name[..3]), (0.25, "Jos"));
+        write(path, &s.to_text()).unwrap();
+        assert_eq!(read(path, 2), (s, false));
+        // There, but not readable: a directory.
+        assert!(!read(dir.to_str().unwrap(), 1).1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -142,6 +142,8 @@ struct Shown {
     predicted: bool,
     /// The player's own.
     bullets: Vec<Vec2>,
+    /// Somebody else.
+    other: Option<Vec2>,
 }
 
 struct Played {
@@ -233,13 +235,16 @@ fn play(case: &Case, link: Link) -> Played {
         }
         session.poll(dt);
         deeds.extend(session.advance(dt).into_iter().filter(|e| is_deed(e, me)));
-        let mine = session.frame.players.iter().find(|p| p.state.id == me && p.state.alive());
+        let alive = || session.frame.players.iter().filter(|p| p.state.alive());
+        let mine = alive().find(|p| p.state.id == me);
+        let other = alive().find(|p| p.state.id != me).map(|p| p.pos);
         shown.push(mine.map(|p| {
             Shown {
                 pos: p.pos,
                 tick: session.frame.own_tick,
                 seq,
                 since: physics / DT as f64,
+                other,
                 predicted: predictor(&session).is_some_and(|p| p.trusted()),
                 bullets: session
                     .frame
@@ -672,6 +677,27 @@ fn bullets_leave_at_once_and_fly_on() {
     assert!(frames.unwrap() <= 1, "{frames:?}");
     let (jumps, all) = bullet_jumps(&played, 31.0);
     assert!(all > 500 && jumps * 200 < all, "{jumps} of {all}");
+}
+
+/// A bullet that hits somebody is gone; it does not come out on the other side.
+#[test]
+fn bullets_do_not_fly_through_people() {
+    let shoot: Script = |t| roll(0.0).press(Buttons::FIRE, t == 180).aim(vec2(20.0, 5.4));
+    let spawns = vec![vec2(6.0, 5.4), vec2(2.7, 5.4)];
+    let mut case = case("target practice", MapDef { spawns, ..flat() }, shoot);
+    case.other = Some(|_| roll(0.0));
+    case.seconds = 5.0;
+    for lag in LINKS {
+        let played = play(&case, link(lag));
+        let (mut all, mut beyond) = (0, 0);
+        for s in played.shown.iter().flatten() {
+            all += s.bullets.len();
+            let target = s.other.expect("one hit is not enough");
+            beyond += s.bullets.iter().filter(|b| b.x > target.x + 0.8).count();
+        }
+        assert!(all > 1, "{lag}: {all}");
+        assert!(beyond == 0, "{lag}: {beyond} of {all}");
+    }
 }
 
 /// Everything there is to do for twelve seconds, then nothing.

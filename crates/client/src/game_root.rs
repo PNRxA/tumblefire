@@ -15,7 +15,7 @@ use crate::cues::Cues;
 use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, Scenario};
 use crate::session::{News, Session};
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::ui::controls::Capture;
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{self, Action, Page, SeatView, Ui};
@@ -115,7 +115,7 @@ impl INode2D for GameRoot {
         }
         input::set_up();
         let (settings, new) = if args.automated() { Default::default() } else { load_settings() };
-        // A name that was made up is there to stay.
+        // Names that were made up are there to stay.
         self.save_in = new.then_some(0.0);
         let me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
@@ -167,6 +167,7 @@ impl INode2D for GameRoot {
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
     fn physics_process(&mut self, _dt: f64) {
         if self.flow.stage() != Stage::Playing || self.frozen() || self.quit_in.is_some() {
+            self.input.suspend();
             return;
         }
         let mouse = self.screen_to_world(self.base().get_global_mouse_position());
@@ -517,6 +518,9 @@ impl GameRoot {
                         self.enter_arena();
                     }
                     self.update_locals();
+                    if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                        hud.doubt(welcome.you);
+                    }
                 }
                 News::Snapshot(snapshot) => {
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
@@ -1144,7 +1148,7 @@ impl GameRoot {
             return;
         }
         let text = self.ui().ctx.shared.borrow().settings.to_text();
-        if let Err(e) = std::fs::write(settings_path(), text) {
+        if let Err(e) = settings::write(&settings_path(), &text) {
             godot_warn!("cannot save settings: {e}");
         }
     }
@@ -1196,8 +1200,6 @@ fn settings_path() -> String {
 
 /// Also returns whether they should be saved.
 fn load_settings() -> (Settings, bool) {
-    // Not having any yet is normal.
-    let saved = std::fs::read_to_string(settings_path()).ok();
     let random = RandomState::new().hash_one(0);
-    Settings::load(saved.as_deref(), random)
+    settings::read(&settings_path(), random)
 }

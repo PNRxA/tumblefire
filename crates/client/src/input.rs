@@ -483,6 +483,13 @@ impl InputReader {
         InputFrame::new(seq, move_x, hand.last_aim, raw - hand.stale)
     }
 
+    /// Nobody plays at the moment. What is being pressed now is not meant for the blobs, even
+    /// when they get the input back.
+    pub fn suspend(&mut self) {
+        self.hands.values_mut().for_each(|h| h.captured = true);
+        self.tapped.clear();
+    }
+
     /// Where somebody without a mouse aims.
     pub fn aim(&self, device: Device) -> Option<Vec2> {
         let pad = matches!(device, Device::Pad(_));

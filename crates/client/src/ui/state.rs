@@ -14,6 +14,9 @@ const TOAST_MAX: usize = 5;
 /// is announced.
 const FINALE_SECONDS: f64 = 0.85;
 pub const REVEAL_LIFE: f64 = 2.6;
+/// How long to believe in an offer that time has run out for, or that the server may have
+/// resolved without us noticing.
+const OFFER_PATIENCE: f64 = 2.0;
 /// If the room does not react to a choice within this time, let the player choose again.
 const PICK_PATIENCE: f64 = 3.0;
 
@@ -92,6 +95,8 @@ pub struct Offer {
     pub age: f64,
     /// What you chose, and how long ago.
     pub chosen: Option<(u8, f64)>,
+    /// For how long it may already have been resolved.
+    pub doubt: Option<f64>,
 }
 
 /// Someone who gets a card this time.
@@ -218,10 +223,19 @@ impl HudState {
             fresh.banner = self.banner.take();
             fresh.result = self.result.take();
             fresh.pickers = std::mem::take(&mut self.pickers);
+            fresh.doubt(w.you);
         } else {
             fresh.locals.iter_mut().for_each(|l| l.offer = None);
         }
         *self = fresh;
+    }
+
+    /// The server had to drop messages for somebody. It repeats their offer if that still stands.
+    pub fn doubt(&mut self, id: PlayerId) {
+        let local = self.locals.iter_mut().find(|l| l.id == id);
+        if let Some(o) = local.and_then(|l| l.offer.as_mut()) {
+            o.doubt.get_or_insert(0.0);
+        }
     }
 
     // ---------------------------------------------------------------- queries
@@ -405,12 +419,22 @@ impl HudState {
         for o in self.locals.iter_mut().filter_map(|l| l.offer.as_mut()) {
             o.age += dt;
             o.left = (o.left - dt).max(0.0);
+            if o.left == 0.0 {
+                o.doubt.get_or_insert(0.0);
+            }
+            if let Some(age) = &mut o.doubt {
+                *age += dt;
+            }
             if let Some((_, age)) = &mut o.chosen {
                 *age += dt;
                 if *age > PICK_PATIENCE {
                     o.chosen = None;
                 }
             }
+        }
+        for l in &mut self.locals {
+            let gone = |o: &Offer| o.doubt.is_some_and(|age| age > OFFER_PATIENCE);
+            l.offer = l.offer.take().filter(|o| !gone(o));
         }
     }
 
@@ -559,7 +583,7 @@ impl HudState {
         if let Some(o) = &mut local.offer
             && o.offer.offer_id == offer.offer_id
         {
-            o.left = left; // a repeat
+            (o.left, o.doubt) = (left, None); // a repeat
             return;
         }
         let mut news = None;
@@ -572,7 +596,8 @@ impl HudState {
             }
             local.catch_up_known = offer.more;
         }
-        let new = Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None };
+        let new =
+            Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None, doubt: None };
         (local.offer, local.cursor) = (Some(new), None);
         if let Some((id, text)) = news {
             let who = couch.then(|| self.who(id));
@@ -607,6 +632,14 @@ impl HudState {
                 self.show(BannerKind::Round, f64::INFINITY);
             }
             Phase::Playing => self.show(BannerKind::Tumble, 0.9),
+            // Offers that were a small matter so far now get the whole screen, and time to get
+            // used to that.
+            Phase::CardPick => {
+                self.banner = None;
+                for o in self.locals.iter_mut().filter_map(|l| l.offer.as_mut()) {
+                    o.age = 0.0;
+                }
+            }
             // The result may already have arrived, if it came first in the batch.
             Phase::RoundEnd => {}
             _ => self.banner = None,
@@ -642,9 +675,7 @@ impl HudState {
         self.reveals.push(Reveal { id, card, age: 0.0 });
         if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
             // The next offer may have overtaken this news: only drop an offer it answers.
-            let answered = |o: &Offer| {
-                o.chosen.is_some() || (auto && o.left < 1.0 && o.offer.cards.contains(&card))
-            };
+            let answered = |o: &Offer| o.chosen.is_some() || o.offer.cards.contains(&card);
             l.offer = l.offer.take().filter(|o| !answered(o));
         } else {
             self.sounds.push("card_hover");
@@ -778,9 +809,9 @@ mod tests {
         assert!(h.locals[0].offer.is_some() && !h.picking_fullscreen());
         assert_eq!(h.toasts.len(), 1);
         h.choose(0, 0);
-        // The follow-up overtakes the confirmation.
-        h.apply_private(0, &offer(2, true, 0));
+        // Within a tick, the public news come first; see `Session::take_private`.
         h.apply(&GameEvent::CardPicked { id: 1, card: CardId(1), auto: false });
+        h.apply_private(0, &offer(2, true, 0));
         assert_eq!(h.locals[0].offer.as_ref().unwrap().offer.offer_id, 2);
         assert_eq!(h.toasts.len(), 1, "announced once");
         // It survives the start of the next round.
@@ -964,6 +995,43 @@ mod tests {
         assert_eq!(h.hosting(), Some(0));
         h.apply(&GameEvent::PlayerJoined(entry(0, "Early")));
         assert_eq!(h.hosting(), None);
+    }
+
+    #[test]
+    fn offers_do_not_outlive_the_servers() {
+        // Our clock is late, because the offer was.
+        let mut h = hud(Phase::Playing);
+        h.apply_private(0, &offer(1, true, 0));
+        h.update(5.0);
+        h.apply(&GameEvent::CardPicked { id: 1, card: CardId(2), auto: true });
+        assert_eq!(h.locals[0].offer, None);
+        // We never heard what became of it.
+        h.apply_private(0, &offer(2, true, 0));
+        h.resync(&welcome(Phase::Playing));
+        h.update(1.0);
+        assert!(h.locals[0].offer.is_some());
+        h.update(OFFER_PATIENCE);
+        assert_eq!(h.locals[0].offer, None);
+        h.apply_private(0, &offer(3, true, 0));
+        h.update(10.0);
+        h.update(OFFER_PATIENCE + 0.1);
+        assert_eq!(h.locals[0].offer, None);
+        // Still on: the server says so.
+        h.apply_private(0, &offer(4, true, 0));
+        h.resync(&welcome(Phase::Playing));
+        h.apply_private(0, &offer(4, true, 0));
+        h.update(5.0);
+        assert!(h.locals[0].offer.is_some());
+    }
+
+    /// Cards must not appear under the finger of somebody who is still shooting.
+    #[test]
+    fn a_catch_up_offer_starts_over_on_the_big_screen() {
+        let mut h = hud(Phase::RoundEnd);
+        h.apply_private(0, &offer(1, true, 0));
+        h.update(5.0);
+        h.apply(&phase(Phase::CardPick, 2));
+        assert!(h.picking_fullscreen() && h.locals[0].offer.as_ref().unwrap().age == 0.0);
     }
 
     /// Two on the couch: 1 in the first seat, 3 in the third one.
