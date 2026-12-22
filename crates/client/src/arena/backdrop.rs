@@ -131,6 +131,55 @@ pub fn paint_far(b: &mut Brush, theme: Theme, p: &Palette) {
             puffs(b, p.far, 330.0, 120.0, 13, 3);
             puffs(b, p.mid, 430.0, 105.0, 15, 40);
         }
+        Theme::Carnival => {
+            stars(b, 120, 60.0);
+            sun(b, v2(-560.0, -270.0), 58.0, rgb(0xf4e3b5), rgb(0xfffbe6));
+            b.glow(v2(0.0, 420.0), 1000.0, fade(rgb(0xff8f5a), 0.24));
+            ridge(b, p.far, darker(p.far, 0.2), |x| 360.0 + hills(x, 0.003, 26.0, 2.0));
+        }
+        Theme::Candy => {
+            sun(b, v2(420.0, -210.0), 120.0, rgb(0xffd0a8), rgb(0xfff3d6));
+            // Scoops of ice cream for mountains.
+            for i in 0..7 {
+                let x = -960.0 + i as f32 * 320.0;
+                let r = 170.0 + 70.0 * hash(i + 2);
+                let c = mix(p.far, rgb([0xd98cb0, 0x9a78c0, 0x7fb0b8][i as usize % 3]), 0.45);
+                b.circle(v2(x, 400.0), r, c);
+                b.circle(v2(x - r * 0.25, 400.0 - r * 0.3), r * 0.55, lighter(c, 0.1));
+            }
+        }
+        Theme::Fungus => {
+            b.glow(v2(-380.0, 200.0), 700.0, fade(p.cap, 0.16));
+            b.glow(v2(460.0, -40.0), 640.0, fade(p.accent, 0.14));
+            for i in 0..9 {
+                let x = -960.0 + i as f32 * 240.0;
+                let foot = v2(x, 640.0);
+                shroom(b, foot, 300.0 + 330.0 * hash(i + 3), 120.0, p.far, fade(p.cap, 0.22));
+            }
+        }
+        Theme::Playroom => {
+            // Striped wallpaper, a window, and a picture nobody has straightened.
+            for i in 0..22 {
+                let x = -W + i as f32 * 96.0;
+                b.poly(&rect_points(v2(x, 0.0), v2(24.0, H)), fade(p.sky[0], 0.22));
+            }
+            let window = v2(330.0, -170.0);
+            b.poly(&rounded(&rect_points(window, v2(180.0, 170.0)), 14.0), rgb(0xe6dfce));
+            let pane = rect_points(window, v2(162.0, 152.0));
+            b.poly_with(&pane, |q| mix(rgb(0x6fa8d4), rgb(0xbfe0ea), (q.y + 320.0) / 300.0));
+            b.circle(window + v2(-50.0, 60.0), 34.0, fade(Color::WHITE, 0.8));
+            b.circle(window + v2(-10.0, 50.0), 46.0, fade(Color::WHITE, 0.8));
+            b.poly(&rect_points(window, v2(6.0, 160.0)), rgb(0xe6dfce));
+            b.poly(&rect_points(window, v2(170.0, 6.0)), rgb(0xe6dfce));
+            let frame = Xf::new(v2(-440.0, -190.0), 0.07);
+            b.poly(&frame.all(&rect_points(v2(0.0, 0.0), v2(112.0, 82.0))), rgb(0x8a6548));
+            b.poly(&frame.all(&rect_points(v2(0.0, 0.0), v2(98.0, 68.0))), rgb(0xe6dfce));
+            b.oval(&frame, v2(0.0, 16.0), v2(52.0, 36.0), rgb(0x9fc48a));
+            for x in [-16.0, 16.0] {
+                b.oval(&frame, v2(x, 4.0), v2(8.0, 11.0), Color::WHITE);
+                b.circle(frame.p(v2(x + 2.0, 6.0)), 4.0, p.line);
+            }
+        }
     }
 }
 
@@ -241,6 +290,83 @@ pub fn paint_near(b: &mut Brush, theme: Theme, p: &Palette) {
         Theme::Cloudtop => {
             puffs(b, p.near, 520.0, 120.0, 12, 80);
             puffs(b, lighter(p.near, 0.4), 590.0, 90.0, 15, 120);
+        }
+        Theme::Carnival => {
+            for (i, x) in [-820.0, -330.0, 250.0, 760.0].into_iter().enumerate() {
+                let c = [0x7e3350, 0x35508f, 0x7e3350, 0x2f6a72][i];
+                tent(b, v2(x, 560.0), 190.0 + 40.0 * hash(i as u32), rgb(c), p.near);
+            }
+            // Strings of lamps, sagging.
+            for (y, sag, k) in [(-400.0, 90.0, 0), (-330.0, 120.0, 40)] {
+                let at = |i: i32| {
+                    let u = (i as f32 / 11.0).rem_euclid(1.0) * 2.0 - 1.0;
+                    v2(-W + i as f32 * 48.0 + k as f32 * 5.0, y + sag * (1.0 - u * u))
+                };
+                for i in 0..44 {
+                    b.line(at(i), at(i + 1), 2.5, p.near);
+                }
+                for i in 0..44 {
+                    let c = rgb([0xffd45e, 0xff7d6b, 0x7fd8ff][i as usize % 3]);
+                    b.glow(at(i) + v2(0.0, 8.0), 26.0, fade(c, 0.35));
+                    b.circle(at(i) + v2(0.0, 8.0), 5.5, fade(c, 0.85));
+                }
+            }
+        }
+        Theme::Candy => {
+            for i in 0..10 {
+                let x = -960.0 + i as f32 * 214.0 + 60.0 * hash(i);
+                let h = 150.0 + 150.0 * hash(i + 4);
+                let c = [0xd9688f, 0x7fc4b4, 0xe0a35c][i as usize % 3];
+                if i % 3 == 1 {
+                    cane(b, v2(x, 540.0), h * 1.3, p.near);
+                } else {
+                    lollipop(b, v2(x, 540.0), h, mix(p.mid, rgb(c), 0.5), p.near);
+                }
+            }
+            ridge(b, p.near, darker(p.near, 0.2), |x| 500.0 + hills(x, 0.006, 34.0, 1.0));
+        }
+        Theme::Fungus => {
+            for i in 0..12 {
+                let x = -1000.0 + i as f32 * 182.0 + 60.0 * hash(i + 8);
+                let c = if i % 2 == 0 { p.cap } else { p.accent };
+                let h = 130.0 + 190.0 * hash(i + 20);
+                b.glow(v2(x, 600.0 - h), 150.0, fade(c, 0.17));
+                shroom(b, v2(x, 640.0), h, 74.0, p.near, fade(c, 0.5));
+            }
+            // The roof of the cave.
+            for i in 0..26 {
+                let x = -W + i as f32 * 84.0;
+                let len = 60.0 + 150.0 * hash(i + 50);
+                b.taper(v2(x, -640.0), v2(x, -540.0 + len), 74.0, 3.0, p.near);
+            }
+        }
+        Theme::Playroom => {
+            // Skirting board, and a pile of blocks at either side.
+            b.poly(&rect_points(v2(0.0, 560.0), v2(W, 80.0)), rgb(0xa99a80));
+            b.poly(&rect_points(v2(0.0, 482.0), v2(W, 5.0)), rgb(0xc5b89d));
+            let hues = [0xa86a64, 0x6f8f77, 0x6a7f9f, 0xb0935c];
+            for (x, y, k) in [
+                (-830.0, 420.0, 0),
+                (-690.0, 420.0, 1),
+                (-760.0, 300.0, 2),
+                (-900.0, 300.0, 3),
+                (-820.0, 180.0, 1),
+                (840.0, 420.0, 2),
+                (710.0, 420.0, 3),
+                (780.0, 300.0, 0),
+            ] {
+                let xf = Xf::new(v2(x, y), (hash(k + x as u32) - 0.5) * 0.12);
+                let c = rgb(hues[k as usize]);
+                b.poly(&xf.all(&rounded(&rect_points(v2(0.0, 0.0), v2(60.0, 60.0)), 9.0)), c);
+                let face = rounded(&rect_points(v2(0.0, 0.0), v2(46.0, 46.0)), 6.0);
+                b.poly(&xf.all(&face), lighter(c, 0.12));
+                match k {
+                    0 => b.circle(xf.origin(), 24.0, c),
+                    1 => b.poly(&xf.all(&[v2(0.0, -26.0), v2(26.0, 22.0), v2(-26.0, 22.0)]), c),
+                    2 => b.poly(&xf.all(&rect_points(v2(0.0, 0.0), v2(21.0, 21.0))), c),
+                    _ => b.poly(&star_points(xf.origin(), 28.0, 12.0, 5, 0.3), c),
+                }
+            }
         }
     }
     vignette(b);
@@ -364,6 +490,100 @@ pub fn paint_moving(b: &mut Brush, theme: Theme, p: &Palette, t: f32) {
             }
             birds(b, t, fade(rgb(0x2b4a78), 0.7), 6);
         }
+        Theme::Carnival => {
+            big_wheel(b, v2(430.0, 110.0), 270.0, t, p);
+            // Fireworks far away.
+            for i in 0..3 {
+                let life = t * 0.23 + i as f32 / 3.0;
+                let (lap, run) = (life.floor() as u32 * 3 + i, life.fract() * 2.6);
+                if run > 1.0 {
+                    continue;
+                }
+                let at = v2(-800.0 + 1100.0 * hash(lap + 3), -390.0 + 260.0 * hash(lap + 77));
+                let c = rgb([0xff8a7a, 0xffe08a, 0x8ad8ff][lap as usize % 3]);
+                for k in 0..14 {
+                    let d = dir(k as f32 * TAU / 14.0) * 105.0 * (1.0 - (1.0 - run).powi(3));
+                    let sink = v2(0.0, 40.0 * run * run);
+                    b.taper(
+                        at + d * 0.75 + sink,
+                        at + d + sink,
+                        1.0,
+                        4.0,
+                        fade(c, 0.8 - 0.8 * run),
+                    );
+                }
+            }
+            motes(b, 40, t, v2(8.0, 26.0), |i, blink| {
+                let c = rgb([0xff7d6b, 0xffd45e, 0x7fd8ff, 0x9ff08a][i as usize % 4]);
+                (2.0 + hash(i) * 1.6, fade(c, 0.2 + 0.4 * blink))
+            });
+        }
+        Theme::Candy => {
+            clouds(b, rgb(0xffe3ef), 0.35, t, 6);
+            motes(b, 60, t, v2(6.0, 30.0), |i, _| {
+                let c = rgb([0xff9ec2, 0x8ff0d0, 0xffe28a, 0xb9a0ff][i as usize % 4]);
+                (2.2 + hash(i) * 2.2, fade(c, 0.65))
+            });
+        }
+        Theme::Fungus => {
+            // Spores on their way up, and somebody watching.
+            motes(b, 90, t, v2(7.0, -22.0), |i, blink| {
+                let c = if i % 3 == 0 { p.accent } else { p.cap };
+                (1.6 + hash(i) * 2.6, fade(c, 0.15 + 0.6 * blink))
+            });
+            for i in 0..5 {
+                let life = t * 0.11 + hash(i + 5) * 3.0;
+                let (lap, run) = (life.floor() as u32 * 7 + i, life.fract());
+                let at = v2(hash(lap) * 1700.0 - 850.0, hash(lap + 31) * 560.0 - 260.0);
+                let open =
+                    ((run * PI).sin() * 3.0).min(1.0) * if run % 0.31 < 0.012 { 0.1 } else { 1.0 };
+                for x in [-9.0, 9.0] {
+                    b.oval(
+                        &Xf::at(at),
+                        v2(x, 0.0),
+                        v2(5.0, 7.0 * open + 0.1),
+                        fade(rgb(0xffe9a0), 0.55),
+                    );
+                }
+            }
+        }
+        Theme::Playroom => {
+            // The train on the skirting board.
+            let x = wrap(t * 46.0);
+            for (i, c) in [0xb8524a, 0x5f8f6b, 0xc79a45, 0x5c7ba8].into_iter().enumerate() {
+                let at = v2(x - i as f32 * 98.0, 438.0);
+                let car = rounded(&rect_points(at, v2(41.0, 23.0)), 7.0);
+                b.poly(&car, rgb(c));
+                b.line(at + v2(-58.0, 12.0), at + v2(-40.0, 12.0), 5.0, p.near);
+                if i == 0 {
+                    b.poly(
+                        &rounded(&rect_points(at + v2(-19.0, -31.0), v2(20.0, 21.0)), 5.0),
+                        rgb(c),
+                    );
+                    b.poly(&rect_points(at + v2(-19.0, -32.0), v2(10.0, 9.0)), rgb(0xe8e0c8));
+                    b.line(at + v2(22.0, -24.0), at + v2(22.0, -46.0), 12.0, p.near);
+                    for k in 0..5 {
+                        let run = (t * 0.6 + k as f32 / 5.0).fract();
+                        let puff = at + v2(22.0 - 130.0 * run, -58.0 - 70.0 * run);
+                        b.circle(puff, 8.0 + 18.0 * run, fade(Color::WHITE, 0.5 * (1.0 - run)));
+                    }
+                }
+                for w in [-22.0, 22.0] {
+                    let hub = at + v2(w, 27.0);
+                    b.circle(hub, 13.0, p.near);
+                    b.line(hub, hub + dir(t * 4.0) * 9.0, 3.5, rgb(0xd8d2c0));
+                }
+            }
+            // Dust in the light from the window.
+            motes(b, 46, t, v2(9.0, 5.0), |i, blink| {
+                (1.4 + hash(i) * 1.8, fade(Color::WHITE, 0.1 + 0.35 * blink))
+            });
+            // A paper plane.
+            let (px, y) = (wrap(300.0 + t * 62.0), -330.0 + (t * 0.8).sin() * 46.0);
+            let xf = Xf::new(v2(px, y), (t * 0.8).cos() * 0.3);
+            b.poly(&xf.all(&[v2(30.0, 0.0), v2(-28.0, -14.0), v2(-18.0, 0.0)]), rgb(0xf6f2e6));
+            b.poly(&xf.all(&[v2(30.0, 0.0), v2(-18.0, 0.0), v2(-24.0, 13.0)]), rgb(0xcfcab8));
+        }
     }
 }
 
@@ -469,6 +689,88 @@ fn puffs(b: &mut Brush, color: Color, y: f32, r: f32, n: u32, seed: u32) {
     }
     let low = mix(color, Color::WHITE, 0.25);
     b.gradient_quad([v2(-W, y), v2(W, y), v2(W, H), v2(-W, H)], [color, color, low, low]);
+}
+
+fn shroom(b: &mut Brush, foot: Vector2, h: f32, r: f32, color: Color, spots: Color) {
+    let top = foot - v2(0.0, h);
+    b.taper(foot, top, r * 0.5, r * 0.28, darker(color, 0.12));
+    let hat: Vec<_> = (0..=16)
+        .map(|i| PI + PI * i as f32 / 16.0)
+        .map(|a| top + v2(a.cos() * r, a.sin() * r * 0.8))
+        .collect();
+    b.poly_with(&hat, |q| mix(color, lighter(color, 0.14), (top.y - q.y) / r));
+    b.line(top - v2(r, 0.0), top + v2(r, 0.0), r * 0.13, spots);
+    for (x, y, s) in [(-0.5, -0.32, 0.12), (0.05, -0.56, 0.15), (0.52, -0.28, 0.1)] {
+        b.circle(top + v2(x, y) * r, s * r, spots);
+    }
+}
+
+fn tent(b: &mut Brush, foot: Vector2, r: f32, color: Color, dark: Color) {
+    let (eaves, top) = (foot.y - r * 0.75, foot.y - r * 1.7);
+    let n = 8;
+    let x = |k: f32, w: f32| foot.x + (k / n as f32 * 2.0 - 1.0) * w;
+    for i in 0..n {
+        let (k, l) = (i as f32, i as f32 + 1.0);
+        let c = if i % 2 == 0 { color } else { mix(rgb(0xb8a890), dark, 0.35) };
+        let low = darker(c, 0.18);
+        b.poly(&[v2(foot.x, top), v2(x(l, r), eaves), v2(x(k, r), eaves)], c);
+        b.poly(
+            &[
+                v2(x(k, r * 0.9), eaves),
+                v2(x(l, r * 0.9), eaves),
+                v2(x(l, r * 0.9), foot.y + 80.0),
+                v2(x(k, r * 0.9), foot.y + 80.0),
+            ],
+            low,
+        );
+        b.circle(v2(x(k + 0.5, r), eaves), r / n as f32, c);
+    }
+    b.line(v2(foot.x, top + 4.0), v2(foot.x, top - 34.0), 5.0, dark);
+    b.poly(&[v2(foot.x, top - 36.0), v2(foot.x + 36.0, top - 25.0), v2(foot.x, top - 14.0)], color);
+}
+
+fn big_wheel(b: &mut Brush, at: Vector2, r: f32, t: f32, p: &Palette) {
+    let c = lighter(p.mid, 0.14);
+    for x in [-0.55, 0.55] {
+        b.line(at, v2(at.x + x * r, H), 13.0, p.mid);
+    }
+    b.ring(at, r, 8.0, c);
+    b.ring(at, r * 0.86, 4.0, c);
+    for i in 0..12 {
+        let rim = at + dir(t * 0.13 + i as f32 * TAU / 12.0) * r;
+        b.line(at, rim, 3.5, c);
+        let hue = rgb([0xc9545a, 0xd9a441, 0x4f88b8][i % 3]);
+        let cabin = rounded(&rect_points(rim + v2(0.0, 22.0), v2(17.0, 14.0)), 7.0);
+        b.poly(&cabin, mix(hue, p.mid, 0.3));
+        let lit = 0.35 + 0.65 * (((t * 2.5) as usize + i).is_multiple_of(3) as u8 as f32);
+        b.glow(rim, 34.0, fade(p.accent, 0.4 * lit));
+        b.circle(rim, 5.0, fade(p.accent, lit));
+    }
+    b.circle(at, 19.0, p.accent);
+}
+
+fn lollipop(b: &mut Brush, foot: Vector2, h: f32, color: Color, stick: Color) {
+    let at = foot - v2(0.0, h);
+    let r = h * 0.3;
+    b.line(foot, at, 9.0, lighter(stick, 0.35));
+    b.circle(at, r, color);
+    let spiral: Vec<_> =
+        (0..40).map(|i| i as f32 / 39.0).map(|k| at + dir(k * 14.0) * (r * 0.85 * k)).collect();
+    b.stroke(&spiral, r * 0.13, fade(Color::WHITE, 0.45), false);
+}
+
+fn cane(b: &mut Brush, foot: Vector2, h: f32, dark: Color) {
+    let r = 40.0;
+    let mut path = vec![foot, foot - v2(0.0, h)];
+    path.extend((1..=10).map(|i| {
+        let a = PI + PI * i as f32 / 10.0;
+        foot + v2(r + a.cos() * r, -h + a.sin() * r)
+    }));
+    b.stroke(&path, 26.0, mix(rgb(0xf6e3ea), dark, 0.2), false);
+    for i in 0..(h / 34.0) as i32 {
+        let y = foot.y - 10.0 - i as f32 * 34.0;
+        b.line(v2(foot.x - 8.0, y), v2(foot.x + 8.0, y - 13.0), 9.0, mix(rgb(0xd9556f), dark, 0.2));
+    }
 }
 
 fn birds(b: &mut Brush, t: f32, color: Color, n: u32) {

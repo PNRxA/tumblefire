@@ -1,4 +1,5 @@
-//! Zones, portals, conveyor belts and crumbling platforms, and what cards leave lying around:
+//! Zones, portals, conveyor belts, crumbling platforms, breakable blocks, cannons, lasers, magnets
+//! and buttons, and what cards leave lying around:
 //! mines, decoys, gravity wells, molasses and moons.
 
 use super::blob::{Blob, Look};
@@ -399,6 +400,250 @@ pub fn crumbling(raw: &[Vector2], cloud: bool, p: &super::theme::Palette, seed: 
     b
 }
 
+// ---------------------------------------------------------------- breakable blocks
+
+/// Brickwork, as a mesh in its own frame; chocolate in the land of sweets.
+pub fn brick(raw: &[Vector2], theme: Theme, p: &super::theme::Palette, seed: u32) -> Brush {
+    let mut b = Brush::default();
+    let (mid, half) = bounds(raw);
+    let [light, dark] = match theme {
+        Theme::Candy => [0x9c5f3f, 0x6b3a28],
+        Theme::Playroom => [0xe3bd7c, 0xb98a4c],
+        Theme::Glacier => [0xa9d6e6, 0x6a9fbd],
+        _ => [0xc98a6a, 0x96573f],
+    }
+    .map(rgb);
+    b.poly(&rounded(raw, 7.0), p.line);
+    let inner = rounded(&inset(raw, 4.0), 4.0);
+    b.poly(&inner, darker(dark, 0.25));
+    let rows = (half.y / 13.0).round().max(1.0) as i32;
+    let h = half.y / rows as f32;
+    for r in 0..rows {
+        let n = (half.x / 19.0).round().max(1.0) as i32;
+        let w = half.x / n as f32;
+        let shift = if theme != Theme::Candy && r % 2 == 1 { w } else { 0.0 };
+        for i in 0..=n {
+            let c = mid
+                + v2(-half.x + w * (2 * i + 1) as f32 - shift, -half.y + h * (2 * r + 1) as f32);
+            let one = clip(&rect_points(c, v2(w - 1.8, h - 1.8)), &inner);
+            if one.len() < 3 {
+                continue;
+            }
+            let k = 0.7 * hash(seed + (r * 17 + i) as u32);
+            b.poly(&one, mix(light, dark, k));
+            let shine = rect_points(c - v2(0.0, h - 4.0), v2(w - 4.0, 1.4));
+            let shine = clip(&shine, &inner);
+            if shine.len() > 2 {
+                b.poly(&shine, fade(Color::WHITE, 0.28));
+            }
+        }
+    }
+    b
+}
+
+// ---------------------------------------------------------------- cannons
+
+const CANNON: u32 = 0x3f4a66;
+const BRASS: u32 = 0xffc34a;
+
+/// The barrel, behind whoever sits in it.
+pub fn paint_cannons(b: &mut Brush, glow: &mut Brush, map: &MapDef, fired: &[f32], clock: f32) {
+    for (c, &since) in map.cannons.iter().zip(fired) {
+        let kick = (-since * 7.0).exp() * 15.0;
+        let xf = Xf::new(px(c.pos), c.facing_at(clock)).shift(v2(-kick, 0.0));
+        let ink = rgb(INK);
+        let barrel = [v2(-34.0, -39.0), v2(50.0, -34.0), v2(50.0, 34.0), v2(-34.0, 39.0)];
+        b.poly(&xf.all(&rounded(&inset(&barrel, -5.0), 12.0)), ink);
+        b.poly(&xf.all(&rounded(&barrel, 9.0)), darker(rgb(CANNON), 0.45));
+        // What is left of the wait, as lamps along the barrel that go on one by one.
+        let charge = c.charge_at(clock);
+        for i in 0..4 {
+            let lit = charge > (i as f32 + 0.5) / 4.0;
+            for side in [-1.0, 1.0] {
+                let at = xf.p(v2(-18.0 + i as f32 * 17.0, side * 41.0));
+                b.circle(at, 7.0, ink);
+                b.circle(at, 4.5, if lit { rgb(BRASS) } else { rgb(0x59627c) });
+                if lit {
+                    glow.glow(at, 20.0, fade(rgb(BRASS), 0.4));
+                }
+            }
+        }
+        // Where it points.
+        for i in 0..3 {
+            let k = (clock * 1.3 + i as f32 / 3.0).fract();
+            let tip = 68.0 + k * 44.0;
+            let c = fade(rgb(BRASS), (1.0 - k) * (k * 6.0).min(1.0) * (0.35 + 0.5 * charge));
+            for side in [-1.0, 1.0] {
+                b.line(xf.p(v2(tip - 9.0, side * 12.0)), xf.p(v2(tip, 0.0)), 5.0, c);
+            }
+        }
+        glow.glow(xf.p(v2(52.0, 0.0)), 130.0, fade(rgb(0xffb050), (-since * 6.0).exp()));
+    }
+}
+
+/// The breech and the carriage, in front of them.
+pub fn paint_cannon_fronts(b: &mut Brush, map: &MapDef, fired: &[f32], clock: f32) {
+    for (c, &since) in map.cannons.iter().zip(fired) {
+        let kick = (-since * 7.0).exp() * 15.0;
+        let base = px(c.pos);
+        let xf = Xf::new(base, c.facing_at(clock)).shift(v2(-kick, 0.0));
+        let (ink, steel) = (rgb(INK), rgb(CANNON));
+        let cup = [v2(-36.0, -40.0), v2(2.0, -37.0), v2(-8.0, 0.0), v2(2.0, 37.0), v2(-36.0, 40.0)];
+        b.circle(xf.p(v2(-44.0, 0.0)), 12.0, ink);
+        b.circle(xf.p(v2(-44.0, 0.0)), 8.0, rgb(BRASS));
+        b.poly(&xf.all(&rounded(&inset(&cup, -4.0), 10.0)), ink);
+        b.poly(&xf.all(&rounded(&cup, 9.0)), steel);
+        b.line(xf.p(v2(-24.0, -27.0)), xf.p(v2(-24.0, 27.0)), 5.0, lighter(steel, 0.22));
+        for y in [-1.0, 1.0] {
+            b.line(xf.p(v2(43.0, y * 29.0)), xf.p(v2(43.0, y * 39.0)), 15.0, ink);
+            b.line(xf.p(v2(43.0, y * 30.0)), xf.p(v2(43.0, y * 38.0)), 8.0, rgb(BRASS));
+        }
+        // A star on a wheel.
+        let hub = base + v2(0.0, 26.0);
+        b.circle(hub, 26.0, ink);
+        b.circle(hub, 21.0, rgb(0xc7503f));
+        b.poly(&star_points(hub, 15.0, 6.5, 5, -PI / 2.0), rgb(0xffe6b0));
+    }
+}
+
+// ---------------------------------------------------------------- lasers
+
+pub fn paint_beams(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+    let red = rgb(0xff2f4f);
+    for def in &map.beams {
+        let (from, to) = def.ends_at(clock);
+        let (from, to) = (px(from), px(to));
+        let along = (to - from).normalized_or_zero();
+        let phase = def.phase_at(clock);
+        let warn = match phase {
+            BeamPhase::On(_) => 1.0,
+            BeamPhase::Off(left) => (1.0 - left / BeamDef::WARNING).max(0.0),
+        };
+        if let BeamPhase::On(since) = phase {
+            let snap = 1.0 + 1.4 * (-since * 9.0).exp();
+            let w = BeamDef::HALF * 2.0 * PIXELS_PER_METRE * snap * (1.0 + 0.1 * (t * 47.0).sin());
+            glow.line(from, to, w * 3.6, fade(red, 0.22));
+            glow.line(from, to, w * 2.0, fade(red, 0.4));
+            b.line(from, to, w, red);
+            b.line(from, to, w * 0.42, rgb(0xffe8ea));
+        } else if warn > 0.0 {
+            // Dashes that flicker faster and faster.
+            let on = (warn * warn * 34.0).sin() > -0.35;
+            let len = (to - from).length();
+            let n = (len / 26.0) as i32;
+            for i in 0..n {
+                let at = from + along * ((i as f32 + 0.25) * 26.0);
+                let c = fade(red, if on { 0.35 + 0.5 * warn } else { 0.12 });
+                b.line(at, at + along * 12.0, 3.0 + 2.0 * warn, c);
+            }
+        } else {
+            // Where it will be.
+            b.line(from, to, 1.5, fade(red, 0.16));
+        }
+        for (at, d) in [(from, along), (to, along * -1.0)] {
+            let xf = Xf::new(at, d.y.atan2(d.x));
+            let body = [v2(-16.0, -17.0), v2(8.0, -11.0), v2(8.0, 11.0), v2(-16.0, 17.0)];
+            b.poly(&xf.all(&rounded(&inset(&body, -4.0), 7.0)), rgb(INK));
+            b.poly(&xf.all(&rounded(&body, 5.0)), rgb(0x68738c));
+            b.line(xf.p(v2(-10.0, -9.0)), xf.p(v2(-10.0, 9.0)), 4.0, rgb(0xffcf3f));
+            b.circle(xf.p(v2(6.0, 0.0)), 8.0, rgb(INK));
+            b.circle(xf.p(v2(6.0, 0.0)), 5.5, mix(rgb(0x6a2233), rgb(0xff8a98), warn));
+            glow.glow(xf.p(v2(6.0, 0.0)), 44.0, fade(red, 0.5 * warn));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- magnets
+
+const PULLS: u32 = 0xff5a4d;
+const PUSHES: u32 = 0x4da6ff;
+
+/// The field; behind everything.
+pub fn paint_fields(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+    for m in &map.magnets {
+        let (at, r) = (px(m.pos), m.radius * PIXELS_PER_METRE);
+        let k = m.strength_at(clock) * m.pull.signum();
+        let color = rgb(if k >= 0.0 { PULLS } else { PUSHES });
+        let strong = k.abs();
+        glow.glow(at, r, fade(color, 0.05 + 0.13 * strong));
+        let dashes = (r / 14.0) as i32;
+        for i in 0..dashes {
+            let a = (i as f32 + t * 0.15) * TAU / dashes as f32;
+            b.arc(at, r - 3.0, 4.0, a, a + 0.55 * TAU / dashes as f32, fade(color, 0.45));
+        }
+        // Arrowheads on their way in, or out.
+        for i in 0..24 {
+            let a = i as f32 * TAU / 12.0 + if i >= 12 { TAU / 24.0 } else { 0.0 };
+            let run = (t * 0.55 + if i >= 12 { 0.5 } else { 0.0 }).fract();
+            let reach = if k >= 0.0 { 1.0 - run } else { run };
+            let q = at + dir(a) * (r * (0.17 + 0.78 * reach));
+            let c = fade(color, 0.6 * strong * (run * (1.0 - run) * 4.0));
+            let back = dir(a) * if k >= 0.0 { 10.0 } else { -10.0 };
+            let side = v2(-back.y, back.x) * 0.8;
+            b.line(q, q + back + side, 4.0, c);
+            b.line(q, q + back - side, 4.0, c);
+        }
+    }
+}
+
+/// The thing itself: a horseshoe that trembles, more so just before it changes its mind.
+pub fn paint_magnets(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+    for m in &map.magnets {
+        let k = m.strength_at(clock) * m.pull.signum();
+        let color = mix(rgb(PUSHES), rgb(PULLS), k * 0.5 + 0.5);
+        let tremble = v2((t * 67.0).sin(), (t * 83.0).cos()) * (3.0 * (1.0 - k.abs()));
+        let xf = Xf::at(px(m.pos) + tremble).rotate((t * 1.1).sin() * 0.12);
+        let mut path = vec![v2(-19.0, 25.0), v2(-19.0, -2.0)];
+        path.extend((1..12).map(|i| {
+            let a = PI + PI * i as f32 / 12.0;
+            v2(a.cos() * 19.0, -2.0 + a.sin() * 19.0)
+        }));
+        path.extend([v2(19.0, -2.0), v2(19.0, 25.0)]);
+        let path = xf.all(&path);
+        b.stroke(&path, 25.0, rgb(INK), false);
+        b.stroke(&path, 17.0, color, false);
+        for x in [-19.0, 19.0] {
+            b.line(xf.p(v2(x, 18.0)), xf.p(v2(x, 28.0)), 17.0, rgb(0xeef2f8));
+        }
+        let shine = [v2(-22.0, -6.0), v2(-15.0, -17.0), v2(-5.0, -23.0)];
+        b.polyline(&xf.all(&shine), 3.5, fade(Color::WHITE, 0.7));
+        glow.glow(xf.origin(), 78.0, fade(color, 0.3));
+    }
+}
+
+// ---------------------------------------------------------------- buttons
+
+const PLATES: [u32; 4] = [0xffd23f, 0x5fe3a1, 0xff8fd8, 0x7fb4ff];
+
+/// Of a button and of all that it moves.
+pub fn plate_color(plate: usize) -> Color {
+    rgb(PLATES[plate % PLATES.len()])
+}
+
+pub fn paint_plates(b: &mut Brush, glow: &mut Brush, map: &MapDef, states: &[PlateState]) {
+    for (i, def) in map.plates.iter().enumerate() {
+        let down = states.iter().any(|s| s.index as usize == i && s.down > 0);
+        let color = plate_color(i);
+        let half = px(def.half);
+        let xf = Xf::new(px(def.pos), def.rot);
+        let foot = rect_points(v2(0.0, half.y - 3.0), v2(half.x + 7.0, 5.0));
+        let top = if down { half.y - 9.0 } else { (-half.y).min(half.y - 19.0) };
+        let cap = [
+            v2(-half.x + 6.0, top),
+            v2(half.x - 6.0, top),
+            v2(half.x, half.y - 4.0),
+            v2(-half.x, half.y - 4.0),
+        ];
+        b.poly(&xf.all(&rounded(&inset(&cap, -4.0), 6.0)), rgb(INK));
+        b.poly(&xf.all(&rounded(&cap, 5.0)), if down { lighter(color, 0.35) } else { color });
+        b.poly(&xf.all(&inset(&foot, -4.0)), rgb(INK));
+        b.poly(&xf.all(&foot), rgb(0x5a6478));
+        let shine = [v2(-half.x + 11.0, top + 4.0), v2(half.x - 11.0, top + 4.0)];
+        b.line(xf.p(shine[0]), xf.p(shine[1]), 2.5, fade(Color::WHITE, 0.6));
+        glow.glow(xf.origin(), half.x * 1.5, fade(color, if down { 0.5 } else { 0.12 }));
+    }
+}
+
 // ---------------------------------------------------------------- gadgets
 
 /// What cards leave lying around. `behind` is for what others walk in front of.
@@ -533,15 +778,21 @@ pub fn paint_tongue(b: &mut Brush, from: Vector2, to: Vector2, t: f32) {
 #[derive(Default)]
 pub struct Elements {
     pub portals: Vec<f32>,
+    /// Seconds since each cannon went off.
+    pub cannons: Vec<f32>,
     wet: BTreeMap<PlayerId, bool>,
 }
 
 impl Elements {
     pub fn new(map: &MapDef) -> Self {
-        Self { portals: vec![9.0; map.portals.len()], wet: BTreeMap::new() }
+        Self {
+            portals: vec![9.0; map.portals.len()],
+            cannons: vec![9.0; map.cannons.len()],
+            wet: BTreeMap::new(),
+        }
     }
     pub fn update(&mut self, dt: f32) {
-        self.portals.iter_mut().for_each(|p| *p += dt);
+        self.portals.iter_mut().chain(&mut self.cannons).for_each(|p| *p += dt);
     }
     pub fn used(&mut self, portal: usize) {
         if let Some(p) = self.portals.get_mut(portal) {

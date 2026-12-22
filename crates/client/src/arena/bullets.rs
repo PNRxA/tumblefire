@@ -30,6 +30,10 @@ pub fn kind_color(kind: BulletFlags, owner: Color) -> Color {
         (BulletFlags::SWELLING, 0xff8a8a),
         (BulletFlags::SPLITTING, 0xffe25e),
         (BulletFlags::PIERCING, 0xb9f3ff),
+        (BulletFlags::ARCING, 0xa5b8ff),
+        (BulletFlags::MARKING, 0xfff07a),
+        (BulletFlags::WOBBLY, 0xffd23f),
+        (BulletFlags::KIND, 0xffb3c9),
     ];
     special.iter().find(|s| kind.contains(s.0)).map_or(owner, |s| rgb(s.1))
 }

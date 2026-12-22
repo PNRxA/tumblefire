@@ -23,6 +23,11 @@ pub struct Piece {
     motion: Option<MotionDef>,
     belt: f32,
     crumble: Option<CrumbleDef>,
+    brick: Option<BrickDef>,
+    /// Share of health left, for what can be broken.
+    health: f32,
+    /// Button that moves it, and how.
+    door: Option<(usize, DoorDef)>,
     /// Not there at the moment.
     gone: bool,
     /// Seconds until it falls, or comes back.
@@ -48,6 +53,7 @@ pub struct Terrain {
     pub pieces: Vec<Piece>,
     hazards: Vec<Hazard>,
     pads: Vec<Pad>,
+    plates: Vec<PlateDef>,
     /// Arena half extents in pixels.
     pub half: Vector2,
     /// Stretches of the bottom edge with nothing to stand on: from, to.
@@ -67,6 +73,8 @@ impl Terrain {
                 mesh: if s.crumble.is_some() {
                     let cloud = map.theme == Theme::Cloudtop;
                     elements::crumbling(&outline(&s.shape), cloud, &palette, i as u32 * 77)
+                } else if s.brick.is_some() {
+                    elements::brick(&outline(&s.shape), map.theme, &palette, i as u32 * 77)
                 } else {
                     platform(s, map.theme, &palette, i as u32)
                 },
@@ -75,6 +83,12 @@ impl Terrain {
                 motion: s.motion,
                 belt: s.belt,
                 crumble: s.crumble,
+                brick: s.brick,
+                health: 1.0,
+                door: map.plates.iter().enumerate().find_map(|(k, plate)| {
+                    let door = plate.doors.iter().find(|d| d.piece as usize == i)?;
+                    Some((k, door.clone()))
+                }),
                 gone: false,
                 left: None,
                 xf: Xf::new(px(s.pos), s.rot),
@@ -96,6 +110,7 @@ impl Terrain {
             pieces,
             hazards,
             pads: map.bounce_pads.iter().map(pad).collect(),
+            plates: map.plates.clone(),
             half,
             pits: vec![],
         };
@@ -110,7 +125,7 @@ impl Terrain {
         while x < self.half.x {
             let covered = (0..8).any(|k| {
                 let p = v2(x, self.half.y - 6.0 - k as f32 * 24.0);
-                self.pieces.iter().any(|s| s.motion.is_none() && s.distance(p).0 < 4.0)
+                self.pieces.iter().any(|s| s.still() && s.distance(p).0 < 4.0)
                     || self.hazards.iter().any(|h| {
                         let local = Xf::new(v2(0.0, 0.0), -h.def.rot).p(p - px(h.def.pos));
                         distance_to(&h.outline, local).0 < 4.0
@@ -129,7 +144,28 @@ impl Terrain {
     }
 
     /// `t` is the map's motion clock.
-    pub fn update(&mut self, t: f32, crumbles: &[CrumbleState], dt: f32) {
+    pub fn update(
+        &mut self,
+        t: f32,
+        crumbles: &[CrumbleState],
+        plates: &[PlateState],
+        bricks: &[BrickState],
+        dt: f32,
+    ) {
+        for (i, p) in self.pieces.iter_mut().enumerate() {
+            if let Some(def) = p.brick {
+                let state = bricks.iter().find(|b| b.index as usize == i);
+                p.health = state.map_or(1.0, |s| s.hp.get());
+                p.gone = p.health <= 0.0;
+                let left = state.map(|s| s.ticks as f32 * tumblefire_core::DT);
+                p.left = left.filter(|_| p.gone && def.back > 0.0);
+            }
+            if let Some((k, door)) = &p.door {
+                let open = plates.iter().find(|s| s.index as usize == *k);
+                let open = open.map_or(0.0, |s| s.open as f32);
+                p.xf = Xf::new(px(p.pos + self.plates[*k].shift(door, open)), p.rot);
+            }
+        }
         for (i, p) in self.pieces.iter_mut().enumerate().filter(|(_, p)| p.crumble.is_some()) {
             let state = crumbles.iter().find(|c| c.index as usize == i);
             p.gone = state.is_some_and(|s| s.gone);
@@ -160,8 +196,7 @@ impl Terrain {
 
     /// Outlines of the platforms that never move.
     pub fn still(&self) -> impl Iterator<Item = Vec<Vector2>> {
-        let still = |p: &&Piece| p.motion.is_none() && p.crumble.is_none();
-        self.pieces.iter().filter(still).map(|p| p.xf.all(&p.outline))
+        self.pieces.iter().filter(|p| p.still()).map(|p| p.xf.all(&p.outline))
     }
 
     /// Pieces within `reach`: index, closest surface point, its normal, and distance.
@@ -211,7 +246,9 @@ impl Terrain {
         for p in &self.pieces {
             if p.motion.is_some() {
                 self.paint_rail(p, shadow);
-            } else if p.crumble.is_none() {
+            } else if let Some((k, door)) = &p.door {
+                self.paint_wire(*k, p, door, shadow);
+            } else if p.still() {
                 p.paint(shadow, b);
             }
         }
@@ -226,11 +263,41 @@ impl Terrain {
         for p in &self.pieces {
             if p.crumble.is_some() {
                 p.paint_crumbling(shadow, b, self.palette.cap_light, t);
+            } else if p.brick.is_some() {
+                p.paint_brick(shadow, b, &self.palette);
             } else if p.motion.is_some() {
                 p.paint(shadow, b);
+            } else if let Some((k, _)) = &p.door {
+                p.paint(shadow, b);
+                // The same lamp as on its button.
+                let at = p.xf.origin();
+                b.circle(at, 9.0, self.palette.line);
+                b.circle(at, 6.0, elements::plate_color(*k));
             }
             if p.belt != 0.0 {
                 elements::paint_belt(b, &p.outline, &p.xf, p.belt, self.palette.line, t);
+            }
+        }
+    }
+
+    /// Shows which button moves what, and where to.
+    fn paint_wire(&self, k: usize, p: &Piece, door: &DoorDef, b: &mut Brush) {
+        let c = fade(elements::plate_color(k), 0.4);
+        let (from, shut) = (px(self.plates[k].pos), px(p.pos));
+        // Along the walls, as electricians like it.
+        let corner = v2(shut.x, from.y);
+        for (a, z) in [(from, corner), (corner, shut)] {
+            let n = ((z - a).length() / 20.0) as i32;
+            for i in 0..n {
+                b.circle(a + (z - a) * (i as f32 / n as f32), 2.5, c);
+            }
+        }
+        let open = Xf::new(px(p.pos + door.offset), p.rot).all(&inset(&p.outline, 3.0));
+        for (i, &a) in open.iter().enumerate() {
+            let z = open[(i + 1) % open.len()];
+            let n = ((z - a).length() / 24.0).ceil().max(1.0) as i32;
+            for j in 0..n {
+                b.circle(a + (z - a) * (j as f32 / n as f32), 2.0, c);
             }
         }
     }
@@ -358,21 +425,54 @@ impl Piece {
     pub fn local_outline(&self) -> &[Vector2] {
         &self.outline
     }
+    /// Always in the same place, and always there.
+    fn still(&self) -> bool {
+        self.motion.is_none()
+            && self.crumble.is_none()
+            && self.brick.is_none()
+            && self.door.is_none()
+    }
+    /// Cracks more and more, and leaves a dotted outline if it will be back.
+    fn paint_brick(&self, shadow: &mut Brush, b: &mut Brush, p: &Palette) {
+        if self.gone {
+            if let (Some(left), Some(def)) = (self.left, self.brick) {
+                self.paint_outline(b, p.cap_light, 1.0 - left / def.back);
+            }
+            return;
+        }
+        self.paint(shadow, b);
+        let (mid, half) = bounds(&self.outline);
+        let hurt = 1.0 - self.health;
+        let seed = (self.pos.x * 31.0 + self.pos.y * 17.0).to_bits();
+        for i in 0..(hurt * 7.0).ceil() as u32 {
+            // From somewhere at the edge towards the middle, in zigzag.
+            let a = hash(seed ^ i) * TAU;
+            let from = mid + v2(a.cos() * half.x, a.sin() * half.y) * 0.95;
+            let to = mid + v2(hash(seed ^ (i + 50)) - 0.5, hash(seed ^ (i + 70)) - 0.5) * half;
+            let across = v2(-(to - from).y, (to - from).x) * 0.18;
+            let path =
+                [from, from + (to - from) * 0.35 + across, from + (to - from) * 0.7 - across, to];
+            b.polyline(&self.xf.all(&path), 2.5 + 2.0 * hurt, p.line);
+        }
+    }
+    /// Dots that get bigger towards the time when it is back, `k` = 1.
+    fn paint_outline(&self, b: &mut Brush, line: Color, k: f32) {
+        let k = k.clamp(0.0, 1.0);
+        let world = self.xf.all(&inset(&self.outline, 3.0));
+        for (i, &a) in world.iter().enumerate() {
+            let z = world[(i + 1) % world.len()];
+            let n = ((z - a).length() / 16.0).ceil().max(1.0) as i32;
+            for j in 0..n {
+                let at = a + (z - a) * (j as f32 / n as f32);
+                b.circle(at, 1.5 + 2.5 * k * k, fade(line, 0.25 + 0.45 * k * k));
+            }
+        }
+    }
     /// Shakes before it goes, and leaves a dotted outline that fills up until it is back.
     fn paint_crumbling(&self, shadow: &mut Brush, b: &mut Brush, line: Color, t: f32) {
         let Some(def) = self.crumble else { return };
         if self.gone {
-            let k = 1.0 - (self.left.unwrap_or(0.0) / def.gone.max(0.1)).clamp(0.0, 1.0);
-            let world = self.xf.all(&inset(&self.outline, 3.0));
-            for (i, &a) in world.iter().enumerate() {
-                let z = world[(i + 1) % world.len()];
-                let n = ((z - a).length() / 16.0).ceil().max(1.0) as i32;
-                for j in 0..n {
-                    let at = a + (z - a) * (j as f32 / n as f32);
-                    b.circle(at, 1.5 + 2.5 * k * k, fade(line, 0.25 + 0.45 * k * k));
-                }
-            }
-            return;
+            return self.paint_outline(b, line, 1.0 - self.left.unwrap_or(0.0) / def.gone.max(0.1));
         }
         let Some(left) = self.left else { return self.paint(shadow, b) };
         let k = 1.0 - (left / def.delay.max(0.1)).clamp(0.0, 1.0);
@@ -465,7 +565,10 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
             continue;
         }
         b.poly(&strip(LINE + thick), cap);
-        if !matches!(theme, Theme::Foundry | Theme::Orbit) && !ball && deep > 40.0 {
+        if !matches!(theme, Theme::Foundry | Theme::Orbit | Theme::Carnival | Theme::Playroom)
+            && !ball
+            && deep > 40.0
+        {
             // scalloped lower edge
             let count = (len / 27.0) as i32;
             for k in 0..count {
@@ -547,6 +650,62 @@ fn details(
         return;
     }
     match theme {
+        Theme::Carnival => {
+            // Slanted stripes, like everything there.
+            let mut x = -half.x - half.y;
+            while x < half.x + half.y {
+                let bar = [
+                    v2(x + half.y, -half.y),
+                    v2(x + half.y + 15.0, -half.y),
+                    v2(x - half.y + 15.0, half.y),
+                    v2(x - half.y, half.y),
+                ];
+                b.poly(&clip(&bar.map(|q| q + mid), inner), fade(rgb(0xf0c9a0), 0.2));
+                x += 34.0;
+            }
+        }
+        Theme::Candy => {
+            // Chocolate with cream in it, and sprinkles.
+            let cream = rect_points(mid + v2(0.0, half.y * 0.25), v2(half.x, half.y * 0.13));
+            b.poly(&clip(&cream, inner), fade(rgb(0xffe6d0), 0.75));
+            for i in 0..amount {
+                let q = at(i);
+                if room(q) > 9.0 {
+                    let c = rgb([0xff8fb8, 0x8ff0d0, 0xffe28a, 0xa9c8ff][i as usize % 4]);
+                    let d = dir(hash(i + 3) * PI) * 4.5;
+                    b.line(q - d, q + d, 4.0, fade(c, 0.75));
+                }
+            }
+        }
+        Theme::Playroom => {
+            // Building blocks: joints, with a stud of its own colour in each.
+            let n = (half.x / 34.0).round().max(1.0) as i32;
+            let hues = [0xc8504a, 0x3f74b8, 0x4a9a5c, 0xd9a03a];
+            let cell = half.x / n as f32;
+            for i in 0..n {
+                let x = mid.x - half.x + cell * (2 * i + 1) as f32;
+                let hue = rgb(hues[((hash(seed * 31 + i as u32) * 4.0) as usize).min(3)]);
+                let block = rect_points(v2(x, mid.y), v2(cell - 1.5, half.y));
+                let block = clip(&block, inner);
+                b.poly_with(&block, |q| {
+                    darker(hue, 0.12 + 0.3 * ((q.y - mid.y) / half.y * 0.5 + 0.5))
+                });
+                if half.y > 26.0 {
+                    let r = (cell * 0.45).min(half.y * 0.4);
+                    b.ring(v2(x, mid.y), r, 4.0, fade(Color::WHITE, 0.14));
+                }
+            }
+        }
+        Theme::Fungus => {
+            for i in 0..amount {
+                let q = at(i);
+                let r = 3.0 + 6.0 * hash(i * 3 + seed);
+                if room(q) > r + 5.0 {
+                    let glow = hash(i + seed + 5) > 0.72;
+                    b.circle(q, r, if glow { fade(p.cap, 0.5) } else { fade(dark, 0.7) });
+                }
+            }
+        }
         Theme::Foundry | Theme::Orbit => {
             let panels = (half.x / 75.0).round().max(1.0) as i32;
             for i in 1..panels {
@@ -695,6 +854,53 @@ fn growth(
                 b.line(foot - up * 2.0, foot + up * 9.0, 6.0, p.line);
                 b.circle(foot + up * 10.0, 6.0, p.line);
                 b.circle(foot + up * 10.0, 4.0, p.accent);
+            }
+        }
+        Theme::Carnival => {
+            // Lamps along the edge.
+            for k in 0..(len / 44.0) as u32 {
+                let q = a + u * (22.0 + k as f32 * 44.0) + up * -9.0;
+                b.circle(q, 5.0, p.line);
+                b.circle(q, 3.4, rgb([0xfff3c0, 0xff8f7a][k as usize % 2]));
+            }
+        }
+        Theme::Candy => {
+            for k in 0..(len / 130.0) as u32 {
+                if hash(seed + k * 5) < 0.4 {
+                    continue;
+                }
+                // a gumdrop
+                let q = a + u * (18.0 + (len - 36.0) * hash(seed + k * 3));
+                let c = rgb([0xff7fae, 0x7fe0c0, 0xffcf6a][(k + seed) as usize % 3]);
+                b.circle(q + up * 3.0, 11.0, p.line);
+                b.circle(q + up * 3.0, 8.0, c);
+                b.circle(q + up * 6.0 - u * 2.5, 2.2, fade(Color::WHITE, 0.8));
+            }
+        }
+        Theme::Fungus => {
+            for k in 0..(len / 74.0) as u32 {
+                let foot = a + u * (14.0 + (len - 28.0) * hash(seed + k * 3)) - up * 2.0;
+                let (h, r) = (8.0 + 16.0 * hash(seed + k), 7.0 + 5.0 * hash(seed + k + 9));
+                let c = if k % 2 == 0 { p.accent } else { p.cap_light };
+                let top = foot + up * h;
+                b.line(foot, top, 4.0, rgb(0xcfd8d0));
+                let hat: Vec<_> = (0..=8)
+                    .map(|i| i as f32 / 8.0 * PI)
+                    .map(|w| top + u * (w.cos() * r) + up * (w.sin() * r * 0.8))
+                    .collect();
+                b.poly(&inset(&hat, -2.5), p.line);
+                b.poly(&hat, c);
+                b.circle(top + up * r * 0.4, 1.8, Color::WHITE);
+            }
+        }
+        Theme::Playroom => {
+            // Studs, to put the next block on.
+            for k in 0..(len / 68.0) as u32 {
+                let q = a + u * (34.0 + k as f32 * 68.0);
+                let stud =
+                    [q - u * 13.0, q + u * 13.0, q + u * 11.0 + up * 6.0, q - u * 11.0 + up * 6.0];
+                b.poly(&stud, p.line);
+                b.line(q - u * 9.0 + up * 1.5, q + u * 9.0 + up * 1.5, 5.0, p.cap);
             }
         }
         _ => {}
@@ -931,7 +1137,7 @@ mod tests {
         let (piece, surface, normal) = t.solid(at).unwrap();
         assert!(piece == 1 && normal.y < -0.9);
         assert!((surface.y + 30.0).abs() < 0.01);
-        t.update(1.0, &[], 0.016);
+        t.update(1.0, &[], &[], &[], 0.016);
         assert!(t.solid(at).is_none());
         assert_eq!(t.solid(v2(240.0, 0.0)).map(|s| s.0), Some(1));
     }

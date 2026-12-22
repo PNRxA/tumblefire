@@ -80,7 +80,8 @@ impl Arena {
                 if amount == 0 {
                     return;
                 }
-                let lasting = matches!(kind, DamageKind::Poison | DamageKind::Fire);
+                let lasting =
+                    matches!(kind, DamageKind::Poison | DamageKind::Fire | DamageKind::Toll);
                 if let Some(blob) = self.blobs.get_mut(&id) {
                     if lasting {
                         blob.flash = blob.flash.max(0.35);
@@ -93,6 +94,11 @@ impl Arena {
                     DamageKind::Lava | DamageKind::Fire => effects::burn(ps, at, r),
                     DamageKind::Poison => effects::impact_flavour(ps, at, BulletFlags::POISON),
                     DamageKind::SuddenDeath => effects::sparks(ps, at, angle.get(), rgb(DANGER), 8),
+                    DamageKind::Laser => {
+                        effects::burn(ps, at, r);
+                        effects::sparks(ps, at, angle.get(), rgb(0xff5a78), 9);
+                    }
+                    DamageKind::Toll => effects::sparks(ps, at, angle.get(), color(id), 3),
                     _ => effects::hit_blob(ps, at, angle.get(), color(id), amount as f32),
                 }
                 self.tags.amount(id, at - v2(0.0, r + 6.0), amount as u32, false);
@@ -314,6 +320,47 @@ impl Arena {
             &GameEvent::PropPrimed { id, ticks } => {
                 self.props.prime(id, ticks as f32 * tumblefire_core::DT);
             }
+
+            &GameEvent::CannonFired { cannon, id } => {
+                let i = cannon as usize;
+                let Some(def) = view.map.def.cannons.get(i) else { return };
+                if let Some(since) = self.elements.cannons.get_mut(i) {
+                    *since = 0.0;
+                }
+                let a = def.facing_at(view.map.time_at(view.shown_tick()));
+                let mouth = px(def.pos) + dir(a) * 56.0;
+                effects::muzzle(ps, mouth, a, rgb(0xffb050), 6, true);
+                effects::dust(ps, mouth, Color::WHITE, 1.0);
+                if let Some(blob) = id.and_then(|id| self.blobs.get_mut(&id)) {
+                    blob.jumped();
+                }
+                self.shake.add(if id.is_some_and(own) { 0.4 } else { 0.12 });
+            }
+            &GameEvent::PlateSwitched { plate, down } => {
+                if let Some(def) = view.map.def.plates.get(plate as usize) {
+                    let c = elements::plate_color(plate as usize);
+                    effects::sparks(ps, px(def.pos), -1.57, c, if down { 8 } else { 3 });
+                }
+            }
+            &GameEvent::BrickBroken { index, .. } => {
+                if let Some((mid, half)) = elements::extent(&self.terrain, index as usize) {
+                    let bits = if view.map.def.theme == Theme::Candy {
+                        [rgb(0x9c5f3f), rgb(0x6b3a28)]
+                    } else {
+                        [rgb(0xc98a6a), rgb(0x96573f)]
+                    };
+                    effects::debris(ps, mid, half, 0.0, bits);
+                    effects::dust(ps, mid, dust, 0.5);
+                    self.shake.add(0.1);
+                }
+            }
+            &GameEvent::BrickBack { index } => {
+                if let Some((mid, _)) = elements::extent(&self.terrain, index as usize) {
+                    effects::spawn(ps, mid, self.terrain.palette.cap_light);
+                }
+            }
+            &GameEvent::Arced { from, to } => effects::arc(ps, px(from.get()), px(to.get())),
+            &GameEvent::Slipped { pos, .. } => effects::suds(ps, px(pos.get())),
 
             GameEvent::PlayerJoined(_)
             | GameEvent::RosterUpdated(_)
