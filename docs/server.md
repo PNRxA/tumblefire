@@ -1,10 +1,23 @@
 # Running a server
 
+Players connect to it with a websocket on one TCP port. Take a build from the
+[releases page](https://github.com/PNRxA/tumblefire/releases), or use the container image, or
+build it yourself:
+
 ```sh
-cargo run --release -p tumblefire-server -- --port 7777
+./tumblefire-server --port 7777
 # or
+docker run -d --restart unless-stopped -p 7777:7777 ghcr.io/pnrxa/tumblefire-server
+# or, from the source
+cargo run --release -p tumblefire-server -- --port 7777
 docker build -t tumblefire-server . && docker run --rm -p 7777:7777 tumblefire-server
 ```
+
+Then open the port in the firewall (and forward it, behind a home router), and tell everybody to
+enter `ws://<your address>:7777` as the server in the game's settings. Clients and server should
+be of the same version; a server turns away clients with a different protocol.
+
+The image is for x86_64. On other machines, build it there.
 
 | Flag | Environment | Default | |
 |---|---|---|---|
@@ -43,11 +56,6 @@ location / {
 }
 ```
 
-## Trying it out
+Players then enter `wss://play.example.com`, without a port.
 
-```sh
-# Two headless players for a minute, optionally in a certain room.
-cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 2 [CODE]
-# Bots against bots at full speed, with statistics: 4 bots, 30 simulated minutes, seed 1.
-cargo run --release -p tumblefire-core --example botlab -- 4 30 1
-```
+Headless test players: see [development.md](development.md#checks).

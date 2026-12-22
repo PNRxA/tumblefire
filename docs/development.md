@@ -1,0 +1,60 @@
+# Development
+
+You need Rust 1.97 or newer with edition 2024, and [Godot 4.7](https://godotengine.org/download)
+(the standard build, not .NET) as `godot` in `PATH`, or its path in `GODOT`.
+
+```sh
+scripts/build.sh                                      # everything, and register the extension
+scripts/run-client.sh --local                         # offline against bots
+scripts/run-server.sh --port 7777                     # dedicated server
+scripts/run-client.sh --connect=ws://127.0.0.1:7777 --name=Ada
+```
+
+Run `build.sh` again after changing Rust code. To make a standalone game, see
+[releasing.md](releasing.md#exporting-locally).
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+None of these need Godot. `cargo test -p tumblefire-core` covers codec, simulation and room logic;
+`cargo test -p tumblefire-server` plays over real sockets.
+
+```sh
+# Two headless players for a minute, optionally in a certain room.
+cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 2 [CODE]
+# Bots against bots at full speed, with statistics: 4 bots, 30 simulated minutes, seed 1.
+cargo run --release -p tumblefire-core --example botlab -- 4 30 1
+```
+
+## Client options
+
+They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --local`.
+
+| Option | |
+|---|---|
+| (none) | main menu |
+| `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
+| `--local` | straight into an offline game |
+| `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `pause` or `scoreboard` |
+| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
+| `--name=...`, `--room=CODE` | player name; join a specific room |
+| `--autoplay` | let a bot play for you |
+| `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
+| `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
+| `--quit-after=<s>` | quit after this long |
+
+`scripts/screenshot.sh out.png [client options]` takes a screenshot on a virtual display (needs
+`xvfb`).
+
+## Sounds
+
+The finished files are committed; you need nothing to play or build with them. To change or add
+some, edit `tools/audio/manifest.json` and run `python3 tools/audio/generate.py`, which needs
+ffmpeg and an [ElevenLabs](https://elevenlabs.io) API key in `ELEVENLABS_API_KEY`. Details:
+[tools/audio/README.md](../tools/audio/README.md).

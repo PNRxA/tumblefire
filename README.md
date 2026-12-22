@@ -1,68 +1,105 @@
-# Tumblefire
+<p align="center"><img src="docs/screenshots/menu.jpg" alt="Tumblefire's main menu" width="840"></p>
 
-A physics-based party arena shooter for 2-8 blobs, with upgrade cards between rounds and drop-in
-multiplayer. Rust server, Rust ([gdext](https://github.com/godot-rust/gdext)) + Godot 4.7 client.
+**Tumblefire** is a physics-based party arena shooter. Two to eight round fellows with guns roll,
+jump and shoot each other off seesaws, rope bridges and windmills. Whoever loses a round picks an
+upgrade card, so the losers get steadily more ridiculous until somebody has won five rounds.
 
-## Run it
+- **Everything is physical.** Crates, barrels, boulders and bridges can be shot, shoved, dropped on
+  people and blown up. Recoil moves you. So does everyone else.
+- **[52 cards](docs/cards.md)** that stack and combine: homing chewing gum, boomerang shotguns, a
+  gun that is mostly an engine.
+- **[8 maps](docs/maps.md)**, from lava lakes to a pinball table.
+- **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
+  seats and make room when people arrive.
+- **Online or offline**, on Linux, Windows and macOS, with mouse and keyboard or a gamepad.
 
-Needs Rust (edition 2024) and Godot 4.7 as `godot` in `PATH` (or set `GODOT`).
-
-```sh
-scripts/build.sh                                      # everything, and register the extension
-scripts/run-client.sh --local                         # offline against bots
-scripts/run-server.sh --port 7777                     # dedicated server
-scripts/run-client.sh --connect=ws://127.0.0.1:7777 --name=Ada
-```
-
-A/D or arrows roll, W/Space jumps (also off walls), mouse aims, left button fires, right button
-pulses, R reloads, 1-4 emote, Tab shows the scores, Esc pauses. Gamepads work too; see the settings page.
-
-| Client option | |
+| | |
 |---|---|
-| (none) | main menu |
-| `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
-| `--local` | straight into an offline game |
-| `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `pause` or `scoreboard` |
-| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
-| `--name=...`, `--room=CODE` | player name; join a specific room |
-| `--autoplay` | let a bot play for you |
-| `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
-| `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
-| `--quit-after=<s>` | quit after this long |
+| ![A fight on Hot Crossing](docs/screenshots/hot-crossing.jpg) | ![Choosing a card](docs/screenshots/card-pick.jpg) |
+| ![Six blobs, many explosions](docs/screenshots/chaos.jpg) | ![The podium](docs/screenshots/match-end.jpg) |
 
-`scripts/screenshot.sh out.png [client options]` does this on a virtual display (needs `xvfb`).
+## Get it
 
-Hosting, Docker, TLS: [docs/server.md](docs/server.md).
+Download the zip for your system from the
+**[releases page](https://github.com/PNRxA/tumblefire/releases)**, unpack it, and start it.
 
-## How it fits together
+| System | Start | First time |
+|---|---|---|
+| Windows x86_64 | `tumblefire.exe` | SmartScreen warns, as the game is not signed: *More info*, *Run anyway* |
+| macOS 11+ (Apple silicon and Intel) | `Tumblefire.app` | right-click, *Open*, or allow it in *System Settings > Privacy & Security*. If it is "damaged": `xattr -dr com.apple.quarantine Tumblefire.app` |
+| Linux x86_64 | `./tumblefire.x86_64` | needs OpenGL 3.3 and glibc 2.35 (Ubuntu 22.04, Debian 12) |
 
-```
-crates/core     protocol, simulation, rooms, cards, maps - no networking, no engine
-crates/server   websocket transport: one task per connection, one per room
-crates/client   Godot extension: input, interpolation, drawing
-godot/          Godot project; the extension library is copied to godot/bin/ by build.sh
-```
+Newer, unreleased builds are attached to the runs of the
+[Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) (needs a
+GitHub login). Or [build it yourself](#build-it).
 
-The server is authoritative. `core::room::Room` takes `ClientMsg`s, steps at 60 Hz, and yields a
-reliable, ordered outbox per member plus snapshots (30 Hz). The server puts these on a websocket;
-offline play calls the same `Room` inside the client. The client shows the arena 100 ms in the
-past, interpolating between snapshots and applying each event when its tick is shown.
+## Controls
 
-- **Protocol**: `crates/core/src/protocol/`. One postcard-encoded message per binary frame. The
-  rules are at the top of `mod.rs`. Bump `PROTOCOL_VERSION` with any change to those types.
-- **Units**: metres, seconds, radians; y points down; the 32 x 18 m arena is centred on the origin
-  (60 px per metre at 1920x1080).
-- **Cards** are entries in `cards::CARDS` that modify `stats::Stats`, the only thing the
-  simulation reads. **Maps** are `MapDef` data in `maps.rs`, sent to clients in full.
+| | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Roll | A / D or arrows | left stick |
+| Jump, wall jump | W, Up or Space | A or LB |
+| Fast fall, drop through ledges | S or Down | left stick down |
+| Aim | mouse | right stick |
+| Fire | left button | RT |
+| Pulse: shoves blobs and props, deflects bullets | right button | LT or RB |
+| Reload | R | X |
+| Pick a card | click, or 1 2 3 | left stick or d-pad, then A |
+| Emotes | 1 2 3 4 | d-pad |
+| Scores | Tab | View / Back |
+| Pause | Esc | Menu / Start |
 
-## Develop
+## Rules
+
+- **A round** ends when at most one blob is left; that one scores. Leaving the arena counts as
+  leaving life. The first to win **five** rounds wins the match, and the next one starts by itself.
+- **Cards**: after each round, everybody but its winner chooses one of three. They last until the
+  end of the match.
+- **Sudden death**: after 40 seconds, the arena closes in.
+- **Late?** You drop in from the sky, unless the round is nearly over. If the others have cards
+  already, you get to choose as many as they have (the median, to be exact), in the middle of the
+  fight if you like.
+- **Bots** fill rooms up to three players by default. The host of a room changes that in the pause
+  menu, down to none.
+
+## Play online
+
+Somebody has to run a server; there is no official one. Enter its address under **Settings >
+Server**, such as `ws://203.0.113.5:7777` or `wss://play.example.com`. Then:
+
+- **Quick Play** joins the fullest public room, or opens one.
+- **New Room** opens a private one. Give friends the code shown in the pause menu.
+- **Join Code** gets them in.
+
+To run a server, take `tumblefire-server` from the releases page, or Docker:
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets
-cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 5 2   # headless clients
+./tumblefire-server --port 7777
+docker run -d -p 7777:7777 ghcr.io/pnrxa/tumblefire-server
 ```
 
-Without Godot: `cargo test -p tumblefire-core` covers codec, simulation and room logic;
-`cargo test -p tumblefire-server` plays over real sockets.
+It is a single program with no state and little appetite. Options, deployment and TLS for `wss://`:
+**[docs/server.md](docs/server.md)**.
+
+## Build it
+
+With Rust 1.97+ and Godot 4.7 as `godot` in `PATH`:
+
+```sh
+scripts/build.sh                   # build everything, set up the Godot project
+scripts/run-client.sh --local      # play against bots
+scripts/run-server.sh              # or run a server
+```
+
+The game is a Rust workspace: `crates/core` is the entire game without graphics or network,
+`crates/server` puts it on websockets, and `crates/client` draws it, as a Godot extension written
+with [godot-rust](https://github.com/godot-rust/gdext).
+
+| | |
+|---|---|
+| [docs/development.md](docs/development.md) | setup, checks, client options, screenshots, sounds |
+| [docs/architecture.md](docs/architecture.md) | how it works, how to add cards and maps |
+| [docs/server.md](docs/server.md) | hosting |
+| [docs/releasing.md](docs/releasing.md) | exports, CI, cutting a release |
+| [docs/cards.md](docs/cards.md), [docs/maps.md](docs/maps.md) | what is in the game |
+| [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) | third-party notices |

@@ -243,7 +243,7 @@ jobs:
           sleep 2
           # A websocket handshake; the connection then stays open until curl gives up.
           curl -si --max-time 3 -H "Connection: Upgrade" -H "Upgrade: websocket" \
-            -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dHVtYmxlZmlyZS1pcy1vawo=" \
+            -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
             http://127.0.0.1:7777/ | tee answer.txt || true
           docker logs server
           docker stop server

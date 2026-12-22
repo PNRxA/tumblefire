@@ -16,7 +16,10 @@ crates = [p for p in json.loads(run("metadata", "--locked", "--format-version", 
           if p["source"] and (p["name"], "v" + p["version"]) in used]
 
 texts = {}
-print("Tumblefire contains the following Rust crates. The texts of their licences follow.\n")
+print("""Tumblefire contains the following Rust crates. The texts of their licences follow, as far as the
+crates come with them. The source of every crate, including those under the MPL-2.0
+(https://mozilla.org/MPL/2.0/), is unmodified and available at the address next to it.
+""")
 for p in sorted(crates, key=lambda p: p["name"]):
     print(f"{p['name']} {p['version']}: {p['license'] or 'see below'}  {p['repository'] or ''}")
     for f in sorted(pathlib.Path(p["manifest_path"]).parent.iterdir()):
