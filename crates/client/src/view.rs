@@ -30,7 +30,8 @@ const SLOW_SECONDS: f64 = 0.5;
 const CATCH_UP: f64 = 0.6;
 
 pub struct View {
-    pub you: PlayerId,
+    /// Whoever plays on this machine, in the order of their seats.
+    pub locals: Vec<PlayerId>,
     pub room: RoomInfo,
     pub map: MapInstance,
     pub roster: BTreeMap<PlayerId, RosterEntry>,
@@ -115,7 +116,7 @@ pub struct Frame {
     pub tick: f64,
     /// When the parts that are known in advance are: moving platforms and hazards.
     pub present: f64,
-    /// When the local player's blob is.
+    /// When the blob of the (last) local player is.
     pub own_tick: f64,
     /// Sudden death progress, 0..=1.
     pub closing: f32,
@@ -155,7 +156,7 @@ pub struct PropView {
 impl View {
     pub fn new(w: Welcome) -> Self {
         let mut view = Self {
-            you: w.you,
+            locals: vec![w.you],
             room: w.room,
             map: w.map,
             roster: w.roster.into_iter().map(|r| (r.id, r)).collect(),
@@ -180,6 +181,15 @@ impl View {
         view.index_props();
         view.prop_defs.extend(w.extra_props);
         view
+    }
+
+    pub fn is_local(&self, id: PlayerId) -> bool {
+        self.locals.contains(&id)
+    }
+
+    /// The moment being shown, in ticks.
+    pub fn shown_tick(&self) -> f64 {
+        self.render_tick
     }
 
     fn index_props(&mut self) {
@@ -560,7 +570,7 @@ mod tests {
     #[test]
     fn events_wait_for_their_tick() {
         let mut v = view();
-        let left = GameEvent::PlayerLeft { id: v.you };
+        let left = GameEvent::PlayerLeft { id: v.locals[0] };
         v.push_events(EventBatch { tick: 60, events: vec![left.clone()] });
         v.push_snapshot(snapshot(58, 0.0));
         assert!(v.advance(0.0, None).is_empty());

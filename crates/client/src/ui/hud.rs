@@ -3,6 +3,7 @@
 
 use super::blob::{self, Pose, blob};
 use super::cards;
+use super::couch;
 use super::icons::{damage_glyph, glyph, star};
 use super::kit::*;
 use super::state::{BannerKind, HudState, REVEAL_LIFE, ToastKind, Who, stacks};
@@ -63,14 +64,23 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         reveals(pen, hud);
         kill_feed(pen, hud);
     }
-    toasts(pen, hud);
-    room_chip(pen, s, hud);
+    if !(choosing && hud.couch()) {
+        toasts(pen, hud);
+        room_chip(pen, s, hud);
+    }
     if waiting {
         waiting_view(pen, hud);
     } else if choosing {
+        if hud.couch() {
+            couch::picks(pen, s, hud);
+        }
         picking_status(pen, hud);
     } else {
-        status(pen, hud);
+        if s.couch() {
+            couch::panels(pen, s, hud);
+        } else {
+            status(pen, hud);
+        }
         notices(pen, s, hud);
         banner(pen, hud);
     }
@@ -90,7 +100,7 @@ fn strip(pen: &mut Pen, hud: &HudState) {
 }
 
 fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool) {
-    let you = r.id == hud.you;
+    let you = hud.is_local(r.id);
     let color = blob::player_color(r.look);
     let match_point = hud.match_point(r);
     let (pos, size) = (area.position, area.size);
@@ -109,6 +119,9 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     }
     let pose = Pose { dead, ..Default::default() };
     blob(pen, pos + v2(34.0, 34.0), 21.0, r.look, pose);
+    if let Some(slot) = seat_of(hud, r.id) {
+        couch::badge(pen, pos + v2(17.0, 53.0), slot, color, 14.0);
+    }
 
     let x = pos.x + 64.0;
     let tag = r.bot as u8 as f32 * 36.0;
@@ -150,6 +163,11 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     }
 }
 
+/// The seat of a local player, if there are several.
+fn seat_of(hud: &HudState, id: PlayerId) -> Option<usize> {
+    hud.locals.iter().find(|l| l.id == id && hud.couch()).map(|l| l.slot)
+}
+
 /// What people just picked, hanging below their entry.
 fn reveals(pen: &mut Pen, hud: &HudState) {
     for reveal in &hud.reveals {
@@ -182,7 +200,7 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
         let (dx, alpha) = come_and_go(k.age as f32, 6.0 - k.age as f32, 120.0);
         let y = 152.0 + i as f32 * 46.0;
         let style = display(21.0, rgb(CREAM)).left();
-        let involved = |w: &Who| w.id == hud.you;
+        let involved = |w: &Who| hud.is_local(w.id);
         let mine = involved(&k.victim) || k.killer.as_ref().is_some_and(involved);
         let victim_w = pen.width(&k.victim.name, style);
         let killer_w = k.killer.as_ref().map_or(0.0, |w| pen.width(&w.name, style) + 42.0);
@@ -254,6 +272,30 @@ fn toasts(pen: &mut Pen, hud: &HudState) {
 // ---------------------------------------------------------------- corners
 
 fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
+    // Between fights, tell whoever is watching how easy it is.
+    let quiet = hud.phase.phase != Phase::Playing;
+    let invite = quiet && s.free_pads && s.seats.len() < crate::couch::SEATS;
+    if s.couch() {
+        // The corners are taken.
+        let text = if s.offline { "OFFLINE" } else { &hud.room.code };
+        let (color, w) = if s.offline { (LILAC, 130.0) } else { (YELLOW, 150.0) };
+        let r = rect(W / 2.0 - w / 2.0, H - 48.0, w, 34.0);
+        pen.glass(r, 14.0);
+        pen.text(text, r.center(), display(20.0, rgb(color)));
+        if invite {
+            let at = v2(W / 2.0, H - 68.0);
+            pen.text("Press A to join", at, display(20.0, rgb(CREAM)).outline(4.0));
+        }
+        return;
+    }
+    if invite {
+        let r = rect(W - 20.0 - 230.0, H - 170.0, 230.0, 42.0);
+        pen.glass(r, 16.0);
+        let icon = r.position + v2(30.0, 21.0);
+        couch::device_glyph(pen, icon, 12.0, crate::couch::Device::Pad(0), rgb(GREEN));
+        let at = r.position + v2(54.0, 21.0);
+        pen.text("Press A to join", at, display(20.0, rgb(CREAM)).left());
+    }
     let humans = hud.roster.values().filter(|r| !r.bot).count();
     if s.offline {
         let r = rect(W - 20.0 - 170.0, H - 20.0 - 42.0, 170.0, 42.0);
@@ -295,7 +337,10 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
 }
 
 fn status(pen: &mut Pen, hud: &HudState) {
-    let Some(me) = hud.states.get(&hud.you).filter(|p| p.alive()) else { return };
+    let Some(me) = hud.locals.first().and_then(|l| hud.states.get(&l.id)).filter(|p| p.alive())
+    else {
+        return;
+    };
     let r = rect(20.0, H - 20.0 - 78.0, 372.0, 78.0);
     pen.glass(r, 20.0);
     let (x, y) = (r.position.x + 16.0, r.position.y);
@@ -356,7 +401,10 @@ fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
         glyph(pen, icon, at + v2(28.0 - w / 2.0, 0.0), 12.0, rgb(CREAM), rgb(color));
         pen.text(text, at + v2(62.0 - w / 2.0, 0.0), style);
     };
-    if let Some(text) = hud.sidelined() {
+    let only = hud.locals.first().filter(|_| !s.couch());
+    if s.seats.iter().any(|x| x.lost.is_some()) && !s.couch() {
+        pill("Reconnect your controller", v2(W / 2.0, H - 54.0), "bolt", RED);
+    } else if let Some(text) = only.and_then(|l| hud.sidelined(l)) {
         pill(text, v2(W / 2.0, H - 54.0), "eye", 0x6a5aa8);
     }
     let top = v2(W / 2.0, 152.0);
@@ -427,7 +475,7 @@ fn banner(pen: &mut Pen, hud: &HudState) {
             let color = blob::player_color(who.look);
             let y = 420.0;
             band(pen, y, 190.0, open, color.darkened(0.12));
-            let text = if who.id == hud.you {
+            let text = if hud.is_you(who.id) {
                 "YOU WIN THE ROUND!".to_string()
             } else {
                 format!("{} wins the round!", who.name)
@@ -485,7 +533,7 @@ fn banner(pen: &mut Pen, hud: &HudState) {
 
 /// While you choose: how the others are doing, along the bottom.
 fn picking_status(pen: &mut Pen, hud: &HudState) {
-    let others: Vec<_> = hud.pickers.iter().filter(|p| p.id != hud.you).collect();
+    let others: Vec<_> = hud.pickers.iter().filter(|p| !hud.is_local(p.id)).collect();
     if others.is_empty() {
         return;
     }
@@ -514,15 +562,21 @@ fn thinking(pen: &mut Pen, at: V2, r: f32) {
 
 fn waiting_view(pen: &mut Pen, hud: &HudState) {
     let left = hud.pickers.iter().filter(|p| p.picked.is_none()).count();
-    let mine = hud.pickers.iter().any(|p| p.id == hud.you);
+    let mine = hud.pickers.iter().any(|p| hud.is_local(p.id));
+    let winner = hud.round_winner.filter(|&id| hud.is_local(id) && hud.couch());
+    let winner = winner.and_then(|id| hud.roster.get(&id));
     let title = if left == 0 {
-        "Everyone is ready!"
+        "Everyone is ready!".to_string()
     } else if mine {
-        "Waiting for the others"
+        "Waiting for the others".to_string()
+    } else if let Some(winner) = winner {
+        format!("{} won! The others get stronger...", winner.name)
+    } else if hud.couch() {
+        "The others get stronger...".to_string()
     } else {
-        "You won! The others get stronger..."
+        "You won! The others get stronger...".to_string()
     };
-    pen.text(title, v2(W / 2.0, 206.0), shout(60.0));
+    pen.text(&title, v2(W / 2.0, 206.0), shout(60.0));
     if let Some(t) = hud.phase_left.filter(|_| left > 0) {
         let line = format!("{left} still choosing, {:.0} s left", t.ceil());
         pen.text(&line, v2(W / 2.0, 268.0), body(28.0, rgb(LILAC)));
@@ -596,7 +650,7 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
     let age = result.age as f32;
     let Some((winner, _)) = result.rows.first() else { return };
 
-    let (title, color) = if winner.id == hud.you {
+    let (title, color) = if hud.is_you(winner.id) {
         ("YOU WIN THE MATCH!".to_string(), rgb(YELLOW))
     } else {
         (format!("{} wins the match!", winner.name), blob::player_color(winner.look))
@@ -667,7 +721,7 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
             for (i, (who, s)) in result.rows.iter().enumerate() {
                 let y = table.position.y + 66.0 + step * i as f32;
                 let r = rect(table.position.x + 16.0, y, table.size.x - 32.0, step - 8.0);
-                let you = who.id == hud.you;
+                let you = hud.is_local(who.id);
                 pen.round(r, 18.0, if you { rgb(0x5b4b92) } else { rgb(NIGHT) });
                 if you {
                     pen.round_line(r, 18.0, 3.0, rgb(CREAM));
@@ -682,6 +736,10 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
                     Pose::default(),
                 );
                 pen.text_fit(&who.name, v2(x + 140.0, y), 260.0, display(28.0, rgb(CREAM)).left());
+                if let Some(slot) = seat_of(hud, who.id) {
+                    let color = blob::player_color(who.look);
+                    couch::badge(pen, v2(x + 84.0, y + 16.0), slot, color, 15.0);
+                }
                 let values = [s.score as u32, s.kills as u32, s.deaths as u32, s.damage];
                 for (j, (v, (_, cx))) in values.iter().zip(columns).enumerate() {
                     let color = if j == 0 { YELLOW } else { CREAM };
@@ -720,7 +778,7 @@ pub fn build_scoreboard(ctx: &Ctx, root: &Gd<Control>) {
 
 fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let ranked = hud.ranked();
-    let mine = hud.me().map(|r| stacks(&r.cards)).unwrap_or_default();
+    let mine = hud.me(None).filter(|_| !hud.couch()).map(|r| stacks(&r.cards)).unwrap_or_default();
     let step = 78.0;
     let build_h = if mine.is_empty() { 0.0 } else { 136.0 };
     let h = 130.0 + step * ranked.len() as f32 + build_h + 12.0;
@@ -745,7 +803,7 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
 
     for (i, p) in ranked.iter().enumerate() {
         let row = rect(x + 20.0, y + 116.0 + step * i as f32, r.size.x - 40.0, step - 8.0);
-        let you = p.id == hud.you;
+        let you = hud.is_local(p.id);
         pen.round(row, 20.0, if you { rgb(0x5b4b92) } else { rgb(NIGHT) });
         if you {
             pen.round_line(row, 20.0, 3.0, rgb(CREAM));
@@ -753,6 +811,10 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let cy = row.center().y;
         let dead = !hud.states.is_empty() && !hud.alive(p.id);
         blob(pen, v2(x + 66.0, cy + 3.0), 24.0, p.look, Pose { dead, ..Default::default() });
+        if let Some(slot) = seat_of(hud, p.id) {
+            let color = blob::player_color(p.look);
+            couch::badge(pen, v2(x + 48.0, cy + 20.0), slot, color, 15.0);
+        }
         let name = display(28.0, rgb(CREAM)).left();
         let nw = pen.width(&p.name, name).min(270.0);
         pen.text_fit(&p.name, v2(x + 108.0, cy), 270.0, name);
@@ -816,11 +878,13 @@ pub fn build_crosshair(ctx: &Ctx, root: &Gd<Control>) {
     let c = ctx.clone();
     sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
         let s = c.shared.borrow();
-        let Some(at) = s.crosshair else { return };
-        for (r, width, color) in [(17.0, 9.0, rgb(INK)), (17.0, 4.0, rgb(CREAM))] {
-            pen.ring(at, r, width, color);
+        for &(at, color) in &s.reticles {
+            let ring = color.unwrap_or(rgb(CREAM));
+            for (r, width, color) in [(17.0, 9.0, rgb(INK)), (17.0, 4.5, ring)] {
+                pen.ring(at, r, width, color);
+            }
+            pen.circle(at, 6.0, rgb(INK));
+            pen.circle(at, 3.5, color.map_or(rgb(ORANGE), |_| rgb(CREAM)));
         }
-        pen.circle(at, 6.0, rgb(INK));
-        pen.circle(at, 3.5, rgb(ORANGE));
     });
 }

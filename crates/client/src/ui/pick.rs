@@ -1,9 +1,12 @@
-//! Choosing a card: full screen between rounds, or a panel at the side while fighting.
+//! Choosing a card: full screen between rounds, or a panel at the side while fighting. For one
+//! person; [`super::couch`] is for several.
 
+use super::couch::{key_cap, timer};
 use super::hud::cards_spot;
 use super::kit::*;
 use super::state::{HudState, Offer};
-use super::{Action, Ctx, cards};
+use super::{Action, Ctx, Shared, cards};
+use crate::controls::{Deed, Kind};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Button, Control, Input};
 use godot::prelude::*;
@@ -56,7 +59,10 @@ fn place_of(i: usize, n: usize, full: bool) -> Rect2 {
 
 /// Whether the panel at the side covers the player's own blob, who would like to see it.
 fn behind_panel(hud: &HudState) -> bool {
-    let Some(me) = hud.states.get(&hud.you).filter(|p| p.alive()) else { return false };
+    let Some(me) = hud.locals.first().and_then(|l| hud.states.get(&l.id)).filter(|p| p.alive())
+    else {
+        return false;
+    };
     let at = me.pos.get();
     // All maps are as wide as the screen.
     let at = v2(W / 2.0 + at.x * W / 32.0, H / 2.0 + at.y * W / 32.0);
@@ -81,7 +87,7 @@ impl PickView {
                 if shown.full {
                     heading_full(pen, shown)
                 } else {
-                    pen.faded(alpha, |pen| heading_side(pen, shown, shared.pad))
+                    pen.faded(alpha, |pen| heading_side(pen, shown, &shared))
                 }
             }
         });
@@ -111,17 +117,18 @@ impl PickView {
                     let id = shown.offer.offer.cards[i];
                     let owned = {
                         let shared = c.shared.borrow();
-                        let me = shared.hud.as_ref().and_then(|h| h.me());
+                        let me = shared.hud.as_ref().and_then(|h| h.me(None));
                         let n = me.map_or(0, |r| r.cards.iter().filter(|&&c| c == id).count());
                         // Once it is yours, the card on its way out must not count itself.
                         let chosen = shown.offer.chosen.is_some_and(|(c, _)| c as usize == i);
                         n.saturating_sub((chosen && shown.leaving.is_some()) as usize)
                     };
                     let card = Card { i, hover, tilt, owned, focus: focused(&me) };
+                    let shared = c.shared.borrow();
                     if shown.full {
-                        draw_full(pen, shown, card)
+                        draw_full(pen, shown, card, &shared)
                     } else {
-                        pen.faded(solid.get(), |pen| draw_side(pen, shown, card))
+                        pen.faded(solid.get(), |pen| draw_side(pen, shown, card, &shared))
                     }
                 });
                 b
@@ -135,10 +142,11 @@ impl PickView {
         let mut slot = self.shown.borrow_mut();
         {
             let shared = ctx.shared.borrow();
-            let hud = shared.hud.as_ref();
-            let offer = hud.and_then(|h| h.offer.as_ref());
+            let hud = shared.hud.as_ref().filter(|h| !h.couch());
+            let local = hud.and_then(|h| h.locals.first());
+            let offer = local.and_then(|l| l.offer.as_ref());
             let full = hud.is_some_and(|h| h.picking_fullscreen());
-            let you: PlayerId = hud.map_or(0, |h| h.you);
+            let you: PlayerId = local.map_or(0, |l| l.id);
             let same =
                 |s: &Shown| offer.is_some_and(|o| o.offer.offer_id == s.offer.offer.offer_id);
             match &mut *slot {
@@ -238,7 +246,7 @@ fn exit(shown: &Shown, i: usize) -> (bool, f32, f32) {
     )
 }
 
-fn draw_full(pen: &mut Pen, shown: &Shown, card: Card) {
+fn draw_full(pen: &mut Pen, shown: &Shown, card: Card, s: &Shared) {
     let Card { i, hover, tilt, owned, focus } = card;
     let id = shown.offer.offer.cards[i];
     let n = shown.offer.offer.cards.len();
@@ -277,13 +285,15 @@ fn draw_full(pen: &mut Pen, shown: &Shown, card: Card) {
             }
             cards::flipping(pen, id, (age - 0.32) / 0.45, hover, owned);
         });
-        if shown.offer.chosen.is_none() && age > 0.8 {
-            key_cap(pen, v2(mid.x, cards::CARD.y + 48.0), &(i + 1).to_string(), hover);
+        let slot = first_slot(s);
+        // Gamepads go through the cards one by one.
+        if shown.offer.chosen.is_none() && age > 0.8 && s.kind_of(slot) == Kind::Keyboard {
+            key(pen, v2(mid.x, cards::CARD.y + 48.0), s, i, 21.0);
         }
     });
 }
 
-fn draw_side(pen: &mut Pen, shown: &Shown, card: Card) {
+fn draw_side(pen: &mut Pen, shown: &Shown, card: Card, s: &Shared) {
     let Card { i, hover, owned, .. } = card;
     let id = shown.offer.offer.cards[i];
     let place = place_of(i, shown.offer.offer.cards.len(), false);
@@ -304,29 +314,20 @@ fn draw_side(pen: &mut Pen, shown: &Shown, card: Card) {
             let r = Rect2::new(V2::ZERO, place.size);
             cards::row(pen, id, r, owned + 1, hover);
             if shown.offer.chosen.is_none() {
-                key_cap(pen, v2(4.0, 12.0), &(i + 1).to_string(), hover);
+                key(pen, v2(4.0, 12.0), s, i, 19.0);
             }
         });
     });
 }
 
-fn key_cap(pen: &mut Pen, at: V2, key: &str, hover: f32) {
-    let s = 21.0;
-    pen.round(rect(at.x - s, at.y - s + 5.0, s * 2.0, s * 2.0), 11.0, rgb(INK));
-    let face = mix(rgb(CREAM), rgb(YELLOW), hover);
-    pen.round(rect(at.x - s, at.y - s, s * 2.0, s * 2.0 - 2.0), 11.0, face);
-    pen.text(key, at - v2(0.0, 1.0), display(26.0, rgb(INK)));
+fn first_slot(s: &Shared) -> usize {
+    s.seats.first().map_or(0, |seat| seat.slot)
 }
 
-fn timer(pen: &mut Pen, shown: &Shown, r: Rect2) {
-    let share = clamp01((shown.offer.left / shown.offer.total.max(0.1)) as f32);
-    let hurry = shown.offer.left < 4.0;
-    let color = if hurry { rgb(RED) } else { rgb(ORANGE) };
-    let r = if hurry { r.grow((time() * 14.0).sin() + 1.0) } else { r };
-    pen.boxed(r, 20.0, Some(rgb(0x2b2440)), Some((3.0, rgb(PANEL_HI))), None);
-    let inner = r.grow(-4.0);
-    let w = (inner.size.x * share).max(inner.size.y);
-    pen.round(Rect2::new(inner.position, v2(w, inner.size.y)), 20.0, color);
+fn key(pen: &mut Pen, at: V2, s: &Shared, i: usize, size: f32) {
+    if let Some(&deed) = Deed::PICKS.get(i) {
+        key_cap(pen, at, s, s.kind_of(first_slot(s)), deed, size);
+    }
 }
 
 fn heading_full(pen: &mut Pen, shown: &Shown) {
@@ -345,11 +346,11 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
             (false, n) => format!("{n} more after this"),
         };
         pen.text(&hint, v2(W / 2.0, 250.0), body(27.0, rgb(LILAC)));
-        timer(pen, shown, rect(W / 2.0 - 300.0, 280.0, 600.0, 22.0));
+        timer(pen, &shown.offer, rect(W / 2.0 - 300.0, 280.0, 600.0, 22.0));
     });
 }
 
-fn heading_side(pen: &mut Pen, shown: &Shown, pad: bool) {
+fn heading_side(pen: &mut Pen, shown: &Shown, s: &Shared) {
     let o = &shown.offer;
     let arrive = back_out(o.age as f32 / 0.35);
     let leave =
@@ -363,12 +364,20 @@ fn heading_side(pen: &mut Pen, shown: &Shown, pad: bool) {
             pen.text(&more, v2(SIDE.end().x - 20.0, y), body(22.0, rgb(YELLOW)).right());
         }
         let bottom = SIDE.end().y;
-        timer(pen, shown, rect(x, bottom - 48.0, SIDE.size.x - 40.0, 14.0));
-        let hint = if pad {
-            "D-pad left, up, right to pick"
+        timer(pen, &shown.offer, rect(x, bottom - 48.0, SIDE.size.x - 40.0, 14.0));
+        let kind = s.kind_of(first_slot(s));
+        let keys: Vec<String> =
+            Deed::PICKS.iter().map(|&d| s.settings.controls.label(kind, d)).collect();
+        let hint = if keys.iter().all(|k| k.starts_with("D-pad")) {
+            "Use the d-pad - no need to stop fighting".to_string()
         } else {
-            "Press 1, 2 or 3 - no need to stop fighting"
+            format!("Press {} - no need to stop fighting", keys.join(", "))
         };
-        pen.text(hint, v2(SIDE.center().x, bottom - 18.0), body(18.0, rgb(LILAC)));
+        pen.text_fit(
+            &hint,
+            v2(SIDE.center().x, bottom - 18.0),
+            SIDE.size.x - 30.0,
+            body(18.0, rgb(LILAC)),
+        );
     });
 }

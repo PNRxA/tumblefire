@@ -3,6 +3,7 @@ use std::error::Error;
 use std::io::{self, ErrorKind};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,6 +26,9 @@ pub struct Remote {
     outgoing: Option<Sender<ClientMsg>>,
     incoming: Receiver<NetEvent>,
     thread: Option<JoinHandle<()>>,
+    /// Nobody wants this connection any more. One that is still being made must not say `Hello`:
+    /// that might take the player out of a room they have entered by another one since.
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Remote {
@@ -37,19 +41,23 @@ impl Remote {
     fn connect_with(url: String, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Self {
         let (outgoing, from_game) = channel();
         let (to_game, incoming) = channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
         let thread = thread::spawn(move || {
-            let result = open(&url, hello, tls).and_then(|ws| pump(ws, &from_game, &to_game));
+            let result =
+                open(&url, hello, tls, &flag).and_then(|ws| pump(ws, &from_game, &to_game));
             let reason = match result {
                 Ok(()) => "the server closed the connection".to_string(),
                 Err(e) => e.to_string(),
             };
             let _ = to_game.send(NetEvent::Closed(reason));
         });
-        Self { outgoing: Some(outgoing), incoming, thread: Some(thread) }
+        Self { outgoing: Some(outgoing), incoming, thread: Some(thread), cancelled }
     }
 
     /// The thread sends what is queued, then notices that nobody is listening, and ends.
     fn hang_up(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
         if let Some(outgoing) = self.outgoing.take() {
             let _ = outgoing.send(ClientMsg::Leave);
         }
@@ -106,7 +114,16 @@ fn tls_config(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
     Arc::new(config)
 }
 
-fn open(url: &str, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Result<Socket, Box<dyn Error>> {
+fn open(
+    url: &str,
+    hello: Hello,
+    tls: Arc<rustls::ClientConfig>,
+    cancelled: &AtomicBool,
+) -> Result<Socket, Box<dyn Error>> {
+    let wanted = || match cancelled.load(Ordering::Relaxed) {
+        true => Err("cancelled"),
+        false => Ok(()),
+    };
     let bad = || format!("\"{url}\" is not a server address. It should look like ws://host:7777");
     let uri: Uri = url.parse().map_err(|_| bad())?;
     let default_port = match uri.scheme_str() {
@@ -121,6 +138,7 @@ fn open(url: &str, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Result<Socke
     let mut error = format!("cannot find {host}");
     let mut stream = None;
     for addr in addrs {
+        wanted()?;
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
             Ok(s) => {
                 stream = Some(s);
@@ -154,6 +172,7 @@ fn open(url: &str, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Result<Socke
             format!("whatever runs at {host}:{port} is not a Tumblefire server")
         }
     })?;
+    wanted()?;
     ws.send(Message::Binary(encode(&ClientMsg::Hello(hello)).into()))?;
     let tcp = match ws.get_ref() {
         MaybeTlsStream::Plain(s) => s,
@@ -324,6 +343,18 @@ mod tests {
         assert!(matches!(wait(&mut remote), NetEvent::Latency(ms) if ms < 1000.0));
         drop(remote);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_attempt_does_not_say_hello() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let remote = Remote::connect(url, hello());
+        // The connection is there, but the server is slow to answer.
+        let stream = listener.accept().unwrap().0;
+        drop(remote);
+        let mut ws = tungstenite::accept(stream).map_err(|_| "handshake").unwrap();
+        assert!(ws.read().is_err());
     }
 
     #[test]

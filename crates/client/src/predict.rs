@@ -1,4 +1,7 @@
-//! The local player's blob, now rather than in the past. Free of Godot types.
+//! A local player's blob, now rather than in the past. Free of Godot types.
+//!
+//! With several people on the couch, there is one of these for each: they have different
+//! connections, and so might live in slightly different presents. All of them add to one picture.
 //!
 //! **Time.** Other players, props and bullets are shown some 60 ms behind the newest snapshot
 //! (see [`crate::view`]), which itself is half a round trip old. The local blob is shown at the
@@ -59,6 +62,21 @@ const LEAP: f32 = 1.5;
 /// Predicted events are matched with the server's if they are at most this many ticks apart.
 const MATCH_TICKS: u32 = 12;
 
+type Expected = VecDeque<(Tick, Discriminant<GameEvent>)>;
+
+/// Finds the prediction that belongs to something the server reports, and forgets it.
+fn take_match(from: &mut Expected, event: &GameEvent, tick: Tick) -> Option<Tick> {
+    let kind = discriminant(event);
+    let same = |e: &(Tick, _)| e.1 == kind && e.0.abs_diff(tick) <= MATCH_TICKS;
+    let i = from.iter().position(same)?;
+    from.remove(i).map(|e| e.0)
+}
+fn forget_old(from: &mut Expected, tick: Tick) {
+    while from.front().is_some_and(|e| e.0.saturating_add(MATCH_TICKS) < tick) {
+        from.pop_front();
+    }
+}
+
 /// Position and rotation.
 type Place = (Vec2, f32);
 
@@ -101,9 +119,14 @@ pub struct Predictor {
     events: Vec<GameEvent>,
     /// The last tick that events were taken from.
     reported: Tick,
-    /// Predicted earlier and to be left out when the server reports them.
-    expected: VecDeque<(Tick, Discriminant<GameEvent>)>,
-    shots: Shots,
+    /// Predicted earlier: until the server confirms them, and until they are left out of what
+    /// is shown. These are two things, since the picture comes from the connection of only one
+    /// of the local players.
+    expected: Expected,
+    already_shown: Expected,
+    pub shots: Shots,
+    /// Platforms giving way in the present, if that is where the blob is shown.
+    crumbles: Option<Vec<CrumbleState>>,
     pub stats: Diagnostics,
 }
 
@@ -162,7 +185,9 @@ impl Predictor {
             events: vec![],
             reported: 0,
             expected: VecDeque::new(),
+            already_shown: VecDeque::new(),
             shots: Shots::default(),
+            crumbles: None,
             stats: Diagnostics::default(),
         };
         p.fill();
@@ -196,7 +221,7 @@ impl Predictor {
     fn target(&self) -> Option<Tick> {
         let tick = self.last_sent.seq as i64 + self.rhythm?;
         let newest = self.newest.as_ref()?.tick;
-        Some((tick.max(0) as Tick).clamp(newest, newest + MAX_AHEAD))
+        Some((tick.max(0) as Tick).clamp(newest, newest.saturating_add(MAX_AHEAD)))
     }
 
     fn fraction(&self) -> f32 {
@@ -249,6 +274,7 @@ impl Predictor {
             let me = self.me;
             for event in events.into_iter().filter(|e| predictable(e, me)) {
                 self.expected.push_back((tick, discriminant(&event)));
+                self.already_shown.push_back((tick, discriminant(&event)));
                 self.shots.fire(&self.sim, tick, &event, self.offset.0);
                 self.events.push(event);
             }
@@ -279,7 +305,7 @@ impl Predictor {
             (false, _) => 0,
             // The countdown says when it will be over.
             (true, Some(left)) if snapshot.phase.phase == Phase::Countdown => {
-                snapshot.tick + left as Tick
+                snapshot.tick.saturating_add(left as Tick)
             }
             (true, _) => Tick::MAX,
         };
@@ -288,7 +314,7 @@ impl Predictor {
         let past = self.past.iter().find(|m| m.tick == snapshot.tick);
         self.active = self.sim.rewind(snapshot, self.me, self.used, past, before.as_ref());
         // One more is needed for what is between two ticks.
-        self.past.retain(|m| self.active && m.tick + 1 == snapshot.tick);
+        self.past.retain(|m| self.active && m.tick.checked_add(1) == Some(snapshot.tick));
         if !self.active {
             self.prop_offsets.clear();
             return;
@@ -353,8 +379,8 @@ impl Predictor {
 
     // ---------------------------------------------------------------- events
 
-    /// Takes note of what the server reports, and removes what has already been shown.
-    pub fn observe(&mut self, batch: &mut EventBatch) {
+    /// Takes note of what the server reports on this player's connection.
+    pub fn observe(&mut self, batch: &EventBatch) {
         for event in &batch.events {
             match event {
                 GameEvent::PlayerJoined(r) | GameEvent::RosterUpdated(r) => {
@@ -389,21 +415,22 @@ impl Predictor {
                 _ => {}
             }
         }
-        while self.expected.front().is_some_and(|e| e.0 + MATCH_TICKS < batch.tick) {
-            self.expected.pop_front();
+        forget_old(&mut self.expected, batch.tick);
+        for event in batch.events.iter().filter(|e| predictable(e, self.me)) {
+            if let Some(predicted) = take_match(&mut self.expected, event, batch.tick)
+                && let GameEvent::ShotFired { .. } = event
+            {
+                self.shots.confirm(predicted, batch.tick);
+            }
         }
+    }
+
+    /// Removes what has already been shown from something that is about to be.
+    pub fn strip(&mut self, batch: &mut EventBatch) {
+        forget_old(&mut self.already_shown, batch.tick);
         let (me, tick) = (self.me, batch.tick);
         batch.events.retain(|event| {
-            let kind = discriminant(event);
-            let same = |e: &(Tick, _)| e.1 == kind && e.0.abs_diff(tick) <= MATCH_TICKS;
-            let hit = self.expected.iter().position(same).filter(|_| predictable(event, me));
-            let Some((predicted, _)) = hit.and_then(|i| self.expected.remove(i)) else {
-                return true;
-            };
-            if let GameEvent::ShotFired { .. } = event {
-                self.shots.confirm(predicted, tick);
-            }
-            false
+            !predictable(event, me) || take_match(&mut self.already_shown, event, tick).is_none()
         });
     }
 
@@ -433,28 +460,50 @@ impl Predictor {
         self.stats.worst *= (-0.5 * dt as f32).exp();
     }
 
-    /// Replaces what the view has about the local blob, and whatever it touches. The frame has to
-    /// be of the map the newest snapshot is of.
-    pub fn apply(&mut self, frame: &mut Frame, view: &View, dt: f64) {
-        self.place_all(frame, &view.map);
-        self.shots.show(view, frame, dt);
+    /// When this player's picture is, given that the rest of it is `frame`.
+    fn own_present(&self, frame: &Frame) -> f64 {
+        self.present().filter(|_| self.enabled).map_or(frame.tick, |p| p.max(frame.tick))
     }
 
-    fn place_all(&mut self, frame: &mut Frame, map: &MapInstance) {
-        let shown = self.shown.take();
-        if map.started != self.sim.map().started {
+    /// Whether the frame is of the map this is about.
+    fn same_map(&self, map: &MapInstance) -> bool {
+        map.started == self.sim.map().started
+    }
+
+    /// Puts what is known in advance into the present, and carries along whoever rides it. For
+    /// one of the local players only: the picture has just one present.
+    pub fn set_present(&self, frame: &mut Frame, view: &View) {
+        let map = &view.map;
+        if !self.same_map(map) {
             return;
         }
-        if let Some(present) = self.present().filter(|_| self.enabled) {
-            frame.present = present.max(frame.tick);
-        }
+        frame.present = self.own_present(frame);
         let (from, to) = (map.time_at(frame.tick), map.time_at(frame.present));
-        for p in frame.players.iter_mut().filter(|p| p.state.id != self.me) {
+        for p in frame.players.iter_mut().filter(|p| !view.is_local(p.state.id)) {
             p.pos = self.sim.carried(p.pos, p.state.radius.get(), from, to);
         }
         for p in &mut frame.props {
             p.pos = self.sim.carried(p.pos, 0.6, from, to);
         }
+    }
+
+    pub fn crumbles(&self) -> Option<&[CrumbleState]> {
+        self.crumbles.as_deref()
+    }
+
+    /// Replaces what the view has about the local blob, and whatever it touches.
+    pub fn apply(&mut self, frame: &mut Frame, view: &View, dt: f64) {
+        self.place_all(frame, &view.map);
+        self.shots.show(view, frame, self.me, self.own_present(frame), dt);
+    }
+
+    fn place_all(&mut self, frame: &mut Frame, map: &MapInstance) {
+        let shown = self.shown.take();
+        self.crumbles = None;
+        if !self.same_map(map) {
+            return;
+        }
+        let present = self.own_present(frame);
         let Some(p) = frame.players.iter_mut().find(|p| p.state.id == self.me) else { return };
         if !p.state.alive() {
             return;
@@ -491,9 +540,14 @@ impl Predictor {
         if place.is_none() {
             return;
         }
-        frame.own_tick = frame.present;
+        frame.own_tick = present;
+        if present != frame.present {
+            // Somebody else's present is on display. What carries this blob is there, not here.
+            let (from, to) = (map.time_at(present), map.time_at(frame.present));
+            p.pos = self.sim.carried(p.pos, p.state.radius.get(), from, to);
+        }
 
-        frame.crumbles = self.sim.crumble_states();
+        self.crumbles = Some(self.sim.crumble_states());
         let (a, b) = self.latest().expect("there is a place");
         p.vel = a.vel().lerp(b.vel(), self.fraction());
         if let Some(s) = self.sim.player_states().into_iter().find(|s| s.id == self.me) {
