@@ -34,6 +34,9 @@ pub struct Args {
     pub net_debug: bool,
     /// `--autoplay`: generate input instead of reading the devices.
     pub autoplay: bool,
+    /// `--couch=3`: this many people play here from the start: the first one with the keyboard,
+    /// the others with pretended gamepads (1, 2, ...), for `--press` or `--autoplay`.
+    pub couch: Option<usize>,
 }
 
 impl Args {
@@ -79,6 +82,10 @@ impl Args {
                     }
                     None => false,
                 },
+                "--couch" => {
+                    let n = value.as_deref().and_then(|v| v.parse().ok());
+                    set(&mut out.couch, n.filter(|n| (1..=crate::couch::SEATS).contains(n)))
+                }
                 "--lag" => set(&mut out.lag, value.as_deref().and_then(Lag::parse)),
                 "--name" => set(&mut out.name, value),
                 "--room" => set(&mut out.room, value),
@@ -110,6 +117,8 @@ fn set<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::Source;
+    use crate::input::Pressed;
 
     #[test]
     fn parses_and_reports() {
@@ -120,13 +129,15 @@ mod tests {
             "--shot-after=2.5",
             "--quit-after=x",
             "?",
+            "--couch=3",
+            "--couch=5",
         ];
         let (args, errors) = Args::parse(input.map(String::from));
         assert_eq!(args.connect.as_deref(), Some("ws://a:1"));
         assert!(args.autoplay && !args.local);
         assert_eq!(args.lag, Lag::parse("80,20"));
         assert_eq!((args.shot_after, args.quit_after), (Some(2.5), None));
-        assert_eq!(errors.len(), 2);
+        assert_eq!((errors.len(), args.couch), (3, Some(3)));
     }
 
     #[test]
@@ -136,6 +147,19 @@ mod tests {
         let steps: Vec<_> = args.press.iter().map(|p| (p.at, p.down)).collect();
         assert_eq!(steps, vec![(1.0, true), (2.0, true), (2.1, false)]);
         assert!(Press::parse("soon:jump").is_none() && Press::parse("1:click@3").is_none());
+
+        // Certain gamepads
+        let steps = Press::parse("3:pad1:join,4:+pad2:stick@80x-60,5:pad2:leave,6:stick@0x100");
+        let steps: Vec<_> =
+            steps.unwrap().into_iter().filter(|p| p.down).map(|p| (p.at, p.pad, p.what)).collect();
+        assert_eq!(steps[0], (3.0, Some(0), Pressed::Raw(Source::Button(0))));
+        assert_eq!(steps[1], (4.0, Some(1), Pressed::Stick(2, 80, -60)));
+        assert_eq!(steps[2], (5.0, Some(1), Pressed::Leave));
+        assert_eq!(steps[3], (6.0, Some(0), Pressed::Stick(2, 0, 100)));
+        let steps = Press::parse("1:pad1:game_fire,2:shot@/tmp/a.png").unwrap();
+        assert_eq!(steps[0].what, Pressed::Action("game_fire".into()));
+        assert_eq!(steps[2].what, Pressed::Shot("/tmp/a.png".into()));
+        assert!(Press::parse("1:pad0:a").is_none() && Press::parse("1:foo:a").is_none());
     }
 
     #[test]

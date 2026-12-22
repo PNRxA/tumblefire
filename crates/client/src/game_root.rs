@@ -9,19 +9,23 @@ use crate::app::{Flow, Remedy, Stage, Target};
 use crate::arena::{self, Arena};
 use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
+use crate::controls::{Deed, Kind, Source, pad};
+use crate::couch::{self, Change, Couch, Device, Outcome, Place, Status};
 use crate::cues::Cues;
-use crate::input::{self, Device, InputReader};
-use crate::net::{Backend, Demo, Laggy, Local, Remote, Scenario};
+use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
+use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, Scenario};
 use crate::session::{News, Session};
 use crate::settings::Settings;
+use crate::ui::controls::Capture;
 use crate::ui::state::{HudState, ToastKind};
-use crate::ui::{Action, Page, Ui};
+use crate::ui::{self, Action, Page, SeatView, Ui};
 use godot::classes::{
     CanvasLayer, DisplayServer, INode2D, InputEvent, Label, Node2D, Os, ProjectSettings,
     display_server, window,
 };
 use godot::global::Error;
 use godot::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use tumblefire_core::Vec2;
 use tumblefire_core::protocol::*;
@@ -32,6 +36,10 @@ const SETTINGS_FILE: &str = "user://settings.cfg";
 const SETTLED: f64 = 10.0;
 /// Time for the audio thread to let go of everything before the process ends.
 const QUIT_SECONDS: f64 = 0.15;
+/// Ignore input this long after cards appear: people are still mashing buttons.
+const PICK_GRACE: f64 = 0.7;
+/// How long to wait for a key or button to bind.
+const CAPTURE_SECONDS: f64 = 6.0;
 
 #[derive(GodotClass)]
 #[class(base = Node2D)]
@@ -39,7 +47,19 @@ pub struct GameRoot {
     args: Args,
     flow: Flow,
     session: Option<Session>,
+    /// Who plays on this machine.
+    couch: Couch,
+    /// Offline, this is where they all are.
+    room: Option<LocalRoom>,
+    /// What the server said before hanging up on somebody.
+    errors: BTreeMap<usize, (ErrorCode, String)>,
     input: InputReader,
+    /// B or Escape was pressed.
+    cancel: bool,
+    /// Whether the window was, in the last frame.
+    focused: bool,
+    /// Pads whose players want to see the scoreboard. (Holding the button means something else.)
+    boards: BTreeSet<i32>,
     /// Exists from `ready` on.
     ui: Option<Ui>,
     audio: Option<Audio>,
@@ -66,7 +86,13 @@ impl INode2D for GameRoot {
             args: Args::default(),
             flow: Flow::default(),
             session: None,
+            couch: Couch::default(),
+            room: None,
+            errors: BTreeMap::new(),
             input: InputReader::default(),
+            cancel: false,
+            focused: false,
+            boards: BTreeSet::new(),
             ui: None,
             audio: None,
             arena: None,
@@ -87,7 +113,7 @@ impl INode2D for GameRoot {
         for e in errors {
             godot_warn!("{e}");
         }
-        input::register_actions();
+        input::set_up();
         let (settings, new) = if args.automated() { Default::default() } else { load_settings() };
         // A name that was made up is there to stay.
         self.save_in = new.then_some(0.0);
@@ -102,6 +128,13 @@ impl INode2D for GameRoot {
             window.signals().close_requested().connect(move || ctx.act(Action::Quit));
         }
         self.screen = args.screen;
+        for n in 0..args.couch.map_or(0, |n| n as i32) {
+            self.couch.claim();
+            if n > 0 {
+                self.input.pretend(n - 1, true);
+                self.couch.join(Device::Pad(n - 1));
+            }
+        }
         self.args = args;
         self.apply_settings();
         if self.args.net_debug {
@@ -115,7 +148,8 @@ impl INode2D for GameRoot {
         }
 
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
-        let in_game = matches!(self.screen, Some(Page::Pause | Page::Scoreboard));
+        let in_game =
+            matches!(self.screen, Some(Page::Pause | Page::CouchPause | Page::Scoreboard));
         let start = match &self.args.connect {
             _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
             _ if self.args.local => Some(Target::Offline),
@@ -135,15 +169,24 @@ impl INode2D for GameRoot {
         if self.flow.stage() != Stage::Playing || self.frozen() || self.quit_in.is_some() {
             return;
         }
-        let captured = self.ui().captures_input();
         let mouse = self.screen_to_world(self.base().get_global_mouse_position());
+        let shared = self.ui().ctx.shared.clone();
+        let shared = shared.borrow();
+        let controls = &shared.settings.controls;
+        let ui = self.ui.as_ref().expect("created in ready");
         let Some(session) = &mut self.session else { return };
         if self.args.autoplay {
             return session.autoplay();
         }
-        let seq = session.next_seq();
-        let input = self.input.frame(seq, session.my_position(), mouse, captured);
-        session.send(ClientMsg::Input(input));
+        for (slot, seat) in self.couch.seats() {
+            if session.id_of(slot).is_none() {
+                continue;
+            }
+            let captured = ui.captures_input(slot);
+            let (seq, at) = (session.next_seq(slot), session.position(slot));
+            let input = self.input.frame(seat.device, controls, seq, at, mouse, captured);
+            session.send(slot, ClientMsg::Input(input));
+        }
     }
 
     fn process(&mut self, dt: f64) {
@@ -158,6 +201,7 @@ impl INode2D for GameRoot {
         for action in self.ui().take_actions() {
             self.perform(action);
         }
+        self.update_couch(dt);
         if !self.frozen() {
             self.poll(dt);
         }
@@ -179,12 +223,24 @@ impl INode2D for GameRoot {
                 self.save_settings();
             }
         }
+        self.input.end_frame();
+        let focused = self.base().get_window().is_some_and(|w| w.has_focus());
+        if self.focused && !focused {
+            self.input.let_go();
+        }
+        self.focused = focused;
+        self.cancel = false;
         self.harness();
     }
 
+    /// Sees everything before the interface does, and decides whether that gets it.
     fn input(&mut self, event: Gd<InputEvent>) {
-        self.input.event(&event);
-        crate::ui::set_nav(self.input.device != Device::Mouse);
+        if self.ui.is_none() || !self.hear(&event) {
+            return;
+        }
+        if let Some(mut viewport) = self.base().get_viewport() {
+            viewport.set_input_as_handled();
+        }
     }
 
     fn exit_tree(&mut self) {
@@ -210,19 +266,23 @@ impl GameRoot {
     /// Every frame while in a room, with the events that just became visible: drawing, effects,
     /// gameplay sounds, in-game music and the announcer.
     fn update_arena(&mut self, events: &[GameEvent], dt: f64) {
-        // A gamepad has a crosshair of its own.
-        let aim = self
-            .input
-            .crosshair()
-            .unwrap_or_else(|| self.screen_to_world(self.base().get_global_mouse_position()));
-        let aim = (!self.args.autoplay).then_some(aim);
+        let mouse = self.screen_to_world(self.base().get_global_mouse_position());
         let Some(session) = &self.session else { return };
         let (Some(view), Some(arena), Some(audio)) =
             (&session.view, &mut self.arena, &mut self.audio)
         else {
             return;
         };
-        arena.update(dt, view, &session.frame, events, aim);
+        let (mut aims, mut seats) = (vec![], vec![]);
+        for (slot, seat) in self.couch.seats() {
+            let Some(id) = session.id_of(slot) else { continue };
+            seats.push((id, slot));
+            if !self.args.autoplay {
+                // A gamepad has a crosshair of its own.
+                aims.push((id, self.input.aim(seat.device).unwrap_or(mouse)));
+            }
+        }
+        arena.update(dt, view, &session.frame, events, &aims, &seats);
         self.cues.update(audio, view, &session.frame, events, dt);
     }
 
@@ -318,8 +378,9 @@ impl GameRoot {
     }
 
     /// Offline, the world waits while a page is open.
+    /// Unless that is only the business of one of several people.
     fn frozen(&mut self) -> bool {
-        self.flow.stage() == Stage::Playing && self.flow.offline() && self.ui().page().is_some()
+        self.flow.stage() == Stage::Playing && self.flow.offline() && self.ui().covers()
     }
 
     /// Where to look for rooms: the server that just turned us down, or the configured one.
@@ -334,43 +395,24 @@ impl GameRoot {
         self.connect(target);
     }
 
-    /// Opens a connection. What comes of it arrives through `poll`.
+    /// Opens a connection for the first player; the others follow as soon as it is clear where to.
+    /// What comes of it arrives through `poll`.
     fn connect(&mut self, target: Target) {
         self.close_session();
-        let hello = |room| {
-            let ui = self.ui.as_ref().expect("created in ready");
-            let s = &ui.ctx.shared.borrow().settings;
-            let name = self.args.name.clone().unwrap_or_else(|| s.name.clone());
-            let (look, rejoin) = (s.look, self.flow.rejoin());
-            Hello { version: PROTOCOL_VERSION, name, look, room, rejoin }
+        let description = match &target {
+            Target::Server { url, room } => match room {
+                RoomSelector::Quick => url.clone(),
+                RoomSelector::Code(code) => format!("room {code} on {url}"),
+                RoomSelector::Create { .. } => format!("a new room on {url}"),
+            },
+            _ => String::new(),
         };
-        let (net, description): (Box<dyn Backend>, _) = match target {
-            Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => {
-                (Box::new(demo), String::new())
-            }
-            Target::Offline => {
-                let seed = godot::classes::Time::singleton().get_ticks_usec();
-                let config = RoomConfig { seed, ..Default::default() };
-                (Box::new(Local::new(hello(RoomSelector::Quick), config)), String::new())
-            }
-            Target::Demo(scenario) => {
-                (Box::new(Demo::new(hello(RoomSelector::Quick), scenario)), String::new())
-            }
-            Target::Server { url, room } => {
-                let text = match &room {
-                    RoomSelector::Quick => url.clone(),
-                    RoomSelector::Code(code) => format!("room {code} on {url}"),
-                    RoomSelector::Create { .. } => format!("a new room on {url}"),
-                };
-                let remote = Box::new(Remote::connect(url, hello(room)));
-                let net = match self.args.lag {
-                    Some(lag) => Box::new(Laggy::new(remote, lag)),
-                    None => remote as Box<dyn Backend>,
-                };
-                (net, text)
-            }
-        };
-        let mut session = Session::new(net, self.args.autoplay);
+        let seed = godot::classes::Time::singleton().get_ticks_usec();
+        self.room = Some(LocalRoom::new(RoomConfig { seed, ..Default::default() }));
+        let first = self.couch.first();
+        let net = self.backend(first, &target).expect("the room is empty");
+        self.couch.set_status(first, Status::Connecting);
+        let mut session = Session::new(first, net, self.args.autoplay);
         let wanted = self.ui().ctx.shared.borrow().settings.prediction;
         session.predict = wanted && !self.args.no_prediction;
         self.session = Some(session);
@@ -378,31 +420,103 @@ impl GameRoot {
         self.ui().reset(Some(Page::Connecting));
     }
 
+    /// `None` if the room in this process is full.
+    fn backend(&self, slot: usize, target: &Target) -> Option<Box<dyn Backend>> {
+        let hello = |room| {
+            let ui = self.ui.as_ref().expect("created in ready");
+            let profile = ui.ctx.shared.borrow().settings.profiles[slot].clone();
+            let name = self.args.name.clone().filter(|_| slot == self.couch.first());
+            Hello {
+                version: PROTOCOL_VERSION,
+                name: name.unwrap_or(profile.name),
+                look: profile.look,
+                room,
+                rejoin: self.flow.rejoin(slot),
+            }
+        };
+        Some(match target {
+            Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => Box::new(demo),
+            Target::Offline => Box::new(self.room.as_ref()?.join(hello(RoomSelector::Quick))?),
+            Target::Demo(scenario) => Box::new(Demo::new(hello(RoomSelector::Quick), *scenario)),
+            Target::Server { url, room } => {
+                let remote = Box::new(Remote::connect(url.clone(), hello(room.clone())));
+                match self.args.lag {
+                    Some(lag) => Box::new(Laggy::new(remote, lag)),
+                    None => remote,
+                }
+            }
+        })
+    }
+
     fn close_session(&mut self) {
         if self.session.take().is_some_and(|s| s.view.is_some()) {
             self.leave_arena();
         }
-        self.ui().ctx.shared.borrow_mut().hud = None;
+        self.room = None;
+        self.errors.clear();
+        self.boards.clear();
+        self.couch.disconnect();
+        let mut shared = self.ui().ctx.shared.borrow_mut();
+        (shared.hud, shared.owner) = (None, None);
+    }
+
+    /// Everybody's connection is gone.
+    fn disconnected(&mut self, reason: &str) {
+        if let Some((_, (code, message))) = self.errors.pop_last() {
+            self.flow.error(code, &message);
+        }
+        match self.flow.closed(reason) {
+            Some(target) => self.connect(target),
+            None => {
+                self.close_session();
+                if let Remedy::EnterCode(_) = self.flow.remedy {
+                    self.ui().reset(Some(Page::Menu));
+                    self.ui().open(Page::Join);
+                } else {
+                    self.ui().reset(Some(Page::Lost));
+                }
+            }
+        }
+        self.update_music();
+    }
+
+    /// Keeps the HUD informed about who plays here.
+    fn update_locals(&mut self) {
+        let Some(session) = &self.session else { return };
+        let ids: Vec<_> = session.links().filter_map(|l| Some((l.slot, l.you?))).collect();
+        if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+            hud.set_locals(ids.into_iter());
+        }
     }
 
     /// Network, arena and HUD state.
     fn poll(&mut self, dt: f64) {
         let Some(session) = &mut self.session else { return };
-        for news in session.poll(dt) {
+        for (slot, news) in session.poll(dt) {
             match news {
-                News::Joined(welcome) => {
-                    godot_print!("joined room {} as player {}", welcome.room.code, welcome.you);
-                    self.flow.joined(&welcome.room.code, welcome.rejoin);
-                    let shared = self.ui().ctx.shared.clone();
-                    let hud = &mut shared.borrow_mut().hud;
-                    match hud {
-                        Some(hud) => hud.resync(&welcome),
-                        None => {
-                            *hud = Some(HudState::new(&welcome));
-                            self.ui().reset(None);
+                News::Joined { welcome, fresh } => {
+                    godot_print!(
+                        "joined room {} as player {} (P{})",
+                        welcome.room.code,
+                        welcome.you,
+                        slot + 1
+                    );
+                    self.flow.joined(slot, &welcome.room.code, welcome.rejoin);
+                    self.couch.set_status(slot, Status::In);
+                    self.errors.remove(&slot);
+                    if fresh {
+                        let shared = self.ui().ctx.shared.clone();
+                        let hud = &mut shared.borrow_mut().hud;
+                        match hud {
+                            Some(hud) => hud.resync(&welcome),
+                            None => {
+                                *hud = Some(HudState::new(slot, &welcome));
+                                self.ui().reset(None);
+                            }
                         }
+                        self.enter_arena();
                     }
-                    self.enter_arena();
+                    self.update_locals();
                 }
                 News::Snapshot(snapshot) => {
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
@@ -415,36 +529,29 @@ impl GameRoot {
                     }
                 }
                 News::Error(code, message) => {
-                    godot_print!("server error {code:?}: {message}");
-                    self.flow.error(code, &message);
+                    godot_print!("server error for P{}: {code:?}: {message}", slot + 1);
+                    self.errors.insert(slot, (code, message));
                 }
                 News::Closed(reason) => {
-                    godot_print!("disconnected: {reason}");
-                    match self.flow.closed(&reason) {
-                        Some(target) => self.connect(target),
-                        None => {
-                            self.close_session();
-                            if let Remedy::EnterCode(_) = self.flow.remedy {
-                                self.ui().reset(Some(Page::Menu));
-                                self.ui().open(Page::Join);
-                            } else {
-                                self.ui().reset(Some(Page::Lost));
-                            }
-                        }
+                    godot_print!("P{} disconnected: {reason}", slot + 1);
+                    if self.session.as_ref().is_some_and(|s| s.is_in()) {
+                        let why = self.errors.remove(&slot).map(|e| e.0);
+                        self.couch.dropped(slot, why);
+                        self.update_locals();
+                    } else {
+                        return self.disconnected(&reason);
                     }
-                    self.update_music();
-                    return;
                 }
             }
         }
 
         let Some(session) = &mut self.session else { return };
-        let events = session.advance(dt);
+        let mut events = session.advance(dt);
+        let private = session.take_private();
         let states: Vec<_> = session.frame.players.iter().map(|p| p.state).collect();
         if session.age > SETTLED {
             self.flow.settled();
         }
-        self.update_arena(&events, dt);
         let sounds = {
             let mut shared = self.ui().ctx.shared.borrow_mut();
             let Some(hud) = &mut shared.hud else { return };
@@ -452,12 +559,222 @@ impl GameRoot {
             for event in &events {
                 hud.apply(event);
             }
+            for (slot, event) in &private {
+                hud.apply_private(*slot, event);
+            }
             hud.set_states(states.into_iter());
             std::mem::take(&mut hud.sounds)
         };
-        for id in sounds {
+        events.extend(private.into_iter().map(|e| e.1));
+        self.update_arena(&events, dt);
+        // The same thing happening to several people is not louder.
+        let mut played = BTreeSet::new();
+        for id in sounds.into_iter().filter(|s| played.insert(*s)) {
             self.audio().play_ui(id);
         }
+    }
+
+    // ------------------------------------------------------------ the couch
+
+    /// Where a press ends up.
+    fn place(&mut self) -> Place {
+        let picking =
+            |s: &ui::Shared| s.hud.as_ref().is_some_and(|h| !h.couch() && h.picking_fullscreen());
+        if self.flow.stage() != Stage::Playing {
+            Place::Menu
+        } else if self.ui().page().is_some() || picking(&self.ui().ctx.shared.borrow()) {
+            Place::Page
+        } else {
+            Place::Fight
+        }
+    }
+
+    /// Takes note of something that was pressed or moved. Returns whether to keep it from the
+    /// interface.
+    fn hear(&mut self, event: &Gd<InputEvent>) -> bool {
+        let swap = self.ui().ctx.shared.borrow().settings.controls.swap_sticks;
+        let Some(heard) = self.input.event(event, swap) else { return false };
+        if self.capture(&heard) {
+            return true;
+        }
+        let place = self.place();
+        if let Device::Pad(_) = heard.device
+            && !self.input.held_source(heard.device, Source::Button(pad::BACK))
+        {
+            self.couch.hold(heard.device, false);
+        }
+        let outcome = heard.meaning().map(|m| self.couch.press(heard.device, m, place));
+        match outcome {
+            Some(Outcome::Joined(slot)) => {
+                self.audio().play_ui("player_join");
+                self.ui().ctx.shared.borrow_mut().selected = slot;
+                return true;
+            }
+            Some(Outcome::Took(_) | Outcome::Again(_)) => {
+                self.input.touched = heard.touched;
+                self.audio().play_ui("ui_click");
+                return true;
+            }
+            Some(Outcome::Full) => {
+                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                    hud.toast(ToastKind::Info, None, "This couch is full");
+                }
+                return true;
+            }
+            Some(Outcome::Ignore) => {
+                // Whatever happens, Escape gets one out of here.
+                if heard.pressed == Some(Source::Key(crate::controls::ESCAPE))
+                    && self.flow.stage() == Stage::Playing
+                {
+                    self.open_pause(None);
+                }
+                return true;
+            }
+            Some(Outcome::Use) | None => {}
+        }
+        let Some(slot) = self.couch.slot_of(heard.device) else {
+            // Somebody else's pad; but the mouse can always be used.
+            if heard.device != Device::Keyboard {
+                return true;
+            }
+            self.input.touched = heard.touched;
+            ui::set_nav(heard.touched != Touched::Mouse);
+            self.cancel |= heard.cancel;
+            return false;
+        };
+        if heard.pressed == Some(Source::Button(pad::BACK)) {
+            self.couch.hold(heard.device, true);
+        }
+        let owner = self.ui().ctx.shared.borrow().owner;
+        if owner.is_some_and(|o| o != slot) {
+            return true; // It is not their menu.
+        }
+        self.input.touched = heard.touched;
+        ui::set_nav(heard.touched != Touched::Mouse);
+        self.cancel |= heard.cancel;
+        let shuffle = heard.pressed == Some(Source::Button(pad::Y));
+        if shuffle && self.ui().page() == Some(Page::Menu) {
+            let shared = self.ui().ctx.shared.clone();
+            shared.borrow_mut().settings.profiles[slot].look = ui::shuffled_look();
+            self.perform(Action::Sound("ui_click"));
+            self.perform(Action::ProfileChanged);
+        }
+        false
+    }
+
+    /// Devices, and connections for whoever has none yet.
+    fn update_couch(&mut self, dt: f64) {
+        let input = &self.input;
+        for change in self.couch.update(dt, |n| input.connected(n)) {
+            match change {
+                Change::Lost(slot) => {
+                    godot_print!("P{} has lost their controller", slot + 1);
+                    self.audio().play_ui("player_leave");
+                    if self.couch.solo() && self.place() == Place::Fight {
+                        self.open_pause(None);
+                    }
+                }
+                Change::Found(_) => self.audio().play_ui("player_join"),
+                Change::Left(slot) => self.gone(slot),
+            }
+        }
+        let mut shared = self.ui.as_ref().expect("created in ready").ctx.shared.borrow_mut();
+        if self.couch.seat(shared.selected).is_none() {
+            shared.selected = self.couch.first();
+        }
+        if self.couch.solo() || shared.owner.is_some_and(|o| self.couch.seat(o).is_none()) {
+            shared.owner = None;
+        }
+        drop(shared);
+
+        // The others follow the first one.
+        let scripted = arena::demo::Demo::from_args().is_some();
+        let target = self.flow.target().filter(|t| !scripted && !matches!(t, Target::Demo(_)));
+        let Some(target) = target.filter(|_| self.flow.stage() == Stage::Playing).cloned() else {
+            return;
+        };
+        for slot in self.couch.waiting() {
+            let net = self.backend(slot, &target);
+            let (Some(session), Some(net)) = (&mut self.session, net) else {
+                self.couch.dropped(slot, Some(ErrorCode::RoomFull));
+                continue;
+            };
+            session.add(slot, net, self.args.autoplay);
+            self.couch.set_status(slot, Status::Connecting);
+        }
+    }
+
+    /// Somebody has got up from the couch.
+    fn gone(&mut self, slot: usize) {
+        godot_print!("P{} has left the couch", slot + 1);
+        self.errors.remove(&slot);
+        if self.flow.stage() != Stage::Playing {
+            self.audio().play_ui("player_leave");
+            // The one everybody was waiting for.
+            if self.flow.stage() == Stage::Connecting
+                && let Some(target) = self.flow.target().cloned()
+            {
+                self.connect(target);
+            }
+            return;
+        }
+        if self.ui().ctx.shared.borrow().owner == Some(slot) {
+            self.ui().reset(None);
+        }
+        let Some(session) = &mut self.session else { return };
+        session.remove(slot);
+        if session.is_in() {
+            self.update_locals();
+        } else {
+            self.disconnected("The connection was lost");
+        }
+    }
+
+    fn open_pause(&mut self, slot: Option<usize>) {
+        self.audio().play_ui("ui_click");
+        let couch = !self.couch.solo();
+        self.ui().ctx.shared.borrow_mut().owner = slot.filter(|_| couch);
+        let small = couch && slot.is_some();
+        self.ui().open(if small { Page::CouchPause } else { Page::Pause });
+    }
+
+    // ------------------------------------------------------------ changing controls
+
+    /// While somebody is choosing a key, that gets all of them. Returns whether it was for that.
+    fn capture(&mut self, heard: &Heard) -> bool {
+        let shared = self.ui().ctx.shared.clone();
+        let mut s = shared.borrow_mut();
+        let Some(capture) = s.capture.as_mut().filter(|c| c.conflict.is_none()) else {
+            return false;
+        };
+        let Some(source) = heard.pressed else { return true };
+        let (kind, deed, place) = (capture.kind, capture.deed, capture.place);
+        let choice = match source {
+            Source::Key(crate::controls::ESCAPE) => {
+                // It can be what one wants, for pausing; that is what it does anyway.
+                s.capture = None;
+                drop(s);
+                self.audio().play_ui("ui_back");
+                return true;
+            }
+            Source::Key(crate::controls::DELETE) => None,
+            // Aiming is not a button.
+            Source::Axis(2..=3, _) => return true,
+            _ if source.kind() == kind => Some(source),
+            _ => return true,
+        };
+        let conflict = choice
+            .and_then(|c| s.settings.controls.conflict(kind, deed, c).map(|other| (c, other.deed)));
+        if conflict.is_some() {
+            s.capture.as_mut().expect("just looked").conflict = conflict;
+            return true;
+        }
+        s.settings.controls.bind(kind, deed, place, choice);
+        s.capture = None;
+        drop(s);
+        self.perform(Action::Sound("ui_click"));
+        self.perform(Action::SettingsChanged);
+        true
     }
 
     fn perform(&mut self, action: Action) {
@@ -491,15 +808,47 @@ impl GameRoot {
             }
             Action::ProfileChanged => self.save_in = Some(1.0),
             Action::Pick(index) => {
-                if !self.ui().pick_ready() {
-                    return;
+                if self.ui().pick_ready() {
+                    self.pick(self.couch.first(), index);
                 }
+            }
+            Action::Seat(slot) => {
+                if self.couch.seat(slot).is_some() {
+                    self.ui().ctx.shared.borrow_mut().selected = slot;
+                } else if let Some(slot) = self.couch.add_keyboard() {
+                    self.audio().play_ui("player_join");
+                    self.ui().ctx.shared.borrow_mut().selected = slot;
+                }
+            }
+            Action::DropOut(slot) => {
+                if self.couch.leave(slot) {
+                    self.gone(slot);
+                }
+            }
+            Action::Rebind(kind, deed, place) => {
+                let capture = Capture { kind, deed, place, age: 0.0, conflict: None };
+                self.ui().ctx.shared.borrow_mut().capture = Some(capture);
+            }
+            Action::AnswerRebind(swap) => {
                 let shared = self.ui().ctx.shared.clone();
-                let msg = shared.borrow_mut().hud.as_mut().and_then(|h| h.choose(index));
-                self.send(msg);
+                let mut s = shared.borrow_mut();
+                if let Some(c) = s.capture.take()
+                    && let Some((source, _)) = c.conflict
+                    && swap
+                {
+                    s.settings.controls.bind(c.kind, c.deed, c.place, Some(source));
+                    drop(s);
+                    self.perform(Action::SettingsChanged);
+                }
+            }
+            Action::ResetControls(kind) => {
+                self.ui().ctx.shared.borrow_mut().settings.controls.reset(kind);
+                self.ui().refresh();
+                self.perform(Action::SettingsChanged);
             }
             Action::SetBotFill(n) => {
-                self.send(Some(ClientMsg::SetBotFill(n)));
+                let host = self.ui().ctx.shared.borrow().hud.as_ref().and_then(|h| h.hosting());
+                self.send(host.unwrap_or(0), Some(ClientMsg::SetBotFill(n)));
                 // Offline, the world is on hold: show the result anyway.
                 let offline = self.flow.offline();
                 if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud
@@ -517,50 +866,135 @@ impl GameRoot {
         }
     }
 
-    fn send(&mut self, msg: Option<ClientMsg>) {
+    fn send(&mut self, slot: usize, msg: Option<ClientMsg>) {
         if let (Some(session), Some(msg)) = (&mut self.session, msg) {
-            session.send(msg);
+            session.send(slot, msg);
         }
+    }
+
+    fn pick(&mut self, slot: usize, index: usize) {
+        let shared = self.ui().ctx.shared.clone();
+        let msg = shared.borrow_mut().hud.as_mut().and_then(|h| h.choose(slot, index));
+        self.send(slot, msg);
     }
 
     // ------------------------------------------------------------ keys outside of controls
 
     fn hotkeys(&mut self) {
         let playing = self.flow.stage() == Stage::Playing;
-        let page = self.ui().page();
-        if page.is_some() {
+        let shared = self.ui().ctx.shared.clone();
+        let controls = shared.borrow().settings.controls.clone();
+        let input = &self.input;
+        let pause = |device: Device| {
+            // There has to be a way.
+            let kind = input::kind(device);
+            let unset = controls.sources(kind, Deed::Pause).next().is_none();
+            let usual = match kind {
+                Kind::Keyboard => Source::Key(crate::controls::ESCAPE),
+                Kind::Pad => Source::Button(pad::START),
+            };
+            input.just(device, Deed::Pause, &controls)
+                || (unset && input.just_source(device, usual))
+        };
+        let seats: Vec<_> = self.couch.seats().map(|(i, s)| (i, s.device)).collect();
+        let paused: Vec<_> = seats.iter().filter(|s| pause(s.1)).map(|s| s.0).collect();
+        if let Some(page) = self.ui().page() {
+            if shared.borrow().capture.is_some() {
+                if self.cancel {
+                    shared.borrow_mut().capture = None;
+                }
+                return;
+            }
+            let owner = shared.borrow().owner;
             // Escape and the B button; Start also closes the pause menu.
-            if input::just_pressed("ui_cancel") || (playing && input::just_pressed(input::PAUSE)) {
-                if matches!(page, Some(Page::Connecting | Page::Lost)) {
+            let start = playing && paused.iter().any(|&p| owner.is_none_or(|o| o == p));
+            if self.cancel || start {
+                if matches!(page, Page::Connecting | Page::Lost) {
                     self.perform(Action::Leave);
                     self.audio().play_ui("ui_back");
                 } else if self.ui().back() {
                     self.audio().play_ui("ui_back");
                 }
             }
-            return;
+            if page != Page::CouchPause || self.ui().page() != Some(page) {
+                return;
+            }
+        } else if playing && let Some(&slot) = paused.first() {
+            return self.open_pause(Some(slot));
         }
         if !playing {
             return;
         }
-        if input::just_pressed(input::PAUSE) {
-            self.audio().play_ui("ui_click");
-            self.ui().open(Page::Pause);
-            return;
-        }
-        let (offered, full) = {
-            let shared = self.ui().ctx.shared.clone();
-            let shared = shared.borrow();
-            let hud = shared.hud.as_ref();
-            (hud.is_some_and(|h| h.offer.is_some()), hud.is_some_and(|h| h.picking_fullscreen()))
-        };
-        if offered {
-            let actions: &[&str] = if full { &input::PICKS } else { &input::QUICK_PICKS };
-            if let Some(i) = actions.iter().position(|a| input::just_pressed(a)) {
-                self.perform(Action::Pick(i));
+        for (slot, device) in seats {
+            if self.input.just(device, Deed::Scores, &controls)
+                && let Device::Pad(n) = device
+                && !self.boards.remove(&n)
+            {
+                self.boards.insert(n);
             }
-        } else if let Some(i) = input::EMOTES.iter().position(|a| input::just_pressed(a)) {
-            self.send(Some(ClientMsg::Emote(i as u8)));
+            let busy = shared.borrow().owner == Some(slot) && self.ui().page().is_some();
+            if !busy {
+                self.choose_or_emote(slot, device);
+            }
+        }
+    }
+
+    /// The keys for that are partly the same.
+    fn choose_or_emote(&mut self, slot: usize, device: Device) {
+        let shared = self.ui().ctx.shared.clone();
+        let mut s = shared.borrow_mut();
+        let (controls, mut pick, mut msg) = (s.settings.controls.clone(), None, None);
+        let input = &self.input;
+        let first = |deeds: &[Deed]| deeds.iter().position(|&d| input.just(device, d, &controls));
+        let Some(hud) = &mut s.hud else { return };
+        let Some(offer) = hud.local(slot).and_then(|l| l.offer.as_ref()) else {
+            drop(s);
+            if let Some(i) = first(&Deed::EMOTES) {
+                self.send(slot, Some(ClientMsg::Emote(i as u8)));
+            }
+            return;
+        };
+        let ready = offer.age > PICK_GRACE;
+        let full = hud.is_picking(slot);
+        if !full || device == Device::Keyboard {
+            pick = first(&Deed::PICKS);
+        }
+        if full && hud.couch() && ready {
+            let just = |source| input.just_source(device, source);
+            use Source::{Axis, Button, Key};
+            let (back, on, ok): (&[Source], &[Source], &[Source]) = match device {
+                Device::Keyboard => (
+                    &[Key(65), Key(crate::controls::KEY_LEFT), Key(crate::controls::KEY_UP)],
+                    &[Key(68), Key(crate::controls::KEY_RIGHT), Key(crate::controls::KEY_DOWN)],
+                    &[Key(32), Key(crate::controls::ENTER)],
+                ),
+                // Along the cards, whether they are next to or above each other.
+                Device::Pad(_) => (
+                    &[Button(pad::LEFT), Button(pad::UP), Axis(0, false), Axis(1, false)],
+                    &[Button(pad::RIGHT), Button(pad::DOWN), Axis(0, true), Axis(1, true)],
+                    &[Button(pad::A)],
+                ),
+            };
+            if back.iter().any(|&b| just(b)) {
+                hud.steer(slot, -1);
+            } else if on.iter().any(|&b| just(b)) {
+                hud.steer(slot, 1);
+            }
+            if ok.iter().any(|&b| just(b)) {
+                msg = hud.accept(slot);
+            }
+            if device == Device::Keyboard && input.touched == Touched::Mouse {
+                let under = ui::couch::card_at(hud, slot, self.base().get_global_mouse_position());
+                hud.point_at(slot, under);
+                if under.is_some() && just(Source::Mouse(1)) {
+                    pick = under;
+                }
+            }
+        }
+        drop(s);
+        self.send(slot, msg);
+        if let Some(i) = pick.filter(|_| ready) {
+            self.pick(slot, i);
         }
     }
 
@@ -575,20 +1009,93 @@ impl GameRoot {
         if playing && self.session.as_ref().is_some_and(|s| s.age > 1.0) {
             self.open_requested_page();
         }
-        let captured = self.ui().captures_input();
-        self.input.update_cursor(playing && !captured);
+        if let Some(c) = &mut self.ui().ctx.shared.borrow_mut().capture {
+            c.age += dt;
+        }
+        let shared = self.ui().ctx.shared.clone();
+        let stale = |c: &Capture| c.conflict.is_none() && c.age > CAPTURE_SECONDS;
+        if self.ui().page() != Some(Page::Controls)
+            || shared.borrow().capture.as_ref().is_some_and(stale)
+        {
+            shared.borrow_mut().capture = None;
+        }
 
-        let crosshair = self.input.crosshair().filter(|_| playing && !captured);
-        let crosshair = crosshair.map(|at| self.world_to_screen(at));
+        // Everybody aims at something. The mouse pointer shows it for the one who has the mouse.
+        let solo = self.couch.solo();
+        let mut cursor = Cursor::Hidden;
+        let mut reticles = vec![];
+        // Whoever has nothing to choose can still move about, but hardly sees anything.
+        let covered = shared.borrow().hud.as_ref().is_some_and(|h| h.picking_fullscreen());
+        for (slot, seat) in self.couch.seats() {
+            let mine = playing && !self.ui.as_ref().is_some_and(|ui| ui.captures_input(slot));
+            let look = {
+                let s = shared.borrow();
+                let hud = s.hud.as_ref();
+                let id = hud.and_then(|h| h.local(slot)).map(|l| l.id);
+                let alive = hud.zip(id).is_some_and(|(h, id)| h.alive(id));
+                let entry = hud.zip(id).and_then(|(h, id)| h.roster.get(&id));
+                entry.filter(|_| alive || solo).map(|e| e.look)
+            };
+            let color = look.filter(|_| !solo).map(ui::player_color);
+            match seat.device {
+                Device::Keyboard if mine => {
+                    let dot = color.unwrap_or(Color::from_rgb(1.0, 0.42, 0.29));
+                    cursor = Cursor::Crosshair(dot);
+                }
+                Device::Keyboard => cursor = Cursor::Normal,
+                Device::Pad(_) if mine && look.is_some() && !covered => {
+                    let session = self.session.as_ref();
+                    let at = match self.args.autoplay {
+                        true => session.map(|s| s.last_aim(slot)),
+                        false => self.input.aim(seat.device),
+                    };
+                    reticles.extend(at.map(|at| (self.world_to_screen(at), color)));
+                }
+                Device::Pad(_) => {}
+            }
+        }
+        // Nobody uses the mouse, except perhaps for the menu.
+        if cursor == Cursor::Hidden
+            && (!playing || self.ui().page().is_some())
+            && self.input.touched == Touched::Mouse
+        {
+            cursor = Cursor::Normal;
+        }
+        self.input.show_cursor(cursor);
+
         let offline = self.flow.offline();
-        let ping = self.session.as_ref().and_then(|s| s.ping).filter(|_| !offline);
+        let ping = self.session.as_ref().and_then(|s| s.links().next()?.ping).filter(|_| !offline);
+        let controls = shared.borrow().settings.controls.clone();
+        // With several people, holding the button on a pad means leaving: there it is a switch.
+        self.boards.retain(|&n| {
+            let slot = self.couch.slot_of(Device::Pad(n));
+            slot.and_then(|s| self.couch.seat(s)).is_some_and(|s| !solo && s.leaving() == 0.0)
+        });
+        let holding = |(_, s): (usize, &couch::Seat)| {
+            (solo || s.device == Device::Keyboard)
+                && self.input.held(s.device, Deed::Scores, &controls)
+        };
         let show_board = playing
-            && (input::held(input::SCOREBOARD) || self.args.screen == Some(Page::Scoreboard));
+            && (self.couch.seats().any(holding)
+                || !self.boards.is_empty()
+                || self.args.screen == Some(Page::Scoreboard));
+        let seats: Vec<_> = self
+            .couch
+            .seats()
+            .map(|(slot, s)| SeatView {
+                slot,
+                device: s.device,
+                status: s.status.clone(),
+                lost: s.lost,
+                leaving: if solo { 0.0 } else { s.leaving() },
+            })
+            .collect();
+        let taken = |n: &i32| self.couch.slot_of(Device::Pad(*n)).is_some();
+        let free_pads = !self.input.pads().iter().all(taken);
         let (stage, reconnecting, reason) =
             (self.flow.stage(), self.flow.reconnecting, self.flow.reason.clone());
         let (dropped, remedy) = (self.flow.dropped, self.flow.remedy.clone());
         let server = self.server();
-        let pad = self.input.pad_aim;
         {
             let mut s = self.ui().ctx.shared.borrow_mut();
             s.stage = stage;
@@ -601,8 +1108,9 @@ impl GameRoot {
             s.ping = ping.map(|p| p.round() as u32);
             s.offline = offline;
             s.scoreboard = show_board;
-            s.crosshair = crosshair;
-            s.pad = pad;
+            s.reticles = reticles;
+            s.seats = seats;
+            s.free_pads = free_pads;
         }
         self.ui().update(dt);
     }
@@ -620,6 +1128,10 @@ impl GameRoot {
                 }
                 if page == Page::Connecting {
                     self.ui().ctx.shared.borrow_mut().target = "ws://play.example.com:7777".into();
+                }
+                if page == Page::CouchPause {
+                    let last = self.couch.seats().last().map(|s| s.0);
+                    return self.open_pause(last);
                 }
                 self.ui().open(page);
             }
@@ -642,7 +1154,17 @@ impl GameRoot {
     /// `--press`, `--shot` and `--quit-after`.
     fn harness(&mut self) {
         while self.args.press.first().is_some_and(|p| self.elapsed >= p.at) {
-            input::simulate(&self.args.press.remove(0));
+            let press = self.args.press.remove(0);
+            if let Pressed::Shot(path) = &press.what {
+                self.save_screenshot(path);
+                continue;
+            }
+            // `stick@` alone is enough to play with a gamepad.
+            if let (Pressed::Stick(..), Some(n)) = (&press.what, press.pad) {
+                self.couch.follow(Device::Pad(n));
+            }
+            let controls = self.ui().ctx.shared.borrow().settings.controls.clone();
+            self.input.simulate(&press, &controls);
         }
         let mut quit_after = self.args.quit_after;
         if self.args.shot.is_some() && self.elapsed >= self.args.shot_after.unwrap_or(3.0) {

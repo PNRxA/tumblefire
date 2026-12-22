@@ -1,4 +1,6 @@
 use super::{Backend, NetEvent};
+use std::cell::RefCell;
+use std::rc::Rc;
 use tumblefire_core::DT;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig};
@@ -8,59 +10,118 @@ const PATIENCE: f64 = 2.5;
 /// After a long frame, slow down rather than simulate a burst.
 const MAX_TICKS_PER_POLL: f64 = 8.0;
 
-/// A room running inside the client, for offline play against bots.
+/// A room running inside the client, for offline play against bots and with others on the same
+/// couch. It exists as long as somebody is in it.
 ///
-/// It advances whenever an input comes in, which happens once per tick, so that the input has an
-/// effect at once. There is a snapshot of every tick, and no delay.
-pub struct Local {
+/// It advances as soon as everybody's input for a tick is there, which happens once per tick, so
+/// that the input has an effect at once. There is a snapshot of every tick, and no delay.
+#[derive(Clone)]
+pub struct LocalRoom(Rc<RefCell<House>>);
+
+struct House {
     room: Room,
-    me: PlayerId,
+    guests: Vec<Guest>,
     /// Ticks since the last one.
     since: f64,
+}
+
+struct Guest {
+    id: PlayerId,
+    /// Has sent the input for the next tick.
+    ready: bool,
     out: Vec<NetEvent>,
+}
+
+/// One player's place in a [`LocalRoom`].
+pub struct Local {
+    house: LocalRoom,
+    me: PlayerId,
+}
+
+impl LocalRoom {
+    pub fn new(config: RoomConfig) -> Self {
+        let house = House { room: Room::new(config), guests: vec![], since: 0.0 };
+        Self(Rc::new(RefCell::new(house)))
+    }
+
+    /// `None` if there is no space.
+    pub fn join(&self, hello: Hello) -> Option<Local> {
+        let mut house = self.0.borrow_mut();
+        let me = house.room.join_as(&hello.name, hello.look, hello.rejoin).ok()?;
+        house.guests.push(Guest { id: me, ready: false, out: vec![] });
+        Some(Local { house: self.clone(), me })
+    }
+}
+
+impl House {
+    fn tick(&mut self) {
+        self.since = (self.since - 1.0).max(0.0);
+        self.room.tick();
+        for guest in &mut self.guests {
+            guest.ready = false;
+            let reliable = self.room.drain_outbox(guest.id);
+            let snapshot = ServerMsg::Snapshot(self.room.snapshot_for(guest.id));
+            guest.out.extend(reliable.into_iter().chain([snapshot]).map(NetEvent::Message));
+        }
+    }
+
+    fn guest(&mut self, id: PlayerId) -> &mut Guest {
+        self.guests.iter_mut().find(|g| g.id == id).expect("is here until dropped")
+    }
 }
 
 impl Local {
     pub fn new(hello: Hello, config: RoomConfig) -> Self {
-        let mut room = Room::new(config);
-        let me = room.join(&hello.name, hello.look).expect("a new room has space");
-        Self { room, me, since: 0.0, out: vec![] }
+        LocalRoom::new(config).join(hello).expect("a new room has space")
     }
 
     /// The complete state of the room right now.
     pub fn welcome(&self) -> Welcome {
-        self.room.welcome_for(self.me)
-    }
-
-    fn tick(&mut self) {
-        self.since = (self.since - 1.0).max(0.0);
-        self.room.tick();
-        let reliable = self.room.drain_outbox(self.me);
-        let snapshot = ServerMsg::Snapshot(self.room.snapshot_for(self.me));
-        self.out.extend(reliable.into_iter().chain([snapshot]).map(NetEvent::Message));
+        self.house.0.borrow().room.welcome_for(self.me)
     }
 }
 
 impl Backend for Local {
     fn send(&mut self, msg: ClientMsg) {
+        let house = &mut *self.house.0.borrow_mut();
         let input = matches!(msg, ClientMsg::Input(_));
-        self.room.handle_msg(self.me, msg);
+        if input && house.guest(self.me).ready {
+            // Somebody else has nothing to say (yet).
+            house.tick();
+        }
+        house.room.handle_msg(self.me, msg);
         if input {
-            self.tick();
+            house.guest(self.me).ready = true;
+            if house.guests.iter().all(|g| g.ready) {
+                house.tick();
+            }
         }
     }
 
     fn poll(&mut self, dt: f64) -> Vec<NetEvent> {
-        self.since = (self.since + dt / DT as f64).min(MAX_TICKS_PER_POLL);
-        while self.since > PATIENCE {
-            self.tick();
+        let house = &mut *self.house.0.borrow_mut();
+        // Time passes once, however many there are.
+        if house.guests[0].id == self.me {
+            house.since = (house.since + dt / DT as f64).min(MAX_TICKS_PER_POLL);
+            while house.since > PATIENCE {
+                house.tick();
+            }
         }
-        std::mem::take(&mut self.out)
+        std::mem::take(&mut house.guest(self.me).out)
     }
 
     /// Between the last two ticks, so that motion is smooth at any frame rate.
     fn now(&self) -> Option<f64> {
-        Some(self.room.sim().tick() as f64 - 1.0 + self.since.min(1.0))
+        let house = self.house.0.borrow();
+        Some(house.room.sim().tick() as f64 - 1.0 + house.since.min(1.0))
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        let house = &mut *self.house.0.borrow_mut();
+        house.room.leave(self.me);
+        house.guests.retain(|g| g.id != self.me);
     }
 }
 
@@ -69,15 +130,20 @@ mod tests {
     use super::*;
     use tumblefire_core::TICK_RATE;
 
-    fn local() -> Local {
-        let hello = Hello {
+    fn hello(name: &str) -> Hello {
+        Hello {
             version: PROTOCOL_VERSION,
-            name: "Ada".into(),
+            name: name.into(),
             look: PlayerLook::default(),
             room: RoomSelector::Quick,
             rejoin: None,
-        };
-        Local::new(hello, RoomConfig::default())
+        }
+    }
+    fn local() -> Local {
+        Local::new(hello("Ada"), RoomConfig::default())
+    }
+    fn input(seq: u32) -> ClientMsg {
+        ClientMsg::Input(InputFrame { seq, ..Default::default() })
     }
 
     #[test]
@@ -103,5 +169,50 @@ mod tests {
                 assert!((last - 240.0).abs() < 4.0, "{last} at {fps} fps, playing: {playing}");
             }
         }
+    }
+
+    #[test]
+    fn several_people_share_the_time() {
+        let room = LocalRoom::new(RoomConfig::default());
+        let mut a = room.join(hello("Ada")).unwrap();
+        let mut b = room.join(hello("Bob")).unwrap();
+        let ticks = |l: &Local| l.house.0.borrow().room.sim().tick();
+        for seq in 1..=60 {
+            // The tick waits for both, and then does not wait any more.
+            a.send(input(seq));
+            assert_eq!(ticks(&a), seq - 1);
+            b.send(input(seq));
+            assert_eq!(ticks(&a), seq);
+            a.poll(DT as f64);
+            b.poll(DT as f64);
+        }
+        assert_eq!(ticks(&a), 60);
+        // One falls silent: the other one plays on.
+        for seq in 61..=120 {
+            a.send(input(seq));
+            a.poll(DT as f64);
+        }
+        assert!(ticks(&a) >= 118);
+        // And has the room for themselves in the end, whoever was there first.
+        drop(a);
+        for seq in 61..=120 {
+            b.send(input(seq));
+            b.poll(DT as f64);
+        }
+        assert!(ticks(&b) >= 176);
+        assert_eq!(room.0.borrow().room.human_count(), 1);
+    }
+
+    #[test]
+    fn a_full_room_and_coming_back() {
+        let room = LocalRoom::new(RoomConfig { max_players: 2, ..Default::default() });
+        let mut a = room.join(hello("Ada")).unwrap();
+        let b = room.join(hello("Bob")).unwrap();
+        assert!(room.join(hello("Eve")).is_none());
+        let (id, token) = (b.me, b.welcome().rejoin);
+        drop(b);
+        a.send(input(1));
+        let b = room.join(Hello { rejoin: Some(token), ..hello("Bob") }).unwrap();
+        assert_eq!(b.me, id);
     }
 }

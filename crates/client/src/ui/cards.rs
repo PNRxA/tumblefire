@@ -235,3 +235,95 @@ pub fn row(pen: &mut Pen, id: CardId, r: Rect2, count: usize, hover: f32) {
         size -= 1.0;
     }
 }
+
+/// A wide version of the front, for when there is no space for proper cards: `r.size` about
+/// 430 to 580 by 200. Everything on it can be read from a couch.
+pub fn tile(pen: &mut Pen, id: CardId, r: Rect2, owned: usize, hot: bool) {
+    let def = cards::get(id);
+    let (_, color, frame) = card_glyph(def);
+    pen.round(r, 24.0, frame);
+    let face = r.grow(-5.0);
+    pen.round(face, 20.0, mix(rgb(0x241d3a), color, if hot { 0.26 } else { 0.12 }));
+    let (x, y) = (r.position.x + 18.0, r.position.y + 14.0);
+    let icon = 62.0;
+    chip(pen, id, v2(x + icon / 2.0, y + icon / 2.0), icon, 1);
+    let left = x + icon + 16.0;
+    let room = r.end().x - left - 16.0;
+    pen.text_fit(card_name(id), v2(left, y + 20.0), room, display(33.0, rgb(CREAM)).left());
+    let Some(def) = def else { return };
+    let (label, color) = rarity(def.rarity);
+    pen.text(label, v2(left, y + 49.0), display(16.0, color).left());
+    if owned > 0 {
+        let at = v2(r.end().x - 16.0, y + 49.0);
+        pen.text(&format!("you have {owned}"), at, body(17.0, rgb(YELLOW)).right());
+    }
+
+    let (top, bottom) = (y + icon + 10.0, r.end().y - 12.0);
+    let width = r.size.x - 66.0;
+    let mut size = 25.0;
+    let rows = loop {
+        let style = body(size, Color::WHITE);
+        let rows: Vec<_> =
+            def.lines.iter().map(|&(t, good)| (pen.wrap(t, width, style), good)).collect();
+        let count: usize = rows.iter().map(|(l, _)| l.len()).sum();
+        if size <= 14.0 || count as f32 * size * 1.16 <= bottom - top {
+            break rows;
+        }
+        size -= 1.0;
+    };
+    let step = size * 1.16;
+    let count: usize = rows.iter().map(|(l, _)| l.len()).sum();
+    let mut at = (top + bottom - (count as f32 - 1.0) * step) / 2.0;
+    for (lines, good) in rows {
+        let color = rgb(if good { 0x8fe57f } else { 0xff8f8f });
+        let d = if good { -1.0 } else { 1.0 };
+        let m = v2(x + 12.0, at);
+        pen.poly(&[m + v2(-8.0, -5.0 * d), m + v2(0.0, 8.0 * d), m + v2(8.0, -5.0 * d)], color);
+        for line in lines {
+            pen.text(&line, v2(x + 32.0, at), body(size, color).left());
+            at += step;
+        }
+    }
+}
+
+/// Icon and name with what it does in one line below, `r.size` about 280 by 60.
+pub fn line(pen: &mut Pen, id: CardId, r: Rect2, hot: bool) {
+    let def = cards::get(id);
+    let (_, color, frame) = card_glyph(def);
+    let fill = mix(rgb(0x241d3a), color, if hot { 0.4 } else { 0.12 });
+    pen.boxed(r, 13.0, Some(fill), Some((2.0, frame)), None);
+    let icon = (r.size.y - 14.0).min(44.0);
+    let mid = r.center().y;
+    chip(pen, id, v2(r.position.x + 24.0 + icon / 2.0, mid), icon, 1);
+    let left = r.position.x + 34.0 + icon;
+    let room = r.end().x - left - 10.0;
+    pen.text_fit(card_name(id), v2(left, mid - 13.0), room, display(19.0, rgb(CREAM)).left());
+    let Some(def) = def else { return };
+    // In as many as two lines, as large as they fit.
+    let mut size = 15.0;
+    let words = loop {
+        let mut words = vec![];
+        let (mut x, mut row) = (0.0, 0);
+        for (i, (text, good)) in def.lines.iter().enumerate() {
+            let style = body(size, rgb(if *good { 0x8fe57f } else { 0xff8f8f })).left();
+            let comma = if i + 1 < def.lines.len() { "," } else { "" };
+            for word in format!("{text}{comma}").split(' ') {
+                let w = pen.width(word, style);
+                if x > 0.0 && x + w > room {
+                    (x, row) = (0.0, row + 1);
+                }
+                words.push((word.to_string(), v2(x, row as f32), style));
+                x += w + size * 0.27;
+            }
+        }
+        if size <= 10.0 || row < 2 {
+            break words;
+        }
+        size -= 1.0;
+    };
+    let rows = words.last().map_or(0.0, |w| w.1.y);
+    for (word, at, style) in words {
+        let y = mid + 11.0 + (at.y - rows / 2.0) * size * 1.05;
+        pen.text(&word, v2(left + at.x, y), style);
+    }
+}

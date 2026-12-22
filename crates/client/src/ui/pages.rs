@@ -3,11 +3,14 @@
 
 use super::blob::{self, Pose, blob};
 use super::cards;
+use super::controls;
+use super::couch::{badge, device_glyph, panel_rect};
 use super::icons::glyph;
 use super::kit::*;
 use super::state::stacks;
 use super::{Action, Ctx, Page, Shared};
 use crate::app::Remedy;
+use crate::couch::{Device, SEATS};
 use crate::settings::{normalize_code, normalize_server};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Control, LineEdit};
@@ -24,11 +27,11 @@ pub struct PageNode {
     /// Selected when the page opens.
     focus: Gd<Control>,
     /// Brings the controls up to date with the settings.
-    refresh: Box<dyn FnMut()>,
+    pub refresh: Box<dyn FnMut()>,
 }
 
 impl PageNode {
-    fn new<T: Inherits<Control>>(root: Gd<Control>, focus: &Gd<T>) -> Self {
+    pub fn new<T: Inherits<Control>>(root: Gd<Control>, focus: &Gd<T>) -> Self {
         Self { root, focus: focus.clone().upcast(), refresh: Box::new(|| {}) }
     }
     pub fn opened(&mut self) {
@@ -43,9 +46,11 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
         (Page::Customize, customize(ctx, root)),
         (Page::Join, join(ctx, root)),
         (Page::Settings, settings(ctx, root)),
+        (Page::Controls, controls::build(ctx, root)),
         (Page::Connecting, connecting(ctx, root)),
         (Page::Lost, lost(ctx, root)),
         (Page::Pause, pause(ctx, root)),
+        (Page::CouchPause, couch_pause(ctx, root)),
     ];
     pages
         .into_iter()
@@ -57,14 +62,14 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
 }
 
 /// A page that stops clicks from reaching what is behind it.
-fn page(root: &Gd<Control>) -> Gd<Control> {
+pub fn page(root: &Gd<Control>) -> Gd<Control> {
     let mut p = layer(root);
     p.set_mouse_filter(MouseFilter::STOP);
     p
 }
 
 /// Panel with a title tab, popping in when shown.
-fn window(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, title: &'static str) {
+pub fn window(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, title: &'static str) {
     window_with(ctx, parent, r, move |_| title);
 }
 
@@ -293,18 +298,23 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     );
     icon_button(rect(next, 836.0, half, 72.0), "cross", "QUIT", 0x6a5aa8, Action::Quit);
 
-    // Your blob
-    let card = rect(1090.0, 440.0, 600.0, 478.0);
+    // Whoever is selected below
+    let card = rect(1090.0, 430.0, 620.0, 310.0);
     let c = ctx.clone();
     sketch(ctx, &root, card, move |pen| {
         let size = card.size;
         pen.panel(Rect2::new(V2::ZERO, size), 36.0);
-        let look = c.shared.borrow().settings.look;
-        pedestal(pen, v2(size.x / 2.0, 244.0), 88.0, look);
+        let s = c.shared.borrow();
+        let look = s.settings.profiles[s.selected].look;
+        pedestal(pen, v2(150.0, 222.0), 72.0, look);
+        let title = if s.couch() { format!("PLAYER {}", s.selected + 1) } else { "YOU".into() };
+        pen.text(&title, v2(290.0, 56.0), display(30.0, rgb(YELLOW)).left());
     });
-    let name = name_field(ctx, &root, rect(1150.0, 748.0, 480.0, 64.0));
+    let x = card.position.x + 286.0;
+    let name = name_field(ctx, &root, rect(x, 516.0, 298.0, 64.0));
     let a = act(Action::Open(Page::Customize));
-    button(ctx, &root, rect(1240.0, 834.0, 300.0, 60.0), "CUSTOMISE", 0x9a5fe0, a);
+    button(ctx, &root, rect(x, 618.0, 298.0, 66.0), "CUSTOMISE", 0x9a5fe0, a);
+    strip(ctx, &root, rect(1090.0, 772.0, 620.0, 146.0));
 
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 1052.0, 1.0, 1.0), move |pen| {
@@ -315,6 +325,91 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let mut node = PageNode::new(root, &play);
     node.refresh = sync_name(ctx, name);
     node
+}
+
+/// The people on this couch, and the places that are still free.
+fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
+    let gap = 14.0;
+    let w = (r.size.x - gap * (SEATS - 1) as f32) / SEATS as f32;
+    for slot in 0..SEATS {
+        let tile = rect(r.position.x + slot as f32 * (w + gap), r.position.y, w, r.size.y);
+        let c = ctx.clone();
+        let b = bare_button(ctx, root, tile, ("ui_hover", "ui_click"), move || {
+            c.act(Action::Seat(slot))
+        });
+        let (me, c) = (b.clone(), ctx.clone());
+        let mut hover = 0.0;
+        drawn(ctx, &b, move |pen| {
+            let s = c.shared.borrow();
+            let hot = me.is_hovered() || focused(&me);
+            ease_to(&mut hover, hot as u8 as f32, 18.0);
+            let all = Rect2::new(V2::ZERO, tile.size);
+            let mid = tile.size.x / 2.0;
+            if focused(&me) {
+                pen.round_line(all.grow(6.0), 30.0, 5.0, rgb(YELLOW));
+            }
+            let Some(seat) = s.seats.iter().find(|x| x.slot == slot) else {
+                // Only the next one says how it works.
+                let next = (0..SEATS).find(|i| s.seats.iter().all(|x| x.slot != *i));
+                let fill = mix(rgb(INK), rgb(PANEL), 0.4 + 0.6 * hover);
+                pen.boxed(all, 24.0, Some(fill), Some((3.0, rgb(PANEL_HI))), None);
+                let bright = rgb(if next == Some(slot) { CREAM } else { GREY });
+                glyph(pen, "plus", v2(mid, 44.0), 17.0, bright, rgb(INK));
+                if next == Some(slot) {
+                    pen.text("PRESS A", v2(mid, 88.0), display(21.0, rgb(CREAM)));
+                    pen.text("to join in", v2(mid, 114.0), body(19.0, rgb(LILAC)));
+                }
+                return;
+            };
+            let profile = &s.settings.profiles[slot];
+            let color = blob::player_color(profile.look);
+            let chosen = s.selected == slot && s.couch();
+            let fill = mix(rgb(PANEL), color, 0.12 + 0.1 * hover + 0.14 * chosen as u8 as f32);
+            let border = if chosen { (5.0, rgb(CREAM)) } else { (3.0, color) };
+            pen.boxed(all, 24.0, Some(fill), Some(border), None);
+            let hop = (time() * 3.0 + slot as f32).sin().abs();
+            let pose = Pose { squash: 0.94 + 0.08 * hop, ..Default::default() };
+            blob(pen, v2(mid, 66.0 - hop * 5.0), 27.0, profile.look, pose);
+            badge(pen, v2(24.0, 20.0), slot, color, 18.0);
+            let ink = rgb(if seat.lost.is_some() { RED } else { LILAC });
+            device_glyph(pen, v2(tile.size.x - 25.0, 20.0), 9.5, seat.device, ink);
+            let style = display(19.0, rgb(CREAM));
+            pen.text_fit(&profile.name, v2(mid, 109.0), tile.size.x - 16.0, style);
+            let hint = match seat.device {
+                _ if seat.leaving > 0.0 => "leaving...",
+                _ if seat.lost.is_some() => "not connected",
+                Device::Pad(_) if s.couch() => "Y: new look",
+                Device::Pad(_) => "gamepad",
+                Device::Keyboard => "keyboard",
+            };
+            pen.text(hint, v2(mid, 130.0), body(15.0, rgb(LILAC)));
+        });
+        // For those who have no button to hold.
+        let c = ctx.clone();
+        let at = rect(tile.end().x - 26.0, tile.position.y - 14.0, 40.0, 40.0);
+        let mut out = bare_button(ctx, root, at, ("ui_hover", "ui_back"), move || {
+            c.act(Action::DropOut(slot))
+        });
+        out.set_focus_mode(FocusMode::NONE);
+        out.set_visible(false);
+        let me = out.clone();
+        drawn(ctx, &out, move |pen| {
+            let color = if me.is_hovered() { rgb(RED) } else { rgb(PANEL_HI) };
+            pen.circle(v2(20.0, 20.0), 18.0, rgb(INK));
+            pen.circle(v2(20.0, 20.0), 15.0, color);
+            glyph(pen, "cross", v2(20.0, 20.0), 8.0, rgb(CREAM), color);
+        });
+        let c = ctx.clone();
+        sketch(ctx, root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+            let s = c.shared.borrow();
+            let keyboard = |x: &super::SeatView| x.slot == slot && x.device == Device::Keyboard;
+            let show = s.couch() && s.seats.iter().any(keyboard);
+            drop(s);
+            if out.is_visible() != show {
+                out.set_visible(show);
+            }
+        });
+    }
 }
 
 /// The player's blob, bouncing in place on a little stage at `ground`.
@@ -356,12 +451,15 @@ fn pedestal(pen: &mut Pen, ground: V2, r: f32, look: PlayerLook) {
 }
 
 fn name_field(ctx: &Ctx, root: &Gd<Control>, r: Rect2) -> Gd<LineEdit> {
-    let initial = ctx.shared.borrow().settings.name.clone();
+    let initial = ctx.shared.borrow().settings.profiles[0].name.clone();
     let mut e = line_edit(root, r, &initial, MAX_NAME_CHARS, 32);
     e.set_placeholder("Your name");
     let c = ctx.clone();
     e.signals().text_changed().connect(move |text: GString| {
-        c.shared.borrow_mut().settings.name = text.to_string();
+        let mut s = c.shared.borrow_mut();
+        let slot = s.selected;
+        s.settings.profiles[slot].name = text.to_string();
+        drop(s);
         c.act(Action::ProfileChanged);
     });
     let mut me = e.clone();
@@ -372,12 +470,34 @@ fn name_field(ctx: &Ctx, root: &Gd<Control>, r: Rect2) -> Gd<LineEdit> {
 fn sync_name(ctx: &Ctx, mut field: Gd<LineEdit>) -> Box<dyn FnMut()> {
     let c = ctx.clone();
     Box::new(move || {
-        let name = c.shared.borrow().settings.name.clone();
+        let s = c.shared.borrow();
+        let name = s.settings.profiles[s.selected].name.clone();
+        drop(s);
         field.set_text(&name);
     })
 }
 
 // ---------------------------------------------------------------- customise
+
+fn look_of(s: &Shared) -> PlayerLook {
+    s.settings.profiles[s.selected].look
+}
+fn look_mut(s: &mut Shared) -> &mut PlayerLook {
+    &mut s.settings.profiles[s.selected].look
+}
+
+/// A random look.
+pub fn shuffled() -> PlayerLook {
+    thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
+    COUNT.set(COUNT.get() + 1);
+    let n = COUNT.get() * 97 + (time() * 1000.0) as u32;
+    let pick = |k: u32, max: u8| (hash(n + k) * max as f32) as u8;
+    PlayerLook {
+        color: pick(1, PLAYER_COLORS.len() as u8),
+        face: pick(2, blob::FACES),
+        hat: pick(3, blob::HATS),
+    }
+}
 
 fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
@@ -386,7 +506,7 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(frame.position.x, frame.position.y, 480.0, 800.0), move |pen| {
         pen.round(rect(30.0, 66.0, 420.0, 584.0), 30.0, rgb(NIGHT));
-        let look = c.shared.borrow().settings.look;
+        let look = look_of(&c.shared.borrow());
         pedestal(pen, v2(240.0, 500.0), 130.0, look);
     });
     let name = name_field(ctx, &root, rect(280.0, 828.0, 420.0, 76.0));
@@ -407,13 +527,13 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let r = rect(x + i as f32 * (size + 10.0), y + 30.0, size, size + 14.0);
             let c = ctx.clone();
             let b = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), move || {
-                set(&mut c.shared.borrow_mut().settings.look, i);
+                set(look_mut(&mut c.shared.borrow_mut()), i);
                 c.act(Action::ProfileChanged);
             });
             let (me, c) = (b.clone(), ctx.clone());
             let mut hover = 0.0;
             drawn(ctx, &b, move |pen| {
-                let current = c.shared.borrow().settings.look;
+                let current = look_of(&c.shared.borrow());
                 // Out-of-range values are legal: compare what they look like.
                 let wrap = |l: PlayerLook| PlayerLook {
                     color: l.color % PLAYER_COLORS.len() as u8,
@@ -464,16 +584,8 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
     }
     let c = ctx.clone();
-    let shuffle = Cell::new(0u32);
     button(ctx, &root, rect(x, 826.0, 300.0, 76.0), "SHUFFLE", 0x9a5fe0, move || {
-        shuffle.set(shuffle.get() + 1);
-        let n = shuffle.get() * 97 + (time() * 1000.0) as u32;
-        let pick = |k: u32, max: u8| (hash(n + k) * max as f32) as u8;
-        c.shared.borrow_mut().settings.look = PlayerLook {
-            color: pick(1, PLAYER_COLORS.len() as u8),
-            face: pick(2, blob::FACES),
-            hat: pick(3, blob::HATS),
-        };
+        *look_mut(&mut c.shared.borrow_mut()) = shuffled();
         c.act(Action::ProfileChanged);
     });
     let c = ctx.clone();
@@ -545,19 +657,6 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
 // ---------------------------------------------------------------- settings
 
-/// What each control does; keep in step with `input.rs`.
-const CONTROLS: [(&str, &str, &str); 9] = [
-    ("Roll", "A / D or arrows", "Left stick"),
-    ("Jump, wall jump", "W or Space", "A or LB"),
-    ("Slam, drop through", "S or Down", "Stick down"),
-    ("Aim and fire", "Mouse, left button", "Right stick, RT"),
-    ("Pulse", "Right button", "LT or RB"),
-    ("Reload", "R", "X"),
-    ("Pick card, emote", "1 2 3 4", "D-pad"),
-    ("Scoreboard", "Tab", "View"),
-    ("Pause", "Esc", "Menu"),
-];
-
 fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(170.0, 120.0, 1580.0, 850.0);
@@ -627,18 +726,24 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     server.signals().text_submitted().connect(move |_: GString| done());
 
     label(ctx, &root, v2(x, 372.0), "CONTROLS", head);
-    sketch(ctx, &root, rect(x, 400.0, 690.0, 440.0), move |pen| {
-        for (i, (what, keys, pad)) in CONTROLS.iter().enumerate() {
-            let y = i as f32 * 44.0;
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(x, 400.0, 690.0, 340.0), move |pen| {
+        let rows = controls::overview(&c.shared.borrow().settings.controls);
+        let h = 37.0;
+        for (i, (what, keys, pad)) in rows.iter().enumerate() {
+            let y = i as f32 * h;
             if i % 2 == 0 {
-                pen.round(rect(-14.0, y, 718.0, 44.0), 12.0, rgb(NIGHT));
+                pen.round(rect(-14.0, y, 718.0, h), 12.0, rgb(NIGHT));
             }
-            let y = y + 22.0;
-            pen.text(what, v2(4.0, y), body(23.0, rgb(LILAC)).left());
-            pen.text(keys, v2(245.0, y), body(23.0, rgb(CREAM)).left());
-            pen.text(pad, v2(496.0, y), body(23.0, rgb(CREAM)).left());
+            let (y, bright) = (y + h / 2.0, body(22.0, rgb(CREAM)).left());
+            pen.text(what, v2(4.0, y), body(22.0, rgb(LILAC)).left());
+            pen.text_fit(keys, v2(232.0, y), 232.0, bright);
+            pen.text_fit(pad, v2(474.0, y), 222.0, bright);
         }
     });
+    let c = ctx.clone();
+    let r = rect(x, 754.0, 690.0, 72.0);
+    button(ctx, &root, r, "CHANGE CONTROLS", 0x6a5aa8, move || c.act(Action::Open(Page::Controls)));
     let c = ctx.clone();
     let r = rect(W / 2.0 - 180.0, 858.0, 360.0, 76.0);
     button(ctx, &root, r, "DONE", 0x3fa655, move || c.act(Action::Back));
@@ -685,7 +790,7 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let x = frame.size.x / 2.0;
         let sway = (time() * 1.6).sin();
         pen.ellipse(v2(x, 236.0), v2(78.0, 14.0), rgb(INK).with_alpha(0.6));
-        let look = PlayerLook { hat: 0, ..s.settings.look };
+        let look = PlayerLook { hat: 0, ..look_of(&s) };
         let pose = Pose { dead: true, squash: 0.86 + 0.02 * sway, ..Default::default() };
         blob(pen, v2(x, 172.0), 70.0, look, pose);
         for i in 0..3 {
@@ -772,7 +877,7 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         move || {
             let now = {
                 let s = c.shared.borrow();
-                let hud = s.hud.as_ref().filter(|h| h.hosting());
+                let hud = s.hud.as_ref().filter(|h| h.hosting().is_some());
                 // One place stays free for whoever comes next.
                 hud.map(|h| (h.room.bot_fill, h.room.max_players.saturating_sub(1)))
             };
@@ -795,7 +900,7 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let n = hud.room.bot_fill;
         let text = if n == 0 { "NO BOTS".into() } else { format!("UP TO {n}") };
         pen.text(&text, v2(0.0, -14.0), display(34.0, rgb(CREAM)));
-        let hint = if !hud.hosting() {
+        let hint = if hud.hosting().is_none() {
             "only the host can change it"
         } else if n == 0 {
             "humans only"
@@ -810,10 +915,58 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, right, move |pen| {
         let s = c.shared.borrow();
-        let Some(me) = s.hud.as_ref().and_then(|h| h.me()) else { return };
+        let Some(me) = s.hud.as_ref().and_then(|h| h.me(s.owner)) else { return };
         build_view(pen, Rect2::new(V2::ZERO, right.size), &me.cards);
     });
     PageNode::new(root, &resume)
+}
+
+/// For one of several local players: at their place on the screen, so that the others can go on.
+fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
+    let root = layer(root);
+    let r = rect(0.0, 500.0, panel_rect(0).size.x, 482.0);
+    let mut back = Control::new_alloc();
+    back.set_mouse_filter(MouseFilter::STOP);
+    place(&root, &back, r);
+    let c = ctx.clone();
+    drawn(ctx, &back, move |pen| {
+        let s = c.shared.borrow();
+        let Some(slot) = s.owner else { return };
+        let me = s.hud.as_ref().and_then(|h| h.local(slot).and_then(|l| h.roster.get(&l.id)));
+        let profile = &s.settings.profiles[slot];
+        let (name, look) = me.map_or((&profile.name, profile.look), |r| (&r.name, r.look));
+        let color = blob::player_color(look);
+        let all = Rect2::new(V2::ZERO, r.size);
+        let shade = Some((16.0, v2(0.0, 8.0), Color::BLACK.with_alpha(0.3)));
+        pen.boxed(all, 28.0, Some(rgb(PANEL).with_alpha(0.96)), Some((5.0, color)), shade);
+        badge(pen, v2(38.0, 36.0), slot, color, 24.0);
+        pen.text_fit(name, v2(74.0, 36.0), r.size.x - 92.0, display(27.0, rgb(CREAM)).left());
+    });
+    let (x, w) = (20.0, r.size.x - 40.0);
+    let act = |a: Action| {
+        let c = ctx.clone();
+        move || c.act(a.clone())
+    };
+    let at = |i: usize| rect(x, r.position.y + 72.0 + i as f32 * 80.0, w, 62.0);
+    let resume = button(ctx, &root, at(0), "RESUME", ORANGE, act(Action::Back));
+    let purple = 0x6a5aa8;
+    button(ctx, &root, at(1), "ROOM AND BUILD", purple, act(Action::Open(Page::Pause)));
+    button(ctx, &root, at(2), "SETTINGS", purple, act(Action::Open(Page::Settings)));
+    let c = ctx.clone();
+    button(ctx, &root, at(3), "DROP OUT", purple, move || {
+        let owner = c.shared.borrow().owner;
+        if let Some(slot) = owner {
+            c.act(Action::DropOut(slot));
+        }
+    });
+    button(ctx, &root, at(4), "END GAME FOR ALL", RED, act(Action::Leave));
+    let mut node = PageNode::new(root.clone(), &resume);
+    let (c, mut root) = (ctx.clone(), root);
+    node.refresh = Box::new(move || {
+        let slot = c.shared.borrow().owner.unwrap_or(0);
+        root.set_position(v2(panel_rect(slot).position.x, 0.0));
+    });
+    node
 }
 
 /// All owned cards, and what they add up to.

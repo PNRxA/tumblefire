@@ -34,7 +34,8 @@ pub struct Cues {
     status: BTreeMap<PlayerId, StatusFlags>,
     /// People who left; it is no news when they return with the same id.
     gone: BTreeSet<PlayerId>,
-    pulse_waiting: bool,
+    /// Local players whose pulse is not ready.
+    pulse_waiting: BTreeSet<PlayerId>,
     /// Where an explosive barrel has just burst.
     barrel: Option<(Vec2, f64)>,
     /// A line for later: when, which, how important.
@@ -141,12 +142,12 @@ impl Cues {
                     audio.play(id, Some(p.pos));
                 }
             }
-            if p.state.id == view.you {
-                let waiting = !p.state.pulse_cooldown.is_zero();
-                if self.pulse_waiting && !waiting {
+            if view.is_local(p.state.id) {
+                if !p.state.pulse_cooldown.is_zero() {
+                    self.pulse_waiting.insert(p.state.id);
+                } else if self.pulse_waiting.remove(&p.state.id) {
                     audio.play("pulse_ready", None);
                 }
-                self.pulse_waiting = waiting;
             }
         }
         if let (Phase::Countdown, Some(ticks)) = (view.phase.phase, view.phase.ticks_left) {
@@ -192,7 +193,7 @@ impl Cues {
     }
 
     fn react(&mut self, audio: &mut Audio, view: &View, frame: &Frame, event: &GameEvent) {
-        let own = |id: PlayerId| if id == view.you { 1.0 } else { OTHERS };
+        let own = |id: PlayerId| if view.is_local(id) { 1.0 } else { OTHERS };
         let place = |id: PlayerId| frame.players.iter().find(|p| p.state.id == id).map(|p| p.pos);
         let playing = view.phase.phase == Phase::Playing;
         match event {
@@ -217,11 +218,13 @@ impl Cues {
             &GameEvent::PulseUsed { id, pos, .. } => {
                 audio.play_with("pulse", Some(pos.get()), own(id), 1.0);
             }
-            &GameEvent::ReloadStarted { id, .. } if id == view.you => {
+            &GameEvent::ReloadStarted { id, .. } if view.is_local(id) => {
                 audio.play("reload_start", None)
             }
-            &GameEvent::ReloadFinished { id } if id == view.you => audio.play("reload_done", None),
-            &GameEvent::DryFire { id } if id == view.you => {
+            &GameEvent::ReloadFinished { id } if view.is_local(id) => {
+                audio.play("reload_done", None)
+            }
+            &GameEvent::DryFire { id } if view.is_local(id) => {
                 if self.now("gun_empty", id, 0.12) {
                     audio.play("gun_empty", None);
                 }

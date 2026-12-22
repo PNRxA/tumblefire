@@ -191,20 +191,28 @@ pub fn icon(b: &mut Brush, xf: &Xf, emote: u8) {
     }
 }
 
-/// Name, health and, for the local player, ammunition, reload and pulse. `half` is half the size
+/// Tells the players on this machine which blob is theirs.
+pub struct Marker {
+    /// With several of them, whose it is.
+    pub seat: Option<usize>,
+    pub color: Color,
+}
+
+/// Name, health and, for local players, ammunition, reload and pulse. `half` is half the size
 /// of the arena.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_status(
     blob: &Blob,
     s: &PlayerState,
     name: &str,
-    you: bool,
+    marker: Option<Marker>,
     half: Vector2,
     time: f32,
     b: &mut Brush,
     text: &mut Text,
 ) {
     let (r, pos, top) = (blob.radius, blob.pos, -half.y);
+    let you = marker.is_some();
     let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
     let mut bar = pos - v2(0.0, r + 24.0 + headroom);
     // Below the blob when there is no room above, but not for one that is out of sight anyway.
@@ -238,7 +246,7 @@ pub fn paint_status(
     text.label(name, name_at, if you { 0.5 } else { 0.44 }, name_color);
 
     let reloading = !s.reload.is_zero();
-    if you {
+    if let Some(Marker { seat, color }) = marker {
         // bouncing marker, insistent right after spawning
         let fresh = (1.0 - (blob.since_spawn - 1.6).max(0.0)).clamp(0.0, 1.0);
         let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
@@ -249,14 +257,18 @@ pub fn paint_status(
                 .map(|p| v2(pos.x, y - 8.0 * fresh) + p * k)
         };
         b.poly(&arrow(3.5), rgb(INK));
-        b.poly(&arrow(0.0), rgb(0xffe08a));
+        b.poly(&arrow(0.0), color);
+        if let Some(seat) = seat {
+            let at = v2(pos.x, y - 8.0 * fresh - 22.0 * k);
+            text.label(&format!("P{}", seat + 1), at, 0.55 * k, lighter(color, 0.25));
+        }
         if fresh > 0.0 {
             let pulse = (time * 1.6).fract();
             b.ring(
                 pos,
                 r + 14.0 + pulse * 46.0,
                 5.0 * (1.0 - pulse),
-                fade(rgb(0xffe08a), fresh * (1.0 - pulse)),
+                fade(color, fresh * (1.0 - pulse)),
             );
         }
 

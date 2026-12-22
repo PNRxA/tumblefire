@@ -2,6 +2,7 @@
 //! happens next; `game_root` carries it out. Free of Godot types.
 
 use crate::net::Scenario;
+use std::collections::BTreeMap;
 use tumblefire_core::protocol::{ErrorCode, RejoinToken, RoomSelector};
 
 /// Somewhere to play.
@@ -54,7 +55,8 @@ pub struct Flow {
     /// Lets us carry on in the last room we were in, on that server. Presented whenever we join
     /// anything there, even after going back to the menu: whether it is still good, and for the
     /// room at hand, is for the server to know. Survives everything but the next `Welcome`.
-    ticket: Option<(String, RejoinToken)>,
+    /// Everybody on the couch has one of their own.
+    tickets: BTreeMap<usize, (String, RejoinToken)>,
     /// Whether the current attempt is an automatic one.
     pub reconnecting: bool,
     /// Retrying would not help (or was refused).
@@ -87,8 +89,8 @@ impl Flow {
         Some(target)
     }
 
-    /// `Welcome` arrived.
-    pub fn joined(&mut self, code: &str, rejoin: RejoinToken) {
+    /// `Welcome` arrived for somebody.
+    pub fn joined(&mut self, slot: usize, code: &str, rejoin: RejoinToken) {
         self.stage = Stage::Playing;
         self.dropped = true;
         self.remedy = Remedy::Retry;
@@ -97,16 +99,20 @@ impl Flow {
         self.code = Some(code.into());
         // From now on "the same game" means this room, not another quick match.
         if let Some(Target::Server { url, room }) = &mut self.target {
-            self.ticket = Some((url.clone(), rejoin));
+            self.tickets.insert(slot, (url.clone(), rejoin));
             let was = std::mem::replace(room, RoomSelector::Code(code.into()));
             self.asked.get_or_insert(was);
         }
     }
 
     /// For [`tumblefire_core::protocol::Hello::rejoin`].
-    pub fn rejoin(&self) -> Option<RejoinToken> {
-        let (url, token) = self.ticket.as_ref()?;
+    pub fn rejoin(&self, slot: usize) -> Option<RejoinToken> {
+        let (url, token) = self.tickets.get(&slot)?;
         (self.url() == Some(url)).then_some(*token)
+    }
+    /// Where somebody has to go to be in the same room as the others.
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
     }
     /// The server in question.
     pub fn url(&self) -> Option<&str> {
@@ -167,7 +173,7 @@ impl Flow {
         }
     }
 
-    /// The connection ended. Returns where to reconnect to if that is worth an attempt.
+    /// The connection ended (all of them, if there were several). Returns where to reconnect to if that is worth an attempt.
     pub fn closed(&mut self, reason: &str) -> Option<Target> {
         let was = self.stage;
         if matches!(was, Stage::Menu | Stage::Lost) {
@@ -189,7 +195,7 @@ impl Flow {
 
     /// Back to the menu, whatever is going on.
     pub fn leave(&mut self) {
-        *self = Self { ticket: self.ticket.take(), ..Default::default() };
+        *self = Self { tickets: std::mem::take(&mut self.tickets), ..Default::default() };
     }
 
     fn room_code(&self) -> Option<&str> {
@@ -225,7 +231,7 @@ mod tests {
     fn reconnects_once_to_the_same_room() {
         let mut f = Flow::default();
         f.start(quick());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         let again = f.closed("reset");
         let room = RoomSelector::Code("ABCD".into());
         assert_eq!(again, Some(Target::Server { url: "ws://a".into(), room }));
@@ -239,13 +245,13 @@ mod tests {
     fn a_lasting_reconnect_earns_another() {
         let mut f = Flow::default();
         f.start(quick());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         assert!(f.closed("x").is_some());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         assert_eq!(f.stage(), Stage::Playing);
         f.settled();
         assert!(f.closed("x").is_some());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         assert_eq!(f.closed("x"), None);
     }
 
@@ -258,7 +264,7 @@ mod tests {
         assert_eq!(f.stage(), Stage::Lost);
         assert!(f.reason.contains("QQQQ"));
         f.start(quick());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         f.error(ErrorCode::Kicked, "too slow");
         assert_eq!(f.closed(""), None);
         assert_eq!(f.reason, "Too slow.");
@@ -270,7 +276,7 @@ mod tests {
         for told in [true, false] {
             let mut f = Flow::default();
             f.start(quick());
-            f.joined("ABCD", TOKEN);
+            f.joined(0, "ABCD", TOKEN);
             if told {
                 f.error(ErrorCode::Closed, "");
                 assert_eq!(f.closed(""), None);
@@ -300,7 +306,7 @@ mod tests {
         // One that was right before is not wrong now, but gone.
         f.start(Target::Server { url: "ws://a".into(), room: code("ABCD") });
         assert_eq!(f.remedy, Remedy::Retry);
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         assert!(f.closed("lost").is_some());
         f.error(ErrorCode::RoomNotFound, "");
         f.closed("");
@@ -326,7 +332,7 @@ mod tests {
 
         // A lost game stays one, however often returning to it fails.
         f.start(quick());
-        f.joined("ABCD", TOKEN);
+        f.joined(0, "ABCD", TOKEN);
         f.closed("lost");
         for _ in 0..2 {
             f.closed("nothing is listening there");
@@ -341,29 +347,44 @@ mod tests {
     fn the_token_is_kept_for_that_server() {
         let mut f = Flow::default();
         f.start(quick());
-        assert_eq!(f.rejoin(), None);
-        f.joined("ABCD", TOKEN);
+        assert_eq!(f.rejoin(0), None);
+        f.joined(0, "ABCD", TOKEN);
         // The automatic attempt, trying again, and coming back by way of the menu.
         f.closed("lost");
-        assert_eq!(f.rejoin(), Some(TOKEN));
+        assert_eq!(f.rejoin(0), Some(TOKEN));
         f.closed("lost");
         f.retry();
-        assert_eq!(f.rejoin(), Some(TOKEN));
+        assert_eq!(f.rejoin(0), Some(TOKEN));
         f.leave();
-        assert_eq!(f.rejoin(), None);
+        assert_eq!(f.rejoin(0), None);
         f.start(quick());
-        assert_eq!(f.rejoin(), Some(TOKEN));
+        assert_eq!(f.rejoin(0), Some(TOKEN));
         // Not anybody else's business.
         f.start(Target::Server { url: "ws://b".into(), room: RoomSelector::Quick });
-        assert_eq!(f.rejoin(), None);
+        assert_eq!(f.rejoin(0), None);
         f.start(Target::Offline);
-        f.joined("LOCL", RejoinToken(6));
-        assert_eq!(f.rejoin(), None);
+        f.joined(0, "LOCL", RejoinToken(6));
+        assert_eq!(f.rejoin(0), None);
         f.start(quick());
-        assert_eq!(f.rejoin(), Some(TOKEN));
-        f.joined("BCDF", RejoinToken(7));
+        assert_eq!(f.rejoin(0), Some(TOKEN));
+        f.joined(0, "BCDF", RejoinToken(7));
         f.closed("lost");
-        assert_eq!(f.rejoin(), Some(RejoinToken(7)));
+        assert_eq!(f.rejoin(0), Some(RejoinToken(7)));
+    }
+
+    #[test]
+    fn everybody_has_their_own_token() {
+        let mut f = Flow::default();
+        f.start(quick());
+        f.joined(0, "ABCD", TOKEN);
+        // The others go to the same room, whatever was asked for.
+        let room = RoomSelector::Code("ABCD".into());
+        assert_eq!(f.target(), Some(&Target::Server { url: "ws://a".into(), room }));
+        assert_eq!(f.rejoin(2), None);
+        f.joined(2, "ABCD", RejoinToken(8));
+        assert!(f.closed("lost").is_some());
+        assert_eq!((f.rejoin(0), f.rejoin(2)), (Some(TOKEN), Some(RejoinToken(8))));
+        assert!(f.retry().is_some());
     }
 
     #[test]

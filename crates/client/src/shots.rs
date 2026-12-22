@@ -140,12 +140,13 @@ impl Shots {
         self.seen = s.bullets.iter().filter(own).map(|b| b.id).collect();
     }
 
-    /// Adds these bullets to the picture. Call after everything else is in its place.
-    pub fn show(&mut self, view: &View, frame: &mut Frame, dt: f64) {
+    /// Adds these bullets to the picture. Call after everything else is in its place. `present`
+    /// is the moment the player lives in.
+    pub fn show(&mut self, view: &View, frame: &mut Frame, me: PlayerId, present: f64, dt: f64) {
         let newest = self.newest;
         self.shots.retain(|s| s.confirmed.is_some() || newest <= s.tick + PATIENCE);
         let fading = (-FADE * dt as f32).exp();
-        let targets = frame.players.iter().filter(|p| p.state.alive() && p.state.id != view.you);
+        let targets = frame.players.iter().filter(|p| p.state.alive() && p.state.id != me);
         let targets: Vec<(Vec2, f32)> = targets.map(|p| (p.pos, p.state.radius.get())).collect();
         let mut bullets = vec![];
         let mut mine = vec![];
@@ -153,7 +154,7 @@ impl Shots {
             // Bullets move in the tick in which they are fired.
             let start = shot.confirmed.unwrap_or(shot.tick) as f64 - 1.0;
             let past = frame.tick - start;
-            let hasty = (frame.present - shot.tick as f64 + 1.0) * HASTE;
+            let hasty = (present - shot.tick as f64 + 1.0) * HASTE;
             let age = past.max(hasty).max(0.0);
             let mut settled = shot.known && past >= hasty;
             for i in 0..shot.pellets.len() {

@@ -14,7 +14,7 @@ impl Arena {
     pub(super) fn react(&mut self, view: &View, event: &GameEvent) {
         let ps = &mut self.particles;
         let color = |id: PlayerId| view.roster.get(&id).map_or(Color::WHITE, player_color);
-        let own = |id: PlayerId| id == view.you;
+        let own = |id: PlayerId| view.is_local(id);
         let dust = self.terrain.palette.dust;
         match event {
             &GameEvent::ShotFired { id, pos, dir: angle, kind, pellets } => {

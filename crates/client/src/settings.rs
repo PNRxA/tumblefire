@@ -1,7 +1,9 @@
 //! What the player configured, and its file format (a small subset of Godot's `ConfigFile`).
 //! Free of Godot types.
 
-use tumblefire_core::protocol::{MAX_NAME_CHARS, PlayerLook};
+use crate::controls::Controls;
+use crate::couch::SEATS;
+use tumblefire_core::protocol::{MAX_NAME_CHARS, PLAYER_COLORS, PlayerLook};
 
 /// A name for people who have not chosen one yet, e.g. "Zesty Noodle".
 pub fn made_up_name(random: u64) -> String {
@@ -23,10 +25,24 @@ const NOUNS: [&str; 24] = [
 
 pub const DEFAULT_SERVER: &str = "ws://127.0.0.1:7777";
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Settings {
+/// How somebody appears in the game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
     pub name: String,
     pub look: PlayerLook,
+}
+
+/// Something to begin with, different for each seat.
+fn made_up_look(slot: usize, random: u64) -> PlayerLook {
+    let color = (2 * slot as u64 + random % 2) % PLAYER_COLORS.len() as u64;
+    PlayerLook { color: color as u8, face: (random / 2 % 6) as u8, hat: (random / 12 % 9) as u8 }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// One for each seat on the couch.
+    pub profiles: [Profile; SEATS],
+    pub controls: Controls,
     pub server: String,
     /// Volumes and shake are 0..=1.
     pub master: f32,
@@ -43,8 +59,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            name: "Player".into(),
-            look: PlayerLook::default(),
+            profiles: std::array::from_fn(|i| match i {
+                0 => Profile { name: "Player".into(), look: PlayerLook::default() },
+                _ => Profile {
+                    name: format!("Player {}", i + 1),
+                    look: PlayerLook { color: 2 * i as u8, face: i as u8, hat: 2 * i as u8 },
+                },
+            }),
+            controls: Controls::default(),
             server: DEFAULT_SERVER.into(),
             master: 0.8,
             music: 0.6,
@@ -63,11 +85,23 @@ impl Settings {
     pub fn load(saved: Option<&str>, random: u64) -> (Self, bool) {
         let saved = saved.unwrap_or_default();
         let mut s = Self::parse(saved);
-        let named = saved.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == "name"));
-        if !named {
-            s.name = made_up_name(random);
+        let has =
+            |key: &str| saved.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == key));
+        let mut new = false;
+        for (slot, profile) in s.profiles.iter_mut().enumerate() {
+            let random = random.rotate_left(16 * slot as u32);
+            let suffix = suffix(slot);
+            if !has(&format!("name{suffix}")) {
+                profile.name = made_up_name(random);
+                new = true;
+            }
+            // The first one has always had a default look.
+            if slot > 0 && !has(&format!("color{suffix}")) {
+                profile.look = made_up_look(slot, random >> 20);
+                new = true;
+            }
         }
-        (s, !named)
+        (s, new)
     }
 
     /// Anything missing or malformed keeps its default.
@@ -84,16 +118,33 @@ impl Settings {
             };
             let byte = |slot: &mut u8| *slot = value.parse().unwrap_or(*slot);
             let flag = |slot: &mut bool| *slot = value.parse().unwrap_or(*slot);
-            match key.trim() {
+            // `name` and `name2` to `name4`, and the like.
+            let key = key.trim();
+            let slot = (1..SEATS).find(|&i| key.ends_with(&suffix(i))).unwrap_or(0);
+            let me = &mut s.profiles[slot];
+            match key.trim_end_matches(char::is_numeric) {
                 "name" => {
                     if let Some(v) = string() {
-                        s.name = v.chars().take(MAX_NAME_CHARS).collect();
+                        me.name = v.chars().take(MAX_NAME_CHARS).collect();
                     }
+                    continue;
                 }
+                "color" => {
+                    byte(&mut me.look.color);
+                    continue;
+                }
+                "face" => {
+                    byte(&mut me.look.face);
+                    continue;
+                }
+                "hat" => {
+                    byte(&mut me.look.hat);
+                    continue;
+                }
+                _ => {}
+            }
+            match key {
                 "server" => s.server = string().filter(|v| !v.is_empty()).unwrap_or(s.server),
-                "color" => byte(&mut s.look.color),
-                "face" => byte(&mut s.look.face),
-                "hat" => byte(&mut s.look.hat),
                 "master" => unit(&mut s.master),
                 "music" => unit(&mut s.music),
                 "sfx" => unit(&mut s.sfx),
@@ -102,20 +153,28 @@ impl Settings {
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
-                _ => {}
+                _ => {
+                    s.controls.read(key, value);
+                }
             }
         }
+        s.controls.read_all();
         s
     }
 
     pub fn to_text(&self) -> String {
-        let PlayerLook { color, face, hat } = self.look;
-        format!(
-            "[player]\nname=\"{}\"\ncolor={color}\nface={face}\nhat={hat}\n\n\
-             [network]\nserver=\"{}\"\nprediction={}\n\n\
+        let mut out = "[player]\n".to_string();
+        for (slot, Profile { name, look }) in self.profiles.iter().enumerate() {
+            let (n, PlayerLook { color, face, hat }) = (suffix(slot), *look);
+            out += &format!(
+                "name{n}=\"{}\"\ncolor{n}={color}\nface{n}={face}\nhat{n}={hat}\n",
+                escape(name)
+            );
+        }
+        out += &format!(
+            "\n[network]\nserver=\"{}\"\nprediction={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nvoice={:.2}\n\n\
-             [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\n",
-            escape(&self.name),
+             [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\n\n",
             escape(&self.server),
             self.prediction,
             self.master,
@@ -125,8 +184,14 @@ impl Settings {
             self.fullscreen,
             self.vsync,
             self.shake,
-        )
+        );
+        out + &self.controls.to_text()
     }
+}
+
+/// The settings of the first player have been there before there were others.
+fn suffix(slot: usize) -> String {
+    if slot == 0 { String::new() } else { (slot + 1).to_string() }
 }
 
 fn escape(s: &str) -> String {
@@ -160,12 +225,11 @@ pub fn normalize_code(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::{Deed, Kind, Source};
 
     #[test]
     fn round_trips() {
-        let s = Settings {
-            name: "A\"b\\c = d".into(),
-            look: PlayerLook { color: 3, face: 2, hat: 200 },
+        let mut s = Settings {
             server: "wss://play.example".into(),
             music: 0.25,
             fullscreen: true,
@@ -173,17 +237,31 @@ mod tests {
             prediction: false,
             ..Default::default()
         };
+        s.profiles[0].name = "A\"b\\c = d".into();
+        s.profiles[2] =
+            Profile { name: "P3".into(), look: PlayerLook { color: 3, face: 2, hat: 200 } };
+        s.controls.swap_sticks = true;
+        s.controls.bind(Kind::Keyboard, Deed::Fire, 1, Some(Source::Key(70)));
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
     #[test]
     fn first_run_makes_up_a_name() {
-        let (s, new) = Settings::load(None, 12345);
-        assert!(new && s.name != Settings::default().name);
+        let name = |s: &Settings| s.profiles[0].name.clone();
+        let default = name(&Settings::default());
+        let (s, new) = Settings::load(None, 0x1234_5678_9abc_def0);
+        assert!(new && name(&s) != default);
+        let all: std::collections::BTreeSet<_> = s.profiles.iter().map(|p| &p.name).collect();
+        assert_eq!(all.len(), SEATS);
+        let all: std::collections::BTreeSet<_> = s.profiles.iter().map(|p| p.look.color).collect();
+        assert_eq!(all.len(), SEATS);
         assert_eq!(Settings::load(Some(&s.to_text()), 999), (s, false));
+        // From before there were seats and bindings.
+        let (s, new) = Settings::load(Some("name=\"Ada\"\ncolor=5\nmusic=0.5\n"), 1);
+        assert!(new && s.music == 0.5 && name(&s) == "Ada" && s.profiles[0].look.color == 5);
+        assert!(s.controls == Controls::default() && s.profiles[1].name != "Player 2");
         let (s, new) = Settings::load(Some("music=0.5\n"), 1);
-        assert!(new && s.music == 0.5 && s.name != Settings::default().name);
-        assert_eq!(Settings::load(Some("name=\"Player\""), 1), (Settings::default(), false));
+        assert!(new && s.music == 0.5 && name(&s) != default);
 
         let combinations = (ADJECTIVES.len() * NOUNS.len()) as u64;
         let names: std::collections::BTreeSet<_> = (0..combinations).map(made_up_name).collect();

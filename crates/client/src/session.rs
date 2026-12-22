@@ -1,162 +1,374 @@
-//! One stay in a room: the connection, the interpolated view of the arena, the prediction of the
-//! player's own blob, and the ping.
+//! A stay in a room: the connections of everybody on this couch, one interpolated view of the
+//! arena, and the prediction of their blobs.
+//!
+//! Every local player has a [`Link`] of their own to the room, like any other player. All of them
+//! are told the same about the world, so the view gets that from only one of them, the *feed*. The
+//! others contribute what is private: which inputs have been used and how the blob is doing (for
+//! the prediction), and card offers. When the feed goes away, another link takes over where it
+//! stopped, which nobody can see: each keeps the last moments of events for that.
 
 use crate::net::{Backend, NetEvent};
 use crate::predict::Predictor;
 use crate::view::{Frame, View};
+use std::collections::VecDeque;
 use tumblefire_core::bots::{Autopilot, BotLevel};
 use tumblefire_core::protocol::*;
-use tumblefire_core::{DT, Vec2};
+use tumblefire_core::{DT, TICK_RATE, Vec2};
 
-pub struct Session {
+/// How far back a new feed can fill a gap.
+const MEMORY: Tick = 2 * TICK_RATE;
+
+/// One local player's connection.
+pub struct Link {
+    /// Their seat; see [`crate::couch`].
+    pub slot: usize,
     net: Box<dyn Backend>,
     /// `None` until `Welcome`.
-    pub view: Option<View>,
+    pub you: Option<PlayerId>,
     /// Not in rooms that run in this process: those have nothing to predict.
     pub predictor: Option<Predictor>,
-    /// Whether to use the predictor.
-    pub predict: bool,
-    /// The arena at the moment being shown.
-    pub frame: Frame,
-    /// Seconds since `Welcome`.
-    pub age: f64,
     /// Smoothed round trip in milliseconds.
     pub ping: Option<f32>,
     seq: u32,
     /// Plays instead of the person, if asked to.
     autoplay: bool,
     pilot: Option<Autopilot>,
+    last_aim: Vec2,
+    /// Events for this player only, until their moment is shown.
+    private: VecDeque<(Tick, GameEvent)>,
+    /// What the feed is expected to have reported, too. Not kept by the feed itself.
+    recent: VecDeque<EventBatch>,
+    latest: Option<Snapshot>,
+}
+
+pub struct Session {
+    links: Vec<Link>,
+    /// Seat of the link that the view is fed from.
+    feed: Option<usize>,
+    /// The last thing it was fed.
+    fed: Option<EventBatch>,
+    /// `None` until the first `Welcome`.
+    pub view: Option<View>,
+    /// Whether to use the predictors.
+    pub predict: bool,
+    /// The arena at the moment being shown.
+    pub frame: Frame,
+    /// Seconds since the first `Welcome`.
+    pub age: f64,
 }
 
 pub enum News {
-    /// We are in. May come again, if the server had to start over with us.
-    Joined(Box<Welcome>),
+    /// Somebody is in. May come again, if the server had to start over with them. `fresh`: so
+    /// did the view.
+    Joined { welcome: Box<Welcome>, fresh: bool },
+    /// Only from the feed.
     Snapshot(Snapshot),
     /// A request was refused; nothing to worry about.
     Refused(String),
     /// The connection is about to close, for this reason.
     Error(ErrorCode, String),
+    /// The link is gone.
     Closed(String),
 }
 
-impl Session {
-    pub fn new(net: Box<dyn Backend>, autoplay: bool) -> Self {
+fn is_private(event: &GameEvent) -> bool {
+    matches!(event, GameEvent::CardOffered(_))
+}
+
+impl Link {
+    fn new(slot: usize, net: Box<dyn Backend>, autoplay: bool) -> Self {
         Self {
+            slot,
             net,
-            view: None,
+            you: None,
             predictor: None,
-            predict: true,
-            frame: Frame::default(),
-            age: 0.0,
             ping: None,
             seq: 0,
             autoplay,
             pilot: None,
+            last_aim: Vec2::ZERO,
+            private: VecDeque::new(),
+            recent: VecDeque::new(),
+            latest: None,
         }
     }
 
-    pub fn send(&mut self, msg: ClientMsg) {
+    fn send(&mut self, msg: ClientMsg) {
         if let (ClientMsg::Input(input), Some(predictor)) = (&msg, &mut self.predictor) {
             predictor.input(*input);
         }
+        if let ClientMsg::Input(input) = &msg {
+            self.last_aim = input.aim.get();
+        }
         self.net.send(msg);
     }
-    pub fn shut_down(&mut self) {
-        self.net.shut_down();
+}
+
+impl Session {
+    /// With the link of the first player.
+    pub fn new(slot: usize, net: Box<dyn Backend>, autoplay: bool) -> Self {
+        Self {
+            links: vec![Link::new(slot, net, autoplay)],
+            feed: None,
+            fed: None,
+            view: None,
+            predict: true,
+            frame: Frame::default(),
+            age: 0.0,
+        }
     }
 
+    // ---------------------------------------------------------------- links
+
+    pub fn add(&mut self, slot: usize, net: Box<dyn Backend>, autoplay: bool) {
+        self.remove(slot);
+        self.links.push(Link::new(slot, net, autoplay));
+        self.links.sort_by_key(|l| l.slot);
+    }
+
+    /// Hangs up for somebody. The others do not notice.
+    pub fn remove(&mut self, slot: usize) {
+        self.links.retain(|l| l.slot != slot);
+        if self.feed == Some(slot) {
+            self.promote();
+        }
+        self.list_locals();
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = &Link> {
+        self.links.iter()
+    }
+    fn link(&mut self, slot: usize) -> Option<&mut Link> {
+        self.links.iter_mut().find(|l| l.slot == slot)
+    }
+    pub fn id_of(&self, slot: usize) -> Option<PlayerId> {
+        self.links.iter().find(|l| l.slot == slot)?.you
+    }
+    /// Whether anybody is in the room.
+    pub fn is_in(&self) -> bool {
+        self.links.iter().any(|l| l.you.is_some())
+    }
+
+    fn list_locals(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.locals = self.links.iter().filter_map(|l| l.you).collect();
+        }
+    }
+
+    /// Lets another link feed the view, if there is one.
+    fn promote(&mut self) {
+        self.feed = None;
+        let Some(link) = self.links.iter_mut().find(|l| l.you.is_some()) else { return };
+        self.feed = Some(link.slot);
+        let recent = std::mem::take(&mut link.recent);
+        let latest = link.latest.take();
+        // Go on after what was reported last. Usually that is known to the new one as well.
+        let last = self.fed.as_ref();
+        let known = last.and_then(|l| recent.iter().rposition(|b| b == l)).map(|i| i + 1);
+        let next = known.unwrap_or_else(|| {
+            recent.iter().position(|b| last.is_none_or(|l| b.tick > l.tick)).unwrap_or(recent.len())
+        });
+        for batch in recent.into_iter().skip(next) {
+            self.show_later(batch);
+        }
+        if let (Some(view), Some(latest)) = (&mut self.view, latest) {
+            view.push_snapshot(latest);
+        }
+    }
+
+    pub fn send(&mut self, slot: usize, msg: ClientMsg) {
+        if let Some(link) = self.link(slot) {
+            link.send(msg);
+        }
+    }
+    pub fn shut_down(&mut self) {
+        self.links.iter_mut().for_each(|l| l.net.shut_down());
+    }
+
+    // ---------------------------------------------------------------- messages
+
     /// Fetches messages. Snapshots and events go into the view.
-    pub fn poll(&mut self, dt: f64) -> Vec<News> {
+    pub fn poll(&mut self, dt: f64) -> Vec<(usize, News)> {
         let mut news = vec![];
-        for event in self.net.poll(dt) {
-            let msg = match event {
-                NetEvent::Message(msg) => msg,
-                NetEvent::Latency(ms) => {
-                    self.ping = Some(self.ping.map_or(ms, |p| p + (ms - p) * 0.3));
-                    continue;
-                }
-                NetEvent::Closed(reason) => {
-                    news.push(News::Closed(reason));
-                    continue;
-                }
-            };
-            if let Some(pilot) = &mut self.pilot {
-                pilot.observe(&msg);
-            }
-            match msg {
-                ServerMsg::Welcome(welcome) => {
-                    self.pilot = self
-                        .autoplay
-                        .then(|| Autopilot::new(&welcome, BotLevel::Medium, welcome.tick as u64));
-                    news.push(News::Joined(welcome.clone()));
-                    let remote = self.net.now().is_none();
-                    self.predictor = remote.then(|| Predictor::new(&welcome));
-                    self.view = Some(View::new(*welcome));
-                }
-                ServerMsg::Snapshot(snapshot) => {
-                    if let Some(view) = &mut self.view {
-                        news.push(News::Snapshot(snapshot.clone()));
-                        if let Some(predictor) = &mut self.predictor {
-                            predictor.snapshot(&snapshot);
-                        }
-                        view.push_snapshot(snapshot);
+        let slots: Vec<usize> = self.links.iter().map(|l| l.slot).collect();
+        for slot in slots {
+            let Some(link) = self.link(slot) else { continue };
+            for event in link.net.poll(dt) {
+                match event {
+                    NetEvent::Message(msg) => {
+                        news.extend(self.hear(slot, msg).map(|n| (slot, n)));
+                    }
+                    NetEvent::Latency(ms) => {
+                        let ping = &mut self.link(slot).expect("just polled").ping;
+                        *ping = Some(ping.map_or(ms, |p| p + (ms - p) * 0.3));
+                    }
+                    NetEvent::Closed(reason) => {
+                        self.remove(slot);
+                        news.push((slot, News::Closed(reason)));
+                        break;
                     }
                 }
-                ServerMsg::Events(mut batch) => {
-                    if let Some(predictor) = &mut self.predictor {
-                        predictor.observe(&mut batch);
-                    }
-                    if let Some(view) = &mut self.view {
-                        view.push_events(batch);
-                    }
-                }
-                ServerMsg::Pong { .. } => {}
-                ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
-                    news.push(News::Refused(message));
-                }
-                ServerMsg::Error { code, message } => news.push(News::Error(code, message)),
             }
         }
         news
     }
 
+    fn hear(&mut self, slot: usize, msg: ServerMsg) -> Option<News> {
+        let feeding = self.feed == Some(slot);
+        let link = self.link(slot)?;
+        if let Some(pilot) = &mut link.pilot {
+            pilot.observe(&msg);
+        }
+        match msg {
+            ServerMsg::Welcome(welcome) => {
+                link.pilot = link.autoplay.then(|| {
+                    let seed = welcome.tick as u64 ^ ((slot as u64) << 32);
+                    Autopilot::new(&welcome, BotLevel::Medium, seed)
+                });
+                let remote = link.net.now().is_none();
+                link.predictor = remote.then(|| Predictor::new(&welcome));
+                link.you = Some(welcome.you);
+                link.private.clear();
+                link.recent.clear();
+                link.latest = None;
+                let fresh = feeding || self.feed.is_none();
+                if fresh {
+                    self.feed = Some(slot);
+                    self.fed = None;
+                    self.view = Some(View::new((*welcome).clone()));
+                }
+                self.list_locals();
+                return Some(News::Joined { welcome, fresh });
+            }
+            ServerMsg::Snapshot(snapshot) => {
+                link.you?;
+                if let Some(predictor) = &mut link.predictor {
+                    predictor.snapshot(&snapshot);
+                }
+                if !feeding {
+                    link.latest = Some(snapshot);
+                    return None;
+                }
+                self.view.as_mut()?.push_snapshot(snapshot.clone());
+                return Some(News::Snapshot(snapshot));
+            }
+            ServerMsg::Events(mut batch) => {
+                link.you?;
+                if let Some(predictor) = &mut link.predictor {
+                    predictor.observe(&batch);
+                }
+                let tick = batch.tick;
+                let private = batch.events.extract_if(.., |e| is_private(e));
+                link.private.extend(private.map(|e| (tick, e)));
+                if batch.events.is_empty() {
+                    return None;
+                }
+                if feeding {
+                    self.show_later(batch);
+                } else {
+                    while link.recent.front().is_some_and(|b| b.tick + MEMORY < tick) {
+                        link.recent.pop_front();
+                    }
+                    link.recent.push_back(batch);
+                }
+            }
+            ServerMsg::Pong { .. } => {}
+            ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
+                return Some(News::Refused(message));
+            }
+            ServerMsg::Error { code, message } => return Some(News::Error(code, message)),
+        }
+        None
+    }
+
+    /// Hands events to the view, except for what the local players have already seen their blobs
+    /// do.
+    fn show_later(&mut self, mut batch: EventBatch) {
+        self.fed = Some(batch.clone());
+        for link in &mut self.links {
+            if let Some(predictor) = &mut link.predictor {
+                predictor.strip(&mut batch);
+            }
+        }
+        if let Some(view) = &mut self.view {
+            view.push_events(batch);
+        }
+    }
+
+    // ---------------------------------------------------------------- picture
+
     /// Moves the shown moment forward. Returns the events it passed.
     pub fn advance(&mut self, dt: f64) -> Vec<GameEvent> {
         let Some(view) = &mut self.view else { return vec![] };
         self.age += dt;
-        let mut events = view.advance(dt, self.net.now());
+        let feed = self.feed;
+        let now = self.links.iter().find(|l| Some(l.slot) == feed).and_then(|l| l.net.now());
+        let mut events = view.advance(dt, now);
         self.frame = view.frame();
-        if let Some(predictor) = &mut self.predictor {
-            predictor.enable(self.predict);
-            predictor.advance(dt);
-            predictor.apply(&mut self.frame, view, dt);
-            events.extend(predictor.take_events());
+        for link in &mut self.links {
+            if let Some(predictor) = &mut link.predictor {
+                predictor.enable(self.predict);
+                predictor.advance(dt);
+                if Some(link.slot) == feed {
+                    predictor.set_present(&mut self.frame, view);
+                }
+            }
+        }
+        for link in &mut self.links {
+            if let Some(predictor) = &mut link.predictor {
+                predictor.apply(&mut self.frame, view, dt);
+                events.extend(predictor.take_events());
+            }
         }
         events
     }
 
-    /// Lets the autopilot make its move. Call at the simulation rate.
+    /// Events meant for one local player, by seat, whose moment has come. Call after
+    /// [`Session::advance`], which has the public ones.
+    pub fn take_private(&mut self) -> Vec<(usize, GameEvent)> {
+        let Some(shown) = self.view.as_ref().map(View::shown_tick) else { return vec![] };
+        let mut out = vec![];
+        for link in &mut self.links {
+            while let Some((_, event)) = link.private.pop_front_if(|e| e.0 as f64 <= shown) {
+                out.push((link.slot, event));
+            }
+        }
+        out
+    }
+
+    /// Lets the autopilots make their moves. Call at the simulation rate.
     pub fn autoplay(&mut self) {
-        let messages = self.pilot.as_mut().map(|p| p.act());
-        messages.into_iter().flatten().for_each(|msg| self.send(msg));
+        for link in &mut self.links {
+            let messages = link.pilot.as_mut().map(|p| p.act());
+            messages.into_iter().flatten().for_each(|msg| link.send(msg));
+        }
     }
 
     /// The number for the next input frame.
-    pub fn next_seq(&mut self) -> u32 {
-        self.seq += 1;
-        self.seq
+    pub fn next_seq(&mut self, slot: usize) -> u32 {
+        self.link(slot).map_or(0, |link| {
+            link.seq += 1;
+            link.seq
+        })
+    }
+    /// Where somebody aimed last.
+    pub fn last_aim(&self, slot: usize) -> Vec2 {
+        self.links.iter().find(|l| l.slot == slot).map_or(Vec2::ZERO, |l| l.last_aim)
     }
 
-    /// How connection and prediction are doing, in a few words.
+    /// How connections and predictions are doing, in a few words.
     pub fn diagnosis(&self) -> String {
         let behind = self.view.as_ref().map_or(0.0, |v| v.behind()) * DT as f64 * 1000.0;
-        let ping = self.ping.map_or("-".into(), |p| format!("{p:.0}"));
-        let mut out = format!("ping {ping} ms, others {behind:.0} ms behind the newest snapshot");
-        if let Some(p) = &self.predictor {
+        let mut out = format!("others {behind:.0} ms behind the newest snapshot");
+        for link in &self.links {
+            let ping = link.ping.map_or("-".into(), |p| format!("{p:.0}"));
+            let feed = if self.feed == Some(link.slot) { ", feeding" } else { "" };
+            out += &format!("\nP{}{feed}: ping {ping} ms", link.slot + 1);
+            let Some(p) = &link.predictor else { continue };
             let ahead = p.ahead().map_or("-".into(), |t| format!("{:.0}", t * DT as f64 * 1000.0));
             let d = p.stats;
             out += &format!(
-                "\nyou {ahead} ms ahead of it{}, corrected by {:.3} m (lately up to {:.2} m), \
+                ", {ahead} ms ahead{}, corrected by {:.3} m (lately up to {:.2} m), \
                  {} ticks replayed in {:.2} ms",
                 if p.trusted() { "" } else { " (NOT TRUSTED)" },
                 d.correction,
@@ -168,9 +380,223 @@ impl Session {
         out
     }
 
-    /// Where the player's blob is shown (or was last).
-    pub fn my_position(&self) -> Vec2 {
-        let you = self.view.as_ref().map(|v| v.you);
-        self.frame.players.iter().find(|p| Some(p.state.id) == you).map_or(Vec2::ZERO, |p| p.pos)
+    /// Where somebody's blob is shown (or was last).
+    pub fn position(&self, slot: usize) -> Vec2 {
+        let id = self.id_of(slot);
+        self.frame.players.iter().find(|p| Some(p.state.id) == id).map_or(Vec2::ZERO, |p| p.pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{Lag, Laggy};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use tumblefire_core::room::{Room, RoomConfig, Timing};
+
+    /// A room behind some wires that need not be equally long.
+    struct House {
+        room: Room,
+        /// Connections that the server has cut.
+        cut: Vec<PlayerId>,
+    }
+    struct Guest {
+        house: Rc<RefCell<House>>,
+        me: PlayerId,
+        out: Rc<RefCell<Vec<NetEvent>>>,
+    }
+    impl Backend for Guest {
+        fn send(&mut self, msg: ClientMsg) {
+            self.house.borrow_mut().room.handle_msg(self.me, msg);
+        }
+        fn poll(&mut self, _: f64) -> Vec<NetEvent> {
+            std::mem::take(&mut self.out.borrow_mut())
+        }
+    }
+    impl Drop for Guest {
+        fn drop(&mut self) {
+            let house = &mut *self.house.borrow_mut();
+            house.room.leave(self.me);
+            house.cut.push(self.me);
+        }
+    }
+
+    struct Server {
+        house: Rc<RefCell<House>>,
+        guests: Vec<(PlayerId, Rc<RefCell<Vec<NetEvent>>>)>,
+    }
+    impl Server {
+        fn new(timing: Timing) -> Self {
+            let config = RoomConfig { bot_fill: 5, seed: 3, timing, ..Default::default() };
+            let house = House { room: Room::new(config), cut: vec![] };
+            Self { house: Rc::new(RefCell::new(house)), guests: vec![] }
+        }
+        fn join(&mut self, lag: &str) -> Box<dyn Backend> {
+            let me = self.house.borrow_mut().room.join("X", PlayerLook::default()).unwrap();
+            let out = Rc::default();
+            self.guests.push((me, Rc::clone(&out)));
+            let guest = Guest { house: self.house.clone(), me, out };
+            Box::new(Laggy::new(Box::new(guest), Lag::parse(lag).unwrap()))
+        }
+        fn tick(&mut self) -> Vec<GameEvent> {
+            let house = &mut *self.house.borrow_mut();
+            self.guests.retain(|g| !house.cut.contains(&g.0));
+            house.room.tick();
+            for (id, out) in &self.guests {
+                let mut out = out.borrow_mut();
+                let messages = house.room.drain_outbox(*id);
+                out.extend(messages.into_iter().map(NetEvent::Message));
+                if house.room.snapshot_due() {
+                    let s = house.room.snapshot_for(*id);
+                    out.push(NetEvent::Message(ServerMsg::Snapshot(s)));
+                }
+            }
+            house.room.last_events().to_vec()
+        }
+    }
+
+    /// Everybody's deeds, without the ones that predictions time differently, plus who joined.
+    fn told(events: &[GameEvent]) -> Vec<GameEvent> {
+        let public = |e: &&GameEvent| {
+            matches!(
+                e,
+                GameEvent::Died { .. }
+                    | GameEvent::PlayerJoined(_)
+                    | GameEvent::PlayerLeft { .. }
+                    | GameEvent::CardPicked { .. }
+                    | GameEvent::PhaseChanged(_)
+                    | GameEvent::BulletHit { .. }
+                    | GameEvent::ShotFired { .. }
+            )
+        };
+        events.iter().filter(public).cloned().collect()
+    }
+
+    fn step(server: &mut Server, session: &mut Session) -> (Vec<GameEvent>, Vec<GameEvent>) {
+        session.autoplay();
+        let real = server.tick();
+        session.poll(DT as f64);
+        (told(&real), told(&session.advance(DT as f64)))
+    }
+
+    /// The first player leaves in the middle of everything: what is on screen goes on as if
+    /// nothing had happened.
+    #[test]
+    fn a_new_feed_takes_over_without_a_hitch() {
+        // The new one is told about things earlier, or later.
+        for lags in [["60,10", "20,5", "30"], ["20", "90,20", "40"]] {
+            let mut server = Server::new(Timing::default());
+            let mut session = Session::new(0, server.join(lags[0]), true);
+            session.predict = false;
+            let (mut real, mut shown) = (vec![], vec![]);
+            let mut last = 0.0;
+            for tick in 0..2400 {
+                match tick {
+                    60 => session.add(1, server.join(lags[1]), true),
+                    90 => session.add(2, server.join(lags[2]), true),
+                    900 => session.remove(0),
+                    _ => {}
+                }
+                if tick == 1500 {
+                    session.remove(1);
+                }
+                let (r, s) = step(&mut server, &mut session);
+                real.extend(r);
+                shown.extend(s);
+                if tick > 120 {
+                    let now = session.view.as_ref().unwrap().shown_tick();
+                    assert!((0.0..3.0).contains(&(now - last)), "{} at {tick}", now - last);
+                }
+                last = session.view.as_ref().map_or(0.0, View::shown_tick);
+            }
+            assert_eq!(session.feed, Some(2));
+            // Compare what happened with what was shown, apart from both ends.
+            let first = shown.iter().find(|e| !matches!(e, GameEvent::PlayerJoined(_)));
+            let skip = real.iter().position(|e| first == Some(e)).unwrap();
+            let shots = |v: &[GameEvent]| -> Vec<GameEvent> {
+                let shot = |e: &&GameEvent| matches!(e, GameEvent::ShotFired { .. });
+                v.iter().filter(shot).cloned().collect()
+            };
+            // The room does not list who came or left between two ticks.
+            let came = |e: &&GameEvent| matches!(e, GameEvent::PlayerJoined(e) if !e.bot);
+            let joined = |e: &&GameEvent| {
+                matches!(e, GameEvent::PlayerJoined(_) | GameEvent::PlayerLeft { .. })
+            };
+            assert_eq!(shown.iter().filter(came).count(), 2);
+            let rest = |v: &[GameEvent]| -> Vec<GameEvent> {
+                let shot = |e: &&GameEvent| !matches!(e, GameEvent::ShotFired { .. });
+                v.iter().filter(|e| shot(e) && !joined(e)).cloned().collect()
+            };
+            let (r, s) = (rest(&real[skip..]), rest(&shown));
+            assert!(s.len() > 60, "{}", s.len());
+            let same = r.iter().zip(&s).take_while(|(r, s)| r == s).count();
+            assert!(same == s.len(), "{same}: {:?} {:?}", &r[same..][..4], &s[same..][..4]);
+            // Those of the local players may have been shown ahead of time, but only once.
+            let (r, s) = (shots(&real[skip..]).len(), shots(&shown).len());
+            assert!(s > 50 && r >= s && r < s + 12, "{r} {s}");
+        }
+    }
+
+    /// Three on one couch, on different wires: all blobs are predicted.
+    #[test]
+    fn everybody_is_predicted() {
+        let timing = Timing { warmup_grace: 100_000.0, ..Default::default() };
+        let mut server = Server::new(timing);
+        let mut session = Session::new(0, server.join("80,20"), true);
+        session.add(1, server.join("80,20"), true);
+        session.add(3, server.join("50,10"), true);
+        let (mut trusted, mut n) = (0, 0);
+        let mut deeds = std::collections::BTreeMap::<_, i32>::new();
+        for tick in 0..1200 {
+            session.autoplay();
+            let count = |deeds: &mut std::collections::BTreeMap<_, i32>, events, by| {
+                for e in events {
+                    if let GameEvent::ShotFired { id, .. } | GameEvent::PulseUsed { id, .. } = e {
+                        *deeds.entry(id).or_default() += by;
+                    }
+                }
+            };
+            count(&mut deeds, server.tick(), 1);
+            session.poll(DT as f64);
+            count(&mut deeds, session.advance(DT as f64), -1);
+            if tick > 120 {
+                n += session.links.len();
+                let good = |l: &&Link| l.predictor.as_ref().is_some_and(|p| p.trusted());
+                trusted += session.links.iter().filter(good).count();
+                assert!(
+                    session.links.iter().all(|l| l.predictor.as_ref().unwrap().ahead() > Some(2.0))
+                );
+            }
+        }
+        assert!(trusted * 10 > n * 9, "{trusted} of {n}");
+        assert_eq!(session.view.as_ref().unwrap().locals.len(), 3);
+        // Nothing is shown twice, or missing (apart from the last moments).
+        for (id, missing) in deeds {
+            assert!((-3..=6).contains(&missing), "{missing} for {id}");
+        }
+    }
+
+    /// Offers reach whom they are for, and not before the picks begin on screen.
+    #[test]
+    fn offers_are_private() {
+        let timing = Timing { sudden_death_after: 2.0, closing: 4.0, ..Default::default() };
+        let mut server = Server::new(timing);
+        let mut session = Session::new(0, server.join("40,10"), true);
+        session.add(1, server.join("90,10"), true);
+        session.add(2, server.join("0"), true);
+        let mut offers = [0; 3];
+        for _ in 0..60 * 60 {
+            step(&mut server, &mut session);
+            for (slot, event) in session.take_private() {
+                let GameEvent::CardOffered(offer) = event else { panic!("{event:?}") };
+                offers[slot] += 1;
+                let phase = session.view.as_ref().unwrap().phase.phase;
+                assert!(offer.catch_up || phase == Phase::CardPick, "{phase:?}");
+            }
+        }
+        assert!(offers.iter().all(|n| *n > 0), "{offers:?}");
+        let view = session.view.as_ref().unwrap();
+        assert!(view.locals.iter().any(|id| !view.roster[id].cards.is_empty()));
     }
 }
