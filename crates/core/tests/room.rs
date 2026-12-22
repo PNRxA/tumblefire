@@ -140,11 +140,12 @@ fn flooding_with_input_gains_nothing() {
         let id = room.join("A", PlayerLook::default()).unwrap();
         run(&mut room, 180);
         let from = state(&room, id).pos.get();
+        let move_x = if from.x > 0.0 { -127 } else { 127 };
         let mut seq = 0;
         for _ in 0..20 {
             for _ in 0..frames {
                 seq += 1;
-                let input = InputFrame { seq, move_x: 127, ..Default::default() };
+                let input = InputFrame { seq, move_x, ..Default::default() };
                 room.handle_msg(id, ClientMsg::Input(input));
             }
             room.tick();

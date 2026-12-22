@@ -5,7 +5,7 @@
 //! `lagoon`, `orbit`, `cloudtop`), `calm` (no extra events) and `closing` (sudden death from the start).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
-//! out some cards at the start of each match; `absurd` hands out the piles that fill the arena with
+//! out some cards at the start of each match, `fresh` the newest ones; `absurd` hands out the piles that fill the arena with
 //! bullets and explosions, to see whether everything keeps up.
 
 use crate::net::{Backend, NetEvent};
@@ -30,6 +30,13 @@ pub struct Demo {
     piles: Vec<(PlayerId, Vec<CardId>)>,
     /// Explosive bullets seen, so that their hits can blow up.
     bullets: BTreeMap<BulletId, BulletFlags>,
+}
+
+/// The card with the highest id, second highest, ...
+fn newest(i: usize) -> CardId {
+    let mut ids: Vec<_> = CARDS.iter().map(|c| c.id).collect();
+    ids.sort_by_key(|id| std::cmp::Reverse(id.0));
+    ids[i % 20]
 }
 
 impl Demo {
@@ -76,6 +83,8 @@ impl Demo {
             ];
             if has("absurd") {
                 ABSURD[i % 3].iter().map(|&c| CardId(c)).collect()
+            } else if has("fresh") {
+                (0..4).map(|k| newest(i * 4 + k)).collect()
             } else if !calm || has("cards") {
                 (0..4).map(|k| CARDS[(i * 11 + k * 7) % CARDS.len()].id).collect()
             } else {

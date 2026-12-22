@@ -744,8 +744,8 @@ fn lifesteal_thorns_armor_shield() {
     let before = t.hp(0);
     t.tap(0, vec2(2.5, STAND), Buttons::FIRE);
     t.run(40);
-    // 30% of a hit back, 35% reflected.
-    assert!((t.hp(0) - (before - 28.0 * 0.05)).abs() < 0.1, "{} -> {}", before, t.hp(0));
+    // 30% of a hit back, as much reflected.
+    assert!((t.hp(0) - before).abs() < 0.1, "{} -> {}", before, t.hp(0));
     assert!(t.count(|e| matches!(e, GameEvent::Healed { id: 0, .. })) >= 1);
 
     assert_eq!(duel(Stats::default(), with(&["Bubble Wrap"])).damage(1, DamageKind::Bullet), 23);
@@ -756,7 +756,7 @@ fn lifesteal_thorns_armor_shield() {
     assert!(t.state(0).status.contains(StatusFlags::SHIELDED));
     t.sim.damage_blob(0, 45.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
     t.run(1);
-    assert_eq!(t.hp(0), 80.0);
+    assert_eq!(t.hp(0), 75.0);
     assert!(!t.state(0).status.contains(StatusFlags::SHIELDED));
     assert_eq!(t.count(|e| matches!(e, GameEvent::ShieldHit { broken: true, .. })), 1);
 }

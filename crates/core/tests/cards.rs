@@ -96,7 +96,7 @@ fn prose_tells_the_truth() {
         ("Sinkhole", "0.9 s", |s| s.well),
         ("Molasses", "2.5 s", |s| s.molasses),
         ("Understudy", "35 damage", |s| s.decoy),
-        ("Spare Self", "35% health", |_| 35.0),
+        ("Spare Self", "25% health", |_| 25.0),
     ];
     for &(name, words, value) in claims {
         let card = CARDS.iter().find(|c| c.name == name).expect(name);
@@ -175,7 +175,9 @@ fn every_card_survives_use() {
     for (i, card) in CARDS.iter().enumerate() {
         for n in [1, card.max_stacks as usize] {
             let map = maps[(i + n) % maps.len()].clone();
-            let (events, _) = exercise(&vec![card.id; n], map, 6.0);
+            // No mines over a pit, so give those a few more reloads.
+            let seconds = if card.name == "Potholes" { 15.0 } else { 6.0 };
+            let (events, _) = exercise(&vec![card.id; n], map, seconds);
             let count = |f: &dyn Fn(&GameEvent) -> bool| events.iter().filter(|e| f(e)).count();
             let what = |kind: &str| format!("{} x{n}: no {kind}", card.name);
             let shots = count(&|e| matches!(e, GameEvent::ShotFired { id: 0, .. }));

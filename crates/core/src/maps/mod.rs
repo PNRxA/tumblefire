@@ -330,7 +330,7 @@ fn lost_luggage() -> MapDef {
     m.fixed(slab(0.0, 5.8, 3.0, 3.4));
     m.fixed_pair(slab(-12.4, -1.8, 5.8, 0.6).belt(3.2));
     m.fixed(ledge(0.0, 2.0, 5.4));
-    m.fixed_pair(ledge(-5.0, 3.6, 3.2));
+    m.fixed_pair(ledge(-4.6, 3.6, 3.0));
     m.fixed(ledge(0.0, -2.8, 4.0));
     // In at the bottom, out at the top on the other side.
     let left = std::f32::consts::PI;
@@ -344,7 +344,7 @@ fn lost_luggage() -> MapDef {
     m.prop_pair(barrel_on(-4.4, 6.6, PropKind::Barrel));
     m.prop(barrel_on(0.0, 5.8, PropKind::ExplosiveBarrel));
 
-    m.spawn_pairs(&[(-1.5, 1.3), (-5.9, 2.9), (-4.1, 2.9), (-1.1, -3.5)]);
+    m.spawn_pairs(&[(-1.5, 1.3), (-5.4, 2.9), (-3.8, 2.9), (-1.1, -3.5)]);
     m.finish()
 }
 

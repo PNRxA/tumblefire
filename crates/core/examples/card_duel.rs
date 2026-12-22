@@ -2,7 +2,7 @@
 //! at the maximum). Prints win rates; about 50% means that the card made no difference *to these
 //! simple fighters*, who do not use movement or pulse cards cleverly.
 //!
-//! `cargo run --release -p tumblefire-core --example card_duel -- [rounds per card]`
+//! `cargo run --release -p tumblefire-core --example card_duel -- [rounds per card] [names...]`
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tumblefire_core::cards::CARDS;
@@ -93,7 +93,9 @@ fn main() {
         (0..rounds).map(|seed| duel(stats, seed)).sum::<f32>() / rounds as f32 * 100.0
     };
     println!("{:>5.0}%         (no card)", rate(&Stats::default()));
-    for card in CARDS {
+    let only: Vec<_> = std::env::args().skip(2).collect();
+    let wanted = |name: &str| only.is_empty() || only.iter().any(|n| n == name);
+    for card in CARDS.iter().filter(|c| wanted(c.name)) {
         let one = rate(&Stats::from_cards(&[card.id]));
         let max = rate(&Stats::from_cards(&vec![card.id; card.max_stacks as usize]));
         println!("{one:>5.0}% {max:>5.0}%  {} ({:?} x{})", card.name, card.rarity, card.max_stacks);

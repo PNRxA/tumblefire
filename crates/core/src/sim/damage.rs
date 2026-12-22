@@ -16,7 +16,7 @@ const SLOW_TICKS: u32 = crate::ticks(1.5);
 const STUN_IMMUNITY: u32 = crate::ticks(1.5);
 /// How long a reload shield lasts beyond the reload itself.
 const SHIELD_LINGER: f32 = 1.5;
-const REVIVE_HEALTH: f32 = 0.35;
+const REVIVE_HEALTH: f32 = 0.25;
 const REVIVE_SHIELD: u32 = crate::ticks(1.0);
 /// Delay between an explosion and the ones it sets off.
 const CHAIN_TICKS: u32 = 7;

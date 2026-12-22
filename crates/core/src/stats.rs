@@ -319,7 +319,7 @@ impl Stats {
         fix(&mut self.homing, 0.0, 9.0);
         fix(&mut self.sticky_time, 0.0, 2.0);
         fix(&mut self.explosive_radius, 0.0, 4.5);
-        fix(&mut self.explosive_damage, 0.0, 3.0);
+        fix(&mut self.explosive_damage, 0.0, 3.5);
         fix(&mut self.knockback, 0.0, 28.0);
         fix(&mut self.prop_force, 0.2, 8.0);
         fix(&mut self.crush, 0.2, 5.0);
