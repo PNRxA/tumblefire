@@ -198,6 +198,18 @@ pub struct Marker {
     pub color: Color,
 }
 
+/// What else to tell about somebody.
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    pub team: Option<u8>,
+    /// Of a bot.
+    pub level: Option<BotLevel>,
+    /// Left, and at the start.
+    pub lives: Option<(u8, u8)>,
+    /// Has the hill.
+    pub king: bool,
+}
+
 /// Name, health and, for local players, ammunition, reload and pulse. `half` is half the size
 /// of the arena.
 #[allow(clippy::too_many_arguments)]
@@ -206,6 +218,7 @@ pub fn paint_status(
     s: &PlayerState,
     name: &str,
     marker: Option<Marker>,
+    extra: Extra,
     half: Vector2,
     time: f32,
     b: &mut Brush,
@@ -243,7 +256,35 @@ pub fn paint_status(
 
     let name_at = bar - v2(0.0, 13.0);
     let name_color = if you { rgb(0xfff0b8) } else { Color::WHITE };
-    text.label(name, name_at, if you { 0.5 } else { 0.44 }, name_color);
+    let size = if you { 0.5 } else { 0.44 };
+    let name_color = extra.team.map_or(name_color, |t| {
+        lighter(crate::ui::teams::team_color(t), if you { 0.62 } else { 0.45 })
+    });
+    text.label(name, name_at, size, name_color);
+    let edge = text.width(name, size) * 0.5;
+    if let Some(team) = extra.team {
+        super::hill::paint_badge(b, name_at - v2(edge + 15.0, 7.0), 8.0, team);
+    }
+    if let Some(level) = extra.level {
+        // Dots, one more for each step up.
+        let n = level as i32 + 1;
+        for i in 0..n {
+            let at = name_at + v2(edge + 11.0 + i as f32 * 6.5, -7.0);
+            b.circle(at, 4.2, fade(rgb(INK), 0.8));
+            b.circle(at, 2.5, rgb(crate::ui::rules::level_color(level)));
+        }
+    }
+    let mut name_at = name_at;
+    if let Some((left, of)) = extra.lives {
+        name_at.y -= 27.0;
+        super::hill::paint_lives(b, name_at, left, of);
+        name_at.y += 6.0;
+    }
+    if extra.king {
+        name_at.y -= 30.0;
+        super::hill::paint_crown(b, name_at, 15.0, rgb(0xffd23f), rgb(INK));
+        name_at.y += 6.0;
+    }
 
     let reloading = !s.reload.is_zero();
     if let Some(Marker { seat, color }) = marker {

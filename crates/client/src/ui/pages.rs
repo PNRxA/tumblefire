@@ -7,8 +7,10 @@ use super::controls;
 use super::couch::{badge, device_glyph, panel_rect};
 use super::icons::glyph;
 use super::kit::*;
+use super::rules::Purpose;
 use super::state::stacks;
 use super::{Action, Ctx, Page, Shared, codex, data, howto, profile, range, wardrobe};
+use super::{browser, lobby};
 use crate::app::Remedy;
 use crate::couch::{Device, SEATS};
 use crate::settings::{normalize_code, normalize_server};
@@ -45,6 +47,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
         (Page::Menu, menu(ctx, root)),
         (Page::Customize, wardrobe::build(ctx, root)),
         (Page::Join, join(ctx, root)),
+        (Page::Lobby, lobby::build(ctx, root)),
+        (Page::Browser, browser::build(ctx, root)),
         (Page::Settings, settings(ctx, root)),
         (Page::Controls, controls::build(ctx, root)),
         (Page::Connecting, connecting(ctx, root)),
@@ -81,7 +85,7 @@ pub fn window(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, title: &'static str) {
 }
 
 /// A window whose title depends on what is going on.
-fn window_with(
+pub fn window_with(
     ctx: &Ctx,
     parent: &Gd<Control>,
     r: Rect2,
@@ -295,24 +299,37 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     let (x, w) = (230.0, 640.0);
     let quick = Action::PlayOnline(RoomSelector::Quick);
-    let private = Action::PlayOnline(RoomSelector::Create { private: true });
-    let play = icon_button(rect(x, 440.0, w, 124.0), "bolt", "QUICK PLAY", ORANGE, quick);
+    let private = Action::Setup(Purpose::Create { public: false });
+    let play = icon_button(rect(x, 432.0, w, 108.0), "bolt", "QUICK PLAY", ORANGE, quick);
     let half = (w - 24.0) / 2.0;
     let next = x + half + 24.0;
-    icon_button(rect(x, 596.0, half, 88.0), "people", "JOIN CODE", BLUE, Action::Open(Page::Join));
-    icon_button(rect(next, 596.0, half, 88.0), "crown", "NEW ROOM", BLUE, private);
-    let green = 0x3fa655;
-    icon_button(rect(x, 712.0, half, 88.0), "gun", "VS BOTS", green, Action::PlayOffline);
-    icon_button(rect(next, 712.0, half, 88.0), "target", "PRACTICE", green, Action::Practice);
+    let browse = Action::Open(Page::Browser);
     let open = |p| Action::Open(p);
-    icon_button(rect(x, 828.0, half, 68.0), "crate", "WORKSHOP", 0x9a5fe0, open(Page::Workshop));
-    icon_button(rect(next, 828.0, half, 68.0), "cards", "CODEX", 0x9a5fe0, open(Page::Codex));
+    let green = 0x3fa655;
+    let violet = 0x9a5fe0;
     let purple = 0x6a5aa8;
-    let third = (w - 2.0 * 24.0) / 3.0;
-    let last = |i: f32| rect(x + i * (third + 24.0), 920.0, third, 64.0);
-    icon_button(last(0.0), "star", "LEARN", purple, open(Page::HowTo));
-    icon_button(last(1.0), "saw", "SETTINGS", purple, open(Page::Settings));
-    icon_button(last(2.0), "cross", "QUIT", purple, Action::Quit);
+    let offline = Action::Setup(Purpose::Offline);
+    let rows = [
+        [("eye", "FIND A ROOM", BLUE, browse), ("people", "JOIN CODE", BLUE, open(Page::Join))],
+        [("crown", "NEW ROOM", BLUE, private), ("gun", "PLAY OFFLINE", green, offline)],
+        [
+            ("crate", "WORKSHOP", violet, open(Page::Workshop)),
+            ("target", "PRACTICE", green, Action::Practice),
+        ],
+        [
+            ("cards", "CODEX", violet, open(Page::Codex)),
+            ("star", "LEARN", violet, open(Page::HowTo)),
+        ],
+        [
+            ("saw", "SETTINGS", purple, open(Page::Settings)),
+            ("cross", "QUIT", purple, Action::Quit),
+        ],
+    ];
+    for (i, row) in rows.into_iter().enumerate() {
+        for ((icon, text, color, action), x) in row.into_iter().zip([x, next]) {
+            icon_button(rect(x, 560.0 + i as f32 * 87.0, half, 73.0), icon, text, color, action);
+        }
+    }
 
     // Whoever is selected below
     let card = rect(1090.0, 430.0, 620.0, 310.0);
@@ -526,20 +543,23 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             me.set_caret_column(fixed.len() as i32);
         }
     });
-    let submit = |c: Ctx, field: Gd<LineEdit>| {
+    let submit = |c: Ctx, field: Gd<LineEdit>, watch: bool| {
         move || {
             let code = normalize_code(&field.get_text().to_string());
             if code.len() == ROOM_CODE_LEN {
-                c.act(Action::PlayOnline(RoomSelector::Code(code)));
+                let room = RoomSelector::Code(code);
+                c.act(if watch { Action::Watch(room) } else { Action::PlayOnline(room) });
             }
         }
     };
-    let go = submit(ctx.clone(), code.clone());
+    let go = submit(ctx.clone(), code.clone(), false);
     code.signals().text_submitted().connect(move |_: GString| go());
-    let r = rect(890.0, 640.0, 420.0, 96.0);
-    button(ctx, &root, r, "JOIN", 0x3fa655, submit(ctx.clone(), code.clone()));
+    let r = rect(840.0, 640.0, 270.0, 96.0);
+    button(ctx, &root, r, "JOIN", 0x3fa655, submit(ctx.clone(), code.clone(), false));
+    let r = rect(1130.0, 640.0, 190.0, 96.0);
+    button(ctx, &root, r, "WATCH", 0x6a5aa8, submit(ctx.clone(), code.clone(), true));
     let c = ctx.clone();
-    button(ctx, &root, rect(610.0, 640.0, 250.0, 96.0), "BACK", GREY, move || c.act(Action::Back));
+    button(ctx, &root, rect(600.0, 640.0, 220.0, 96.0), "BACK", GREY, move || c.act(Action::Back));
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 592.0, 1.0, 1.0), move |pen| {
         let line = format!("on {}", c.shared.borrow().server);
@@ -684,10 +704,19 @@ fn connecting(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     PageNode::new(root, &b)
 }
 
+/// That room is not to be had.
+fn other_rooms(s: &Shared) -> bool {
+    matches!(s.remedy, Remedy::QuickPlay | Remedy::Banned)
+}
+
 fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(480.0, 250.0, 960.0, 560.0);
-    window_with(ctx, &root, frame, |s| if s.dropped { "DISCONNECTED" } else { "COULDN'T JOIN" });
+    window_with(ctx, &root, frame, |s| match s.remedy {
+        Remedy::Banned => "REMOVED",
+        _ if s.dropped => "DISCONNECTED",
+        _ => "COULDN'T JOIN",
+    });
     let c = ctx.clone();
     sketch(ctx, &root, frame, move |pen| {
         let s = c.shared.borrow();
@@ -707,12 +736,12 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     let r = rect(940.0, 680.0, 420.0, 90.0);
     let act = move || {
-        let quick = c.shared.borrow().remedy == Remedy::QuickPlay;
+        let quick = other_rooms(&c.shared.borrow());
         c.act(if quick { Action::PlayOnline(RoomSelector::Quick) } else { Action::Retry });
     };
     let c = ctx.clone();
     let retry = button_with(ctx, &root, r, ORANGE, act, move |pen, size| {
-        let quick = c.shared.borrow().remedy == Remedy::QuickPlay;
+        let quick = other_rooms(&c.shared.borrow());
         let label = if quick { "QUICK PLAY" } else { "TRY AGAIN" };
         let style = display(size.y * 0.42, rgb(CREAM));
         let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
@@ -738,12 +767,29 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let x = left.position.x + 50.0;
     let w = left.size.x - 100.0;
     let resume = button(ctx, &root, rect(x, 260.0, w, 100.0), "RESUME", ORANGE, act(Action::Back));
+    let c = ctx.clone();
+    let setup = act(Action::Setup(Purpose::Live));
+    button_with(ctx, &root, rect(x, 384.0, w, 92.0), 0x3fa655, setup, move |pen, size| {
+        let s = c.shared.borrow();
+        let Some(hud) = &s.hud else { return };
+        let host = hud.hosting().is_some();
+        let title = if host { "RULES AND BOTS" } else { "RULES AND PLAYERS" };
+        let style = display(35.0, rgb(CREAM)).outline(3.0);
+        let style = style.outline_color(rgb(INK).with_alpha(0.35));
+        pen.text_fit(title, v2(size.x / 2.0, 34.0), size.x - 30.0, style);
+        let line = format!(
+            "{}, {} playing",
+            super::rules::mode_name(hud.settings.mode),
+            hud.players().count()
+        );
+        pen.text_fit(&line, v2(size.x / 2.0, 66.0), size.x - 30.0, body(20.0, rgb(CREAM)));
+    });
     let open = act(Action::Open(Page::Settings));
-    let half = (w - 20.0) / 2.0;
-    button(ctx, &root, rect(x, 390.0, half, 80.0), "SETTINGS", 0x6a5aa8, open);
+    let half = (w - 16.0) / 2.0;
+    button(ctx, &root, rect(x, 742.0, half, 60.0), "SETTINGS", 0x6a5aa8, open);
     let open = act(Action::Open(Page::Codex));
-    button(ctx, &root, rect(x + half + 20.0, 390.0, half, 80.0), "CODEX", 0x6a5aa8, open);
-    button(ctx, &root, rect(x, 776.0, w, 80.0), "LEAVE GAME", RED, act(Action::Leave));
+    button(ctx, &root, rect(x + half + 16.0, 742.0, half, 60.0), "CODEX", 0x6a5aa8, open);
+    button(ctx, &root, rect(x, 822.0, w, 60.0), "LEAVE GAME", RED, act(Action::Leave));
 
     // Room code
     let c = ctx.clone();
@@ -778,43 +824,21 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     );
     invite.set_focus_mode(FocusMode::ALL);
 
-    // Bots
-    let bots = |d: i8| {
-        let c = ctx.clone();
-        move || {
-            let now = {
-                let s = c.shared.borrow();
-                let hud = s.hud.as_ref().filter(|h| h.hosting().is_some());
-                // One place stays free for whoever comes next.
-                hud.map(|h| (h.room.bot_fill, h.room.max_players.saturating_sub(1)))
-            };
-            if let Some((n, max)) = now {
-                c.act(Action::SetBotFill(n.saturating_add_signed(d).min(max)));
+    // What concerns whoever has opened this
+    let half = (w - 16.0) / 2.0;
+    let r = rect(x, 640.0, half, 80.0);
+    let watch = own_button(ctx, &root, r, watch_action, watch_label);
+    let r = rect(x + half + 16.0, 640.0, half, 80.0);
+    let team = own_button(ctx, &root, r, team_action, team_label);
+    let c = ctx.clone();
+    let own = [(watch, watch_label as fn(&Shared) -> _), (team, team_label)];
+    sketch(ctx, &root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+        let on = own.each_ref().map(|(_, label)| label(&c.shared.borrow()).is_some());
+        for ((b, _), on) in own.iter().zip(on) {
+            if b.is_disabled() == on {
+                b.clone().set_disabled(!on);
             }
         }
-    };
-    let arrow = |r: Rect2, icon: &'static str, d: i8| {
-        button_with(ctx, &root, r, 0x6a5aa8, bots(d), move |pen, size| {
-            glyph(pen, icon, size / 2.0, 17.0, rgb(CREAM), rgb(INK));
-        });
-    };
-    arrow(rect(x, 654.0, 72.0, 72.0), "left", -1);
-    arrow(rect(x + w - 72.0, 654.0, 72.0, 72.0), "right", 1);
-    let c = ctx.clone();
-    sketch(ctx, &root, rect(x + w / 2.0, 690.0, 1.0, 1.0), move |pen| {
-        let s = c.shared.borrow();
-        let Some(hud) = &s.hud else { return };
-        let n = hud.room.bot_fill;
-        let text = if n == 0 { "NO BOTS".into() } else { format!("UP TO {n}") };
-        pen.text(&text, v2(0.0, -14.0), display(34.0, rgb(CREAM)));
-        let hint = if hud.hosting().is_none() {
-            "only the host can change it"
-        } else if n == 0 {
-            "humans only"
-        } else {
-            "players, filled with bots"
-        };
-        pen.text(hint, v2(0.0, 20.0), body(21.0, rgb(LILAC)));
     });
 
     let right = rect(790.0, 170.0, 930.0, 740.0);
@@ -823,15 +847,88 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     sketch(ctx, &root, right, move |pen| {
         let s = c.shared.borrow();
         let Some(me) = s.hud.as_ref().and_then(|h| h.me(s.owner)) else { return };
-        build_view(pen, Rect2::new(V2::ZERO, right.size), &me.cards);
+        let mutators = s.hud.as_ref().map_or(Mutators::empty(), |h| h.setup.mutators);
+        build_view(pen, Rect2::new(V2::ZERO, right.size), &me.cards, mutators);
     });
     PageNode::new(root, &resume)
+}
+
+/// Icon, text, and the team it is about.
+type Label = (&'static str, String, Option<u8>);
+
+/// Whoever has the page open.
+fn myself(s: &Shared) -> Option<(usize, &RosterEntry)> {
+    let hud = s.hud.as_ref()?;
+    let slot = s.owner.or(hud.locals.first().map(|l| l.slot))?;
+    Some((slot, hud.me(Some(slot))?))
+}
+/// To watch, or to play again; and what the button says, unless there is nothing to press.
+fn watch_action(s: &Shared) -> Option<Action> {
+    let (slot, me) = myself(s)?;
+    let local = s.hud.as_ref()?.local(slot)?;
+    let watch = !local.changing.unwrap_or(me.spectator);
+    Some(Action::Send(Some(slot), ClientMsg::SetSpectating(watch)))
+}
+fn watch_label(s: &Shared) -> Option<Label> {
+    let (slot, me) = myself(s)?;
+    let local = s.hud.as_ref()?.local(slot)?;
+    Some(match (local.changing, me.spectator) {
+        (Some(true), _) => ("eye", "KEEP PLAYING".into(), None),
+        (Some(false), _) => ("eye", "KEEP WATCHING".into(), None),
+        (None, true) => ("gun", "PLAY".into(), None),
+        (None, false) => ("eye", "JUST WATCH".into(), None),
+    })
+}
+fn team_action(s: &Shared) -> Option<Action> {
+    let (slot, me) = myself(s)?;
+    let hud = s.hud.as_ref().filter(|h| h.may_change_team())?;
+    let team = (me.team? + 1) % hud.settings.teams;
+    Some(Action::Send(Some(slot), ClientMsg::SetTeam { team }))
+}
+fn team_label(s: &Shared) -> Option<Label> {
+    let team = myself(s)?.1.team?;
+    team_action(s).map(|_| ("swap", super::teams::team_title(team), Some(team)))
+}
+
+/// A button about one player, whose label depends on how things are.
+fn own_button(
+    ctx: &Ctx,
+    parent: &Gd<Control>,
+    r: Rect2,
+    action: fn(&Shared) -> Option<Action>,
+    label: fn(&Shared) -> Option<Label>,
+) -> Gd<godot::classes::Button> {
+    let c = ctx.clone();
+    let act = move || {
+        let action = action(&c.shared.borrow());
+        if let Some(a) = action {
+            c.act(a);
+        }
+    };
+    let c = ctx.clone();
+    button_with(ctx, parent, r, 0x6a5aa8, act, move |pen, size| {
+        let s = c.shared.borrow();
+        let y = size.y / 2.0;
+        let style = display((size.y * 0.32).min(24.0), rgb(CREAM)).left();
+        let Some((icon, text, team)) = label(&s) else {
+            // Only the team can be missing.
+            let teams = s.hud.as_ref().is_some_and(|h| h.settings.teams > 0);
+            let text = if teams { "Teams: between rounds" } else { "No teams" };
+            pen.text_fit(text, size / 2.0, size.x - 20.0, body(19.0, rgb(NIGHT)));
+            return;
+        };
+        match team {
+            Some(t) => super::teams::emblem(pen, v2(30.0, y), 13.0, t),
+            None => glyph(pen, icon, v2(30.0, y), 13.0, rgb(CREAM), rgb(0x6a5aa8)),
+        }
+        pen.text_fit(&text, v2(54.0, y), size.x - 64.0, style);
+    })
 }
 
 /// For one of several local players: at their place on the screen, so that the others can go on.
 fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = layer(root);
-    let r = rect(0.0, 500.0, panel_rect(0).size.x, 482.0);
+    let r = rect(0.0, 402.0, panel_rect(0).size.x, 580.0);
     let mut back = Control::new_alloc();
     back.set_mouse_filter(MouseFilter::STOP);
     place(&root, &back, r);
@@ -854,19 +951,21 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let c = ctx.clone();
         move || c.act(a.clone())
     };
-    let at = |i: usize| rect(x, r.position.y + 72.0 + i as f32 * 80.0, w, 62.0);
+    let at = |i: usize| rect(x, r.position.y + 72.0 + i as f32 * 72.0, w, 56.0);
     let resume = button(ctx, &root, at(0), "RESUME", ORANGE, act(Action::Back));
     let purple = 0x6a5aa8;
     button(ctx, &root, at(1), "ROOM AND BUILD", purple, act(Action::Open(Page::Pause)));
     button(ctx, &root, at(2), "SETTINGS", purple, act(Action::Open(Page::Settings)));
     let c = ctx.clone();
-    button(ctx, &root, at(3), "DROP OUT", purple, move || {
+    own_button(ctx, &root, at(3), watch_action, watch_label);
+    own_button(ctx, &root, at(4), team_action, team_label);
+    button(ctx, &root, at(5), "DROP OUT", purple, move || {
         let owner = c.shared.borrow().owner;
         if let Some(slot) = owner {
             c.act(Action::DropOut(slot));
         }
     });
-    button(ctx, &root, at(4), "END GAME FOR ALL", RED, act(Action::Leave));
+    button(ctx, &root, at(6), "END GAME FOR ALL", RED, act(Action::Leave));
     let mut node = PageNode::new(root.clone(), &resume);
     let (c, mut root) = (ctx.clone(), root);
     node.refresh = Box::new(move || {
@@ -877,7 +976,12 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 }
 
 /// All owned cards, and what they add up to.
-fn build_view(pen: &mut Pen, r: Rect2, owned: &[tumblefire_core::cards::CardId]) {
+fn build_view(
+    pen: &mut Pen,
+    r: Rect2,
+    owned: &[tumblefire_core::cards::CardId],
+    mutators: Mutators,
+) {
     let owned_stacks = stacks(owned);
     if owned.is_empty() {
         let mid = r.center() - v2(0.0, 60.0);
@@ -911,7 +1015,7 @@ fn build_view(pen: &mut Pen, r: Rect2, owned: &[tumblefire_core::cards::CardId])
             pen.text_fit(line, at, room, style);
         }
     }
-    let s = Stats::from_cards(owned);
+    let s = Stats::for_player(owned, mutators);
     let base = Stats::default();
     let facts = [
         ("HEALTH", s.max_hp, base.max_hp, 0, true),

@@ -66,12 +66,10 @@ pub fn library() -> Library {
 }
 
 /// All maps, those edited last first.
-#[allow(dead_code)] // For the room settings.
 pub fn list() -> Vec<MapEntry> {
     library().list()
 }
 /// A map that can be played. The error is for the player.
-#[allow(dead_code)] // For the room settings.
 pub fn load(id: &str) -> Result<MapDef, String> {
     let map = library().open(id)?;
     maps::validate(&map).map_err(|e| e.to_string())?;

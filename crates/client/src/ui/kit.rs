@@ -161,6 +161,11 @@ impl Pen {
         Self { canvas, fonts, alpha: 1.0, transform: Transform2D::IDENTITY }
     }
 
+    /// Where the mouse is, relative to the control being drawn.
+    pub fn mouse(&self) -> V2 {
+        self.canvas.get_local_mouse_position()
+    }
+
     /// Draws with the origin moved to `pos`, rotated and scaled.
     pub fn at(&mut self, pos: V2, rotation: f32, scale: V2, f: impl FnOnce(&mut Self)) {
         let before = self.transform;
@@ -285,6 +290,13 @@ impl Pen {
             }
         }
     }
+    /// Filled polygon with an outline of `width` around it.
+    pub fn poly_outlined(&mut self, points: &[V2], color: Color, width: f32, line: Color) {
+        let mut closed = points.to_vec();
+        closed.push(points[0]);
+        self.path(&closed, width * 2.0, line);
+        self.poly(points, color);
+    }
     /// Filled polygon with smooth edges.
     pub fn poly(&mut self, points: &[V2], color: Color) {
         let c = self.a(color);
@@ -295,7 +307,7 @@ impl Pen {
             }
             _ => points,
         };
-        // Something that is just growing out of nothing, for example.
+        // Nothing to fill, for example at the start of something that grows from nothing.
         if points.len() < 3 {
             return;
         }

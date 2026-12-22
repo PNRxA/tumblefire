@@ -66,6 +66,8 @@ pub struct Settings {
     pub reveal_cards: bool,
     /// Whether people have been asked if they want to be shown how to play.
     pub welcomed: bool,
+    /// The rules of the last offline game, as `ui::rules::to_line` writes them.
+    pub offline_setup: String,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             prediction: true,
             reveal_cards: false,
             welcomed: false,
+            offline_setup: String::new(),
         }
     }
 }
@@ -192,6 +195,7 @@ impl Settings {
                 "prediction" => flag(&mut s.prediction),
                 "reveal_cards" => flag(&mut s.reveal_cards),
                 "welcomed" => flag(&mut s.welcomed),
+                "offline_setup" => s.offline_setup = string().unwrap_or_default(),
                 _ => {
                     s.controls.read(key, value);
                 }
@@ -225,6 +229,9 @@ impl Settings {
             self.vsync,
             self.shake,
         );
+        if !self.offline_setup.is_empty() {
+            out += &format!("[game]\noffline_setup=\"{}\"\n\n", escape(&self.offline_setup));
+        }
         out + &self.controls.to_text()
     }
 }
@@ -293,6 +300,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             prediction: false,
+            offline_setup: "7x00ff".into(),
             ..Default::default()
         };
         s.profiles[0].name = "A\"b\\c = d".into();

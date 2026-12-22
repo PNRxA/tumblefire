@@ -7,16 +7,24 @@ use super::couch;
 use super::icons::{damage_glyph, glyph, star};
 use super::kit::*;
 use super::state::{BannerKind, HudState, REVEAL_LIFE, ToastKind, Who, stacks};
-use super::{Ctx, Shared, howto, profile, range};
+use super::teams::{emblem, team_color, team_title};
+use super::{Ctx, Shared};
+use super::{howto, modes, profile, range, talk};
 use godot::classes::Control;
 use godot::prelude::*;
 use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::*;
 
-/// Order in the strip and in lists of people: by id, so that nobody jumps around.
+/// Order in the strip and in lists of people: by team and id, so that nobody jumps around.
+fn in_strip(hud: &HudState) -> Vec<&RosterEntry> {
+    let mut all: Vec<_> = hud.players().collect();
+    all.sort_by_key(|r| (r.team, r.id));
+    all
+}
 fn strip_slot(hud: &HudState, id: PlayerId) -> Option<(usize, usize)> {
-    let index = hud.roster.keys().position(|&k| k == id)?;
-    Some((index, hud.roster.len()))
+    let all = in_strip(hud);
+    let index = all.iter().position(|r| r.id == id)?;
+    Some((index, all.len()))
 }
 
 fn slot_rect(index: usize, n: usize) -> Rect2 {
@@ -66,6 +74,8 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         );
         match_result(pen, s, hud);
         toasts(pen, hud);
+        talk::log(pen, s, hud);
+        talk::menus(pen, s, hud);
         return;
     }
     let choosing = hud.picking_fullscreen();
@@ -81,9 +91,12 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if !(choosing && hud.couch()) {
         toasts(pen, hud);
         room_chip(pen, s, hud);
+        talk::log(pen, s, hud);
     }
+    talk::vote(pen, s, hud);
     if waiting {
         waiting_view(pen, hud);
+        talk::menus(pen, s, hud);
     } else if choosing {
         if hud.couch() {
             couch::picks(pen, s, hud);
@@ -95,8 +108,13 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         } else {
             status(pen, hud);
         }
+        if hud.watching() {
+            spectating(pen, s, hud);
+        }
+        modes::alarm(pen, hud);
         notices(pen, s, hud);
         banner(pen, hud);
+        talk::menus(pen, s, hud);
     }
     if let Some(range) = &s.extra.range {
         range::readout(pen, s, range);
@@ -109,9 +127,10 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
 // ---------------------------------------------------------------- scoreboard strip
 
 fn strip(pen: &mut Pen, hud: &HudState) {
-    let n = hud.roster.len();
+    let all = in_strip(hud);
+    let n = all.len();
     let fighting = matches!(hud.phase.phase, Phase::Playing | Phase::RoundEnd);
-    for (i, r) in hud.roster.values().enumerate() {
+    for (i, r) in all.into_iter().enumerate() {
         let dead = fighting && !hud.states.is_empty() && !hud.alive(r.id);
         pen.faded(if dead { 0.6 } else { 1.0 }, |pen| {
             slot(pen, hud, r, slot_rect(i, n), dead);
@@ -126,14 +145,19 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     let (pos, size) = (area.position, area.size);
 
     pen.round(area, 20.0, rgb(INK).with_alpha(0.84));
-    if match_point {
+    if let Some(team) = r.team {
+        let c = team_color(team);
+        pen.round(rect(pos.x, pos.y, 58.0, size.y), 20.0, c.darkened(0.25));
+        pen.round_line(area, 20.0, 3.0, c);
+    }
+    if match_point && r.team.is_none() {
         let glow = 0.55 + 0.45 * (time() * 5.0).sin();
         pen.round_line(area.grow(4.0), 24.0, 4.0, rgb(YELLOW).with_alpha(glow.max(0.15)));
     }
     if you {
         pen.round_line(area, 20.0, 3.0, rgb(CREAM));
     }
-    if hud.round_winner == Some(r.id) {
+    if hud.round_winner == Some(r.side()) {
         let hop = (time() * 7.0).sin().abs() * 6.0;
         glyph(pen, "crown", pos + v2(size.x - 25.0, 47.0 - hop), 12.0, rgb(YELLOW), rgb(INK));
     }
@@ -142,6 +166,10 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     if let Some(slot) = seat_of(hud, r.id) {
         couch::badge(pen, pos + v2(17.0, 53.0), slot, color, 14.0);
     }
+    if let Some(team) = r.team {
+        emblem(pen, pos + v2(52.0, 52.0), 8.5, team);
+    }
+    modes::on_slot(pen, hud, r, area);
 
     let x = pos.x + 64.0;
     let tag = r.bot as u8 as f32 * 36.0;
@@ -152,8 +180,17 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
         pen.round(t, 6.0, rgb(PANEL_HI));
         pen.text("BOT", t.center(), display(12.0, rgb(LILAC)));
     }
-    // One pip per round needed to win.
-    let need = hud.room.points_to_win.max(1);
+    if let Some(level) = r.bot_level {
+        let at = v2(area.end().x - 26.0, pos.y + 34.0);
+        tier_dots(pen, at, level);
+    }
+    // One pip per round needed to win. Teams have theirs below.
+    let need = if r.team.is_some() { 0 } else { hud.settings.points_to_win.max(1) };
+    if r.team.is_some() {
+        let line = format!("{} KO", r.kills);
+        pen.text(&line, v2(x, pos.y + 45.0), body(16.0, rgb(LILAC)).left());
+    }
+    let size = v2(size.x - if hud.lives(r.id).is_some() { 80.0 } else { 0.0 }, size.y);
     let step = ((size.x - 80.0) / need as f32).min(20.0);
     let radius = (step * 0.36).min(7.0);
     for p in 0..need {
@@ -166,6 +203,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
         }
     }
     // Cards
+    let size = area.size;
     let owned = stacks(&r.cards);
     let (chip, gap) = (25.0, 4.0);
     let fits = (((size.x - 10.0) / (chip + gap)) as usize).max(1);
@@ -190,6 +228,15 @@ fn seat_of(hud: &HudState, id: PlayerId) -> Option<usize> {
 
 /// What people just picked, hanging below their entry.
 fn reveals(pen: &mut Pen, hud: &HudState) {
+    // Below the plates of the teams, and the word about the hill.
+    let hill = hud.setup.mode == Mode::KingOfTheHill;
+    let down = if hud.setup.teams == 0 {
+        44.0
+    } else if hill {
+        152.0
+    } else {
+        106.0
+    };
     for reveal in &hud.reveals {
         let spot = cards_spot(hud, reveal.id);
         let (age, left) = (reveal.age as f32, (REVEAL_LIFE - reveal.age) as f32);
@@ -199,7 +246,7 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
         let w = pen.width(name, style) + 66.0;
         // Narrow entries sit close to the edge of the screen.
         let x = spot.x.clamp(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
-        pen.at(v2(x, spot.y + 44.0), 0.0, v2(grow, grow), |pen| {
+        pen.at(v2(x, spot.y + down), 0.0, v2(grow, grow), |pen| {
             let r = rect(-w / 2.0, -22.0, w, 44.0);
             pen.boxed(r, 16.0, Some(rgb(INK).with_alpha(0.88)), Some((3.0, rgb(PANEL_HI))), None);
             cards::chip(pen, reveal.card, v2(-w / 2.0 + 25.0, 0.0), 32.0, 1);
@@ -232,8 +279,17 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
                 pen.round_line(r, 14.0, 3.0, rgb(YELLOW));
             }
             let mut x = r.position.x + 12.0;
-            let name =
-                |look| Text { color: mix(blob::player_color(look), Color::WHITE, 0.35), ..style };
+            // With teams, their colours and emblems.
+            let name = |w: &Who| {
+                let own = blob::player_color(w.look);
+                let color = w.team.map_or(own, team_color);
+                Text { color: mix(color, Color::WHITE, 0.35), ..style }
+            };
+            let sign = |pen: &mut Pen, w: &Who, at: V2| {
+                if let Some(t) = w.team {
+                    emblem(pen, at + v2(-9.0, 10.0), 5.5, t);
+                }
+            };
             if let Some(who) = &k.killer {
                 blob(
                     pen,
@@ -242,7 +298,8 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
                     PlayerLook { hat: 0, ..who.look },
                     Pose::default(),
                 );
-                pen.text(&who.name, v2(x + 34.0, y), name(who.look));
+                sign(pen, who, v2(x + 14.0, y));
+                pen.text(&who.name, v2(x + 34.0, y), name(who));
                 x += killer_w;
             }
             let (icon, color) = damage_glyph(k.cause);
@@ -250,7 +307,8 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
             x += 50.0;
             let dead = Pose { dead: true, ..Default::default() };
             blob(pen, v2(x + 12.0, y), 13.0, PlayerLook { hat: 0, ..k.victim.look }, dead);
-            pen.text(&k.victim.name, v2(x + 32.0, y), name(k.victim.look));
+            sign(pen, &k.victim, v2(x + 12.0, y));
+            pen.text(&k.victim.name, v2(x + 32.0, y), name(&k.victim));
         });
     }
 }
@@ -269,6 +327,7 @@ fn toasts(pen: &mut Pen, hud: &HudState) {
             ToastKind::Info => ("star", BLUE),
             ToastKind::Life => ("life", YELLOW),
             ToastKind::Cards => ("cards", ORANGE),
+            ToastKind::Rules => ("crown", YELLOW),
         };
         pen.faded(alpha, |pen| {
             let r = rect(20.0 + dx, y - 22.0, w, 44.0);
@@ -332,8 +391,15 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
     pen.text("ROOM", v2(x, y), body(18.0, rgb(LILAC)).left());
     pen.text(&hud.room.code, v2(x + 58.0, y), display(29.0, rgb(YELLOW)).left());
     glyph(pen, "people", v2(x + 174.0, y), 11.0, rgb(LILAC), rgb(INK));
-    let count = format!("{}/{}", hud.roster.len(), hud.room.max_players);
+    let count = format!("{}/{}", hud.players().count(), hud.room.max_players);
     pen.text(&count, v2(x + 192.0, y), display(21.0, rgb(CREAM)).left());
+    let watching = hud.spectators().count();
+    if watching > 0 {
+        let at = r.position + v2(r.size.x - 40.0, -24.0);
+        pen.glass(rect(at.x - 34.0, at.y - 18.0, 74.0, 36.0), 14.0);
+        glyph(pen, "eye", at - v2(12.0, 0.0), 10.0, rgb(LILAC), rgb(INK));
+        pen.text(&watching.to_string(), at + v2(10.0, 0.0), display(21.0, rgb(CREAM)).left());
+    }
     if let Some(ping) = s.ping {
         let color = rgb(if ping < 80 {
             GREEN
@@ -354,6 +420,37 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let hint = "Tell your friends the code: they drop right in";
         pen.text(hint, v2(r.center().x, y + 36.0), body(16.0, rgb(CREAM)));
     }
+}
+
+/// Where somebody who watches can click to play.
+pub fn join_rect() -> Rect2 {
+    rect(W / 2.0 + 20.0, H - 92.0, 290.0, 58.0)
+}
+
+/// Nobody here plays: says so, and how to change that.
+fn spectating(pen: &mut Pen, s: &Shared, hud: &HudState) {
+    let r = rect(W / 2.0 - 330.0, H - 104.0, 660.0, 82.0);
+    pen.boxed(r, 26.0, Some(rgb(INK).with_alpha(0.86)), Some((4.0, rgb(0x8f7fd6))), None);
+    let y = r.center().y;
+    let blink = 0.6 + 0.4 * (time() * 2.5).sin();
+    pen.circle(v2(r.position.x + 40.0, y), 8.0, rgb(RED).with_alpha(blink));
+    glyph(pen, "eye", v2(r.position.x + 78.0, y), 17.0, rgb(LILAC), rgb(INK));
+    pen.text("SPECTATING", v2(r.position.x + 110.0, y), display(33.0, rgb(CREAM)).left());
+    let coming = hud.locals.iter().any(|l| l.changing == Some(false));
+    let button = join_rect();
+    if coming {
+        pen.text("You are in next round", button.center(), body(23.0, rgb(YELLOW)));
+        return;
+    }
+    let hot = button.contains_point(pen.mouse()) && !nav();
+    pen.round(button, 20.0, rgb(0x3fa655).darkened(0.4));
+    let top = Rect2::new(button.position, button.size - v2(0.0, 5.0));
+    pen.round(top, 20.0, rgb(if hot { 0x52c06a } else { 0x3fa655 }));
+    let kind = hud.locals.first().map_or(crate::controls::Kind::Keyboard, |l| s.kind_of(l.slot));
+    let cap = button.position + v2(48.0, 27.0);
+    couch::key_cap(pen, cap, s, kind, crate::controls::Deed::Jump, 14.0);
+    let at = button.position + v2(98.0, 27.0);
+    pen.text_fit("Join the game", at, 180.0, display(25.0, rgb(CREAM)).left());
 }
 
 fn status(pen: &mut Pen, hud: &HudState) {
@@ -413,6 +510,7 @@ fn status(pen: &mut Pen, hud: &HudState) {
 
 /// Pills at the bottom and top that explain the situation.
 fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
+    let below = modes::bar(pen, hud);
     let mut pill = |text: &str, at: V2, icon: &str, color: u32| {
         let style = display(28.0, rgb(CREAM)).left();
         let w = pen.width(text, style) + 92.0;
@@ -424,17 +522,23 @@ fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let only = hud.locals.first().filter(|_| !s.couch());
     if s.seats.iter().any(|x| x.lost.is_some()) && !s.couch() {
         pill("Reconnect your controller", v2(W / 2.0, H - 54.0), "bolt", RED);
-    } else if let Some(text) = only.and_then(|l| hud.sidelined(l)) {
+    } else if let Some((text, l)) = only.and_then(|l| Some((hud.sidelined(l)?, l))) {
+        let soon = l.respawning().map(|s| format!("Back in {s:.1}"));
+        let text = soon.as_deref().unwrap_or(text);
         pill(text, v2(W / 2.0, H - 54.0), "eye", 0x6a5aa8);
+    } else if let Some(true) = only.and_then(|l| l.changing) {
+        pill("You will watch after this round", v2(W / 2.0, H - 54.0), "eye", 0x6a5aa8);
     }
-    let top = v2(W / 2.0, 152.0);
-    if hud.phase.phase == Phase::Warmup
-        && hud.phase.round == 0
-        && !s.covered
-        && s.extra.coach.is_none()
-    {
-        let text =
-            if hud.roster.len() < 2 { "Warm-up: waiting for a second blob" } else { "Warm-up" };
+    let top = v2(W / 2.0, below.max(118.0) + 34.0);
+    if let Some(names) = hud.on_hold() {
+        let text = match names.as_slice() {
+            [] => "On hold: waiting for another player".to_string(),
+            names => format!("On hold: waiting for {} to come back", names.join(" or ")),
+        };
+        pill(&text, top, "clock", ORANGE);
+    } else if hud.phase.phase == Phase::Warmup && !s.covered && s.extra.coach.is_none() {
+        let few = hud.players().count() < 2;
+        let text = if few { "Warm-up: waiting for a second blob" } else { "Warm-up" };
         pill(text, top, "clock", ORANGE);
     } else if hud.sudden_death
         && !matches!(&hud.banner, Some(b) if b.kind == BannerKind::SuddenDeath)
@@ -472,9 +576,10 @@ fn banner(pen: &mut Pen, hud: &HudState) {
             let pop = back_out(age / 0.35);
             pen.at(v2(W / 2.0, 330.0), -0.02, v2(pop, pop), |pen| {
                 pen.text(&title, V2::ZERO, shout(110.0));
-                let goal = format!("{} - first to {}", hud.map, hud.room.points_to_win);
+                let goal = format!("{} - first to {}", hud.map, hud.settings.points_to_win);
                 pen.text(&goal, v2(0.0, 84.0), display(32.0, rgb(YELLOW)).outline(5.0));
             });
+            modes::intro(pen, hud, age);
             if left > 0.0 && left <= 3.0 {
                 let digit = left.ceil();
                 let part = digit - left;
@@ -521,6 +626,32 @@ fn banner(pen: &mut Pen, hud: &HudState) {
                         pen.round(rect(-190.0, -34.0, 380.0, 68.0), 34.0, rgb(INK));
                         star(pen, v2(-150.0, -1.0), 20.0, rgb(YELLOW));
                         star(pen, v2(150.0, -1.0), 20.0, rgb(YELLOW));
+                        pen.text("MATCH POINT", V2::ZERO, display(38.0, rgb(YELLOW)));
+                    });
+                }
+            });
+        }
+        BannerKind::TeamWon { team, ours, match_point } => {
+            let y = 420.0;
+            band(pen, y, 190.0, open, team_color(*team).darkened(0.2));
+            pen.faded(open, |pen| {
+                let slide = (1.0 - smooth(age / 0.35)) * -300.0;
+                let text = if *ours && !hud.couch() {
+                    "YOUR TEAM WINS THE ROUND!".to_string()
+                } else {
+                    format!("TEAM {} WINS THE ROUND!", team_title(*team))
+                };
+                let style = shout(78.0);
+                let w = pen.width(&text, style).min(1300.0);
+                emblem(pen, v2(W / 2.0 - w / 2.0 - 90.0 + slide, y + 30.0), 44.0, *team);
+                pen.at(v2(W / 2.0 - slide, y + 34.0), -0.025, V2::ONE, |pen| {
+                    pen.text_fit(&text, V2::ZERO, 1300.0, style);
+                });
+                modes::lineup(pen, hud, *team, v2(W / 2.0, y - 66.0), 44.0, age);
+                if *match_point {
+                    let k = back_out((age - 0.45) / 0.3).max(0.0);
+                    pen.at(v2(W / 2.0, y + 156.0), -0.025, v2(k, k), |pen| {
+                        pen.round(rect(-190.0, -34.0, 380.0, 68.0), 34.0, rgb(INK));
                         pen.text("MATCH POINT", V2::ZERO, display(38.0, rgb(YELLOW)));
                     });
                 }
@@ -587,15 +718,19 @@ fn thinking(pen: &mut Pen, at: V2, r: f32) {
 fn waiting_view(pen: &mut Pen, hud: &HudState) {
     let left = hud.pickers.iter().filter(|p| p.picked.is_none()).count();
     let mine = hud.pickers.iter().any(|p| hud.is_local(p.id));
-    let winner = hud.round_winner.filter(|&id| hud.is_local(id) && hud.couch());
-    let winner = winner.and_then(|id| hud.roster.get(&id));
+    let winner = match hud.round_winner {
+        Some(Side::Player(id)) if hud.is_local(id) && hud.couch() => hud.roster.get(&id),
+        _ => None,
+    };
     let title = if left == 0 {
         "Everyone is ready!".to_string()
     } else if mine {
         "Waiting for the others".to_string()
     } else if let Some(winner) = winner {
         format!("{} won! The others get stronger...", winner.name)
-    } else if hud.couch() {
+    } else if let Some(Side::Team(t)) = hud.round_winner {
+        format!("Team {} won! The others get stronger...", super::teams::team(t).name)
+    } else if hud.couch() || hud.watching() {
         "The others get stronger...".to_string()
     } else {
         "You won! The others get stronger...".to_string()
@@ -672,9 +807,19 @@ fn confetti(pen: &mut Pen, age: f32) {
 fn match_result(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let Some(result) = &hud.result else { return };
     let age = result.age as f32;
+    if result.cut_short {
+        return cut_short(pen, hud, age);
+    }
     let Some((winner, _)) = result.rows.first() else { return };
 
-    let (title, color) = if hud.is_you(winner.id) {
+    let (title, color) = if let Some(best) = result.teams.first() {
+        let text = if hud.is_ours(Side::Team(best.team)) && !hud.couch() {
+            "YOUR TEAM WINS THE MATCH!".to_string()
+        } else {
+            format!("TEAM {} WINS THE MATCH!", team_title(best.team))
+        };
+        (text, team_color(best.team))
+    } else if hud.is_you(winner.id) {
         ("YOU WIN THE MATCH!".to_string(), rgb(YELLOW))
     } else {
         (format!("{} wins the match!", winner.name), blob::player_color(winner.look))
@@ -693,12 +838,16 @@ fn match_result(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pen.text_fit(&title, V2::ZERO, 1600.0, Text { color, ..shout(116.0) });
     });
 
+    let on_teams = !result.teams.is_empty();
+    if on_teams {
+        team_podium(pen, hud, result, age);
+    }
     // Podium: second, first, third
     let base = 930.0;
     let places =
         [(1, 290.0, 250.0, 0xc9d2ea), (0, 520.0, 350.0, 0xffc83d), (2, 750.0, 170.0, 0xe0925a)];
     for (place, x, height, metal) in places {
-        let Some((who, s)) = result.rows.get(place) else { continue };
+        let Some((who, s)) = result.rows.get(place).filter(|_| !on_teams) else { continue };
         let rise = back_out((age - 0.35 - 0.25 * (2 - place) as f32) / 0.45).max(0.0);
         let h = height * rise;
         if h < 1.0 {
@@ -758,7 +907,13 @@ fn match_result(pen: &mut Pen, s: &Shared, hud: &HudState) {
                     pen.round_line(r, 18.0, 3.0, rgb(CREAM));
                 }
                 let (x, y) = (table.position.x, r.center().y);
-                pen.text(&format!("{}", i + 1), v2(x + 48.0, y), display(28.0, rgb(LILAC)));
+                match who.team {
+                    Some(t) => emblem(pen, v2(x + 48.0, y), 14.0, t),
+                    None => {
+                        let style = display(28.0, rgb(LILAC));
+                        pen.text(&format!("{}", i + 1), v2(x + 48.0, y), style);
+                    }
+                }
                 blob(
                     pen,
                     v2(x + 100.0, y + 3.0),
@@ -783,6 +938,104 @@ fn match_result(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if let Some(left) = hud.phase_left {
         let text = format!("Next match in {:.0}", left.ceil());
         pen.text(&text, v2(1390.0, 1010.0), display(38.0, rgb(CREAM)).outline(5.0));
+    }
+}
+
+/// The host has changed something that starts a new match.
+fn cut_short(pen: &mut Pen, hud: &HudState, age: f32) {
+    let pop = back_out(age / 0.35);
+    pen.at(v2(W / 2.0, 430.0), -0.015, v2(pop, pop), |pen| {
+        pen.text("NEW RULES!", V2::ZERO, shout(130.0));
+        pen.text("The host has changed the game", v2(0.0, 110.0), body(34.0, rgb(LILAC)));
+        let mode = super::rules::mode_name(hud.settings.mode);
+        let line = format!("Next: {mode} - {}", super::rules::teams_text(hud.settings.teams));
+        pen.text(&line, v2(0.0, 190.0), display(48.0, rgb(YELLOW)).outline(6.0));
+    });
+}
+
+/// One step per team, with everybody on it.
+fn team_podium(pen: &mut Pen, hud: &HudState, result: &super::state::MatchResult, age: f32) {
+    let base = 930.0;
+    let n = result.teams.len();
+    let w = (800.0 / n as f32).min(330.0) - 16.0;
+    // The best in the middle, or on the left of two.
+    let order: &[usize] = match n {
+        0 | 1 => &[0],
+        2 => &[0, 1],
+        3 => &[1, 0, 2],
+        _ => &[2, 0, 1, 3],
+    };
+    for (i, &place) in order.iter().enumerate() {
+        let Some(t) = result.teams.get(place) else { continue };
+        let x = 500.0 + (i as f32 - (n as f32 - 1.0) / 2.0) * (w + 16.0);
+        let height = [330.0, 230.0, 170.0, 130.0][place.min(3)];
+        let rise = back_out((age - 0.35 - 0.2 * place as f32) / 0.45).max(0.0);
+        let (h, color) = (height * rise, team_color(t.team));
+        if h < 1.0 {
+            continue;
+        }
+        let (top, half) = (base - h, w / 2.0);
+        pen.round(rect(x - half, top, w, h), 22.0, color.darkened(0.5));
+        pen.round(rect(x - half, top, w, (h - 8.0).max(1.0)), 22.0, color.darkened(0.2));
+        pen.round(rect(x - half, top, w, 36.0f32.min(h)), 18.0, color);
+        if h > 100.0 {
+            emblem(pen, v2(x, top + 78.0), 24.0, t.team);
+            let name = display(30.0, rgb(CREAM)).outline(4.0);
+            pen.text_fit(&team_title(t.team), v2(x, base - 30.0), w - 20.0, name);
+        }
+        if h > 180.0 {
+            let score = display(64.0, rgb(CREAM)).outline(5.0);
+            pen.text(&t.score.to_string(), v2(x, top + 146.0), score);
+        }
+        let members = result.rows.iter().filter(|r| r.0.team == Some(t.team));
+        let members: Vec<_> = members.map(|r| &r.0).collect();
+        let per_row = if members.len() > 3 { members.len().div_ceil(2) } else { members.len() };
+        let r: f32 = if place == 0 { 44.0 } else { 34.0 };
+        let r = r.min(w / per_row.max(1) as f32 / 2.2);
+        for (k, who) in members.iter().enumerate() {
+            let (col, row) = (k % per_row, k / per_row);
+            let hop = (age * if place == 0 { 5.5 } else { 2.0 } + k as f32).sin().abs();
+            let up = hop * if place == 0 { 26.0 } else { 5.0 };
+            let in_row = (members.len() - row * per_row).min(per_row);
+            let dx = (col as f32 - (in_row as f32 - 1.0) / 2.0) * r * 2.2;
+            let at = v2(x + dx, top + 4.0 - r - up - row as f32 * r * 2.0);
+            blob(pen, at, r, who.look, Pose { squash: 0.9 + 0.14 * hop, ..Default::default() });
+            if hud.is_local(who.id) {
+                let tip = at - v2(0.0, r + 22.0);
+                let arrow = [tip + v2(-10.0, -12.0), tip + v2(10.0, -12.0), tip + v2(0.0, 4.0)];
+                pen.poly_outlined(&arrow, rgb(CREAM), 3.0, rgb(INK));
+            }
+        }
+        if place == 0 {
+            let rows = members.len().div_ceil(per_row.max(1)) as f32;
+            let hop = (age * 5.5).sin().abs() * 26.0;
+            let at = v2(x, top - r * 2.0 * rows - 46.0 - hop);
+            glyph(pen, "crown", at, 30.0, rgb(YELLOW), rgb(INK));
+        }
+    }
+}
+
+/// How good a bot is, in dots.
+pub fn tier_dots(pen: &mut Pen, at: V2, level: BotLevel) {
+    let n = level as usize + 1;
+    for i in 0..5 {
+        let c = if i < n { rgb(super::rules::level_color(level)) } else { rgb(0x2b2440) };
+        pen.circle(at + v2((i as f32 - 2.0) * 6.6, 0.0), 2.6, c);
+    }
+}
+/// BOT, and which kind.
+pub fn tier_tag(pen: &mut Pen, at: V2, level: Option<BotLevel>) {
+    let (name, color) = level
+        .map_or(("BOT", PANEL_HI), |l| (super::rules::level_name(l), super::rules::level_color(l)));
+    let style = display(15.0, rgb(CREAM));
+    let name = name.to_uppercase();
+    let w = pen.width("BOT", style) + 14.0;
+    let more = if level.is_some() { pen.width(&name, style) + 14.0 } else { 0.0 };
+    pen.round(rect(at.x, at.y - 11.0, w + more, 22.0), 8.0, rgb(color).darkened(0.35));
+    pen.round(rect(at.x, at.y - 11.0, w, 22.0), 8.0, rgb(PANEL_HI));
+    pen.text("BOT", at + v2(w / 2.0, 0.0), Text { color: rgb(LILAC), ..style });
+    if level.is_some() {
+        pen.text(&name, at + v2(w + more / 2.0, 0.0), style);
     }
 }
 
@@ -813,7 +1066,10 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let mine = hud.me(None).filter(|_| !hud.couch()).map(|r| stacks(&r.cards)).unwrap_or_default();
     let step = 78.0;
     let build_h = if mine.is_empty() { 0.0 } else { 136.0 };
-    let h = 130.0 + step * ranked.len() as f32 + build_h + 12.0;
+    let watching: Vec<_> = hud.spectators().collect();
+    let watch_h = if watching.is_empty() { 0.0 } else { 56.0 };
+    let step = if ranked.len() > 7 { 74.0 } else { step };
+    let h = 130.0 + step * ranked.len() as f32 + watch_h + build_h + 12.0;
     let r = rect(210.0, ((H - h) / 2.0).max(20.0), 1500.0, h);
     let (x, y) = (r.position.x, r.position.y);
     pen.fill(rect(0.0, 0.0, W, H), rgb(0x120d20).with_alpha(0.55));
@@ -822,11 +1078,31 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
         if hud.phase.round > 0 { format!("ROUND {}", hud.phase.round) } else { "WARM-UP".into() };
     pen.text(&title, v2(x + 40.0, y + 48.0), display(44.0, rgb(CREAM)).left());
     let w = pen.width(&title, display(44.0, rgb(CREAM)));
-    let mut info = format!("first to {}", hud.room.points_to_win);
+    let mode = super::rules::mode_name(hud.setup.mode);
+    let mut info = format!("{mode}   |   first to {}", hud.settings.points_to_win);
     if !s.offline {
         info += &format!("   |   room {}", hud.room.code);
     }
     pen.text(&info, v2(x + 60.0 + w, y + 52.0), body(24.0, rgb(LILAC)).left());
+    let mut right = r.end().x - 40.0;
+    if hud.setup.teams > 0 {
+        for (team, score) in hud.teams().into_iter().rev() {
+            let c = v2(right - 60.0, y + 48.0);
+            emblem(pen, c, 15.0, team);
+            pen.text(&score.to_string(), c + v2(28.0, 0.0), display(34.0, rgb(CREAM)).left());
+            right -= 104.0;
+        }
+        if hud.setup.friendly_fire {
+            pen.text(
+                "friendly fire",
+                v2(right - 10.0, y + 50.0),
+                body(20.0, rgb(0xff8f8f)).right(),
+            );
+        }
+    } else if !hud.setup.mutators.is_empty() {
+        let n = super::rules::twists(hud.setup.mutators).count() as f32;
+        modes::icons(pen, v2(right - 18.0 * n, y + 48.0), hud.setup.mutators);
+    }
     let columns = [("KILLS", 760.0), ("DEATHS", 855.0), ("DAMAGE", 960.0)];
     for (t, cx) in columns {
         pen.text(t, v2(x + cx, y + 98.0), body(18.0, rgb(LILAC)));
@@ -848,20 +1124,32 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
             couch::badge(pen, v2(x + 48.0, cy + 20.0), slot, color, 15.0);
         }
         let name = display(28.0, rgb(CREAM)).left();
-        let nw = pen.width(&p.name, name).min(270.0);
-        pen.text_fit(&p.name, v2(x + 108.0, cy), 270.0, name);
-        if p.bot {
-            let t = rect(x + 118.0 + nw, cy - 11.0, 42.0, 22.0);
-            pen.round(t, 8.0, rgb(PANEL_HI));
-            pen.text("BOT", t.center(), display(15.0, rgb(LILAC)));
+        if let Some(team) = p.team {
+            pen.round_line(
+                row,
+                20.0,
+                3.0,
+                team_color(team).with_alpha(if you { 1.0 } else { 0.7 }),
+            );
+            emblem(pen, v2(x + 40.0, cy), 12.0, team);
         }
-        let need = hud.room.points_to_win.max(1);
+        if p.bot {
+            pen.text_fit(&p.name, v2(x + 108.0, cy - 13.0), 330.0, name);
+            tier_tag(pen, v2(x + 108.0, cy + 17.0), p.bot_level);
+        } else {
+            pen.text_fit(&p.name, v2(x + 108.0, cy), 330.0, name);
+        }
+        if Some(p.id) == hud.host && !s.offline {
+            glyph(pen, "crown", v2(x + 66.0, cy - 27.0), 9.0, rgb(YELLOW), rgb(INK));
+        }
+        let need = hud.settings.points_to_win.max(1);
         let gap = (230.0 / need as f32).min(34.0);
         for k in 0..need {
             let at = v2(x + 460.0 + gap * (k as f32 + 0.5), cy);
             let radius = (gap * 0.36).min(11.0);
             pen.circle(at, radius, rgb(0x5a4f80));
-            let inner = if k < p.score { blob::player_color(p.look) } else { rgb(INK) };
+            let own = p.team.map_or(blob::player_color(p.look), team_color);
+            let inner = if k < p.score { own } else { rgb(INK) };
             pen.circle(at, radius - if k < p.score { 0.0 } else { 3.0 }, inner);
         }
         let damage = hud.damage.get(&p.id).copied().unwrap_or(0);
@@ -878,6 +1166,18 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
             let row = (k / per_row) as f32 - (rows - 1) as f32 / 2.0;
             let at = v2(x + 1040.0 + size / 2.0 + gap * (k % per_row) as f32, cy + row * 33.0);
             cards::chip(pen, id, at, size, n);
+        }
+    }
+    if !watching.is_empty() {
+        let y = y + 116.0 + step * ranked.len() as f32 + 22.0;
+        glyph(pen, "eye", v2(x + 52.0, y), 13.0, rgb(LILAC), rgb(PANEL));
+        pen.text("WATCHING", v2(x + 78.0, y), body(18.0, rgb(LILAC)).left());
+        let step = ((r.size.x - 240.0) / watching.len() as f32).min(260.0);
+        for (i, p) in watching.iter().enumerate() {
+            let at = v2(x + 210.0 + step * i as f32, y);
+            blob(pen, at, 15.0, p.look, Pose::default());
+            let style = display(22.0, rgb(CREAM)).left();
+            pen.text_fit(&p.name, at + v2(24.0, 0.0), step - 50.0, style);
         }
     }
     if mine.is_empty() {

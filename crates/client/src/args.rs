@@ -3,10 +3,15 @@
 use crate::input::Press;
 use crate::net::{Lag, Scenario};
 use crate::ui::Page;
+use crate::ui::lobby::Tab;
+use crate::ui::rules::set_by_name;
+use tumblefire_core::protocol::RoomSettings;
+use tumblefire_core::room::{BotSpec, RoomConfig};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
-    /// `--connect=ws://host:port`: skip the menu and play on this server.
+    /// `--connect=ws://host:port`: skip the menu and play on this server. With `--screen=browser`
+    /// or `join`: only use it from there.
     pub connect: Option<String>,
     /// `--local`: skip the menu and play offline, even if `--connect` is given too.
     pub local: bool,
@@ -51,6 +56,14 @@ pub struct Args {
     /// `--couch=3`: this many people play here from the start: the first one with the keyboard,
     /// the others with pretended gamepads (1, 2, ...), for `--press` or `--autoplay`.
     pub couch: Option<usize>,
+    /// Rules for offline games and for `--screen=setup`: `--mode=last|hill|potato|stock`,
+    /// `--teams=2`, `--mutators=rush,giants`, `--bots=easy,expert`, `--points=`, `--fill=`,
+    /// `--lives=`, `--hill=`, `--bomb=` (seconds), `--map=<slug>,...`, `--ff`.
+    pub rules: Option<(RoomSettings, Vec<BotSpec>)>,
+    /// `--spectate`: only look on.
+    pub spectate: bool,
+    /// `--lobby-tab=twists|maps|cards`, for `--screen=setup`.
+    pub lobby_tab: Option<Tab>,
 }
 
 impl Args {
@@ -93,6 +106,17 @@ impl Args {
                 "--net-debug" => {
                     out.net_debug = true;
                     true
+                }
+                "--spectate" => {
+                    out.spectate = true;
+                    true
+                }
+                "--lobby-tab" => set(&mut out.lobby_tab, value.as_deref().and_then(Tab::parse)),
+                "--mode" | "--teams" | "--mutators" | "--bots" | "--points" | "--fill"
+                | "--lives" | "--hill" | "--bomb" | "--map" | "--ff" => {
+                    let new = || (RoomConfig::default().initial_settings(), vec![]);
+                    let (settings, bots) = out.rules.get_or_insert_with(new);
+                    set_by_name(settings, bots, &key[2..], value.as_deref().unwrap_or(""))
                 }
                 "--connect" => set(&mut out.connect, value),
                 "--demo" => set(&mut out.demo, value.as_deref().and_then(Scenario::parse)),
@@ -157,13 +181,18 @@ mod tests {
             "?",
             "--couch=3",
             "--couch=5",
+            "--teams=3",
+            "--mode=nonsense",
+            "--ff",
         ];
         let (args, errors) = Args::parse(input.map(String::from));
         assert_eq!(args.connect.as_deref(), Some("ws://a:1"));
         assert!(args.autoplay && !args.local);
         assert_eq!(args.lag, Lag::parse("80,20"));
         assert_eq!((args.shot_after, args.quit_after), (Some(2.5), None));
-        assert_eq!((errors.len(), args.couch), (3, Some(3)));
+        assert_eq!((errors.len(), args.couch), (4, Some(3)));
+        let rules = args.rules.unwrap().0;
+        assert_eq!((rules.teams, rules.friendly_fire), (3, true));
     }
 
     #[test]

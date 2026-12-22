@@ -33,6 +33,8 @@ pub struct View {
     /// Whoever plays on this machine, in the order of their seats.
     pub locals: Vec<PlayerId>,
     pub room: RoomInfo,
+    /// The rules in force.
+    pub setup: RoundSetup,
     pub map: MapInstance,
     pub roster: BTreeMap<PlayerId, RosterEntry>,
     /// `ticks_left` counts down.
@@ -124,6 +126,7 @@ pub struct Frame {
     pub bullets: Vec<BulletView>,
     pub props: Vec<PropView>,
     pub gadgets: Vec<GadgetState>,
+    pub objective: Objective,
     /// Platforms that are about to fall, or gone.
     pub crumbles: Vec<CrumbleState>,
     /// Buttons that are down, or whose platforms are not back yet.
@@ -162,6 +165,7 @@ impl View {
         let mut view = Self {
             locals: vec![w.you],
             room: w.room,
+            setup: w.setup,
             map: w.map,
             roster: w.roster.into_iter().map(|r| (r.id, r)).collect(),
             phase: w.phase,
@@ -312,6 +316,12 @@ impl View {
                 self.roster.remove(id);
             }
             GameEvent::BotFillChanged(n) => self.room.bot_fill = *n,
+            GameEvent::SettingsChanged(s) => {
+                self.room.points_to_win = s.points_to_win;
+                self.room.bot_fill = s.bot_fill;
+                self.room.max_players = s.max_players;
+            }
+            GameEvent::RoundSetup(s) => self.setup = (**s).clone(),
             GameEvent::PhaseChanged(phase) => self.phase = *phase,
             GameEvent::MapChanged(map) => {
                 self.map = (**map).clone();
@@ -423,6 +433,7 @@ impl View {
             bullets: self.bullets(a, b),
             props: props.collect(),
             gadgets: a.gadgets.clone(),
+            objective: a.objective.clone(),
             crumbles: a.crumbles.clone(),
             plates: a.plates.clone(),
             bricks: a.bricks.clone(),

@@ -48,6 +48,8 @@ pub struct Cues {
     barrel: Option<(Vec2, f64)>,
     /// A line for later: when, which, how important.
     later: Option<(f64, &'static str, u8)>,
+    /// When the bomb last ticked.
+    tick: Option<f64>,
 }
 
 /// What there is to hear about where somebody is.
@@ -186,6 +188,7 @@ impl Cues {
                 }
             }
         }
+        self.tick_bomb(audio, view, frame);
         self.watch_machines(audio, view, frame);
         if let (Phase::Countdown, Some(ticks)) = (view.phase.phase, view.phase.ticks_left) {
             let second = (ticks as u32).div_ceil(TICK_RATE);
@@ -198,6 +201,25 @@ impl Cues {
                 audio.say("vo_ready", CHATTER);
             }
         }
+    }
+
+    /// The bomb ticks, faster and higher towards the end.
+    fn tick_bomb(&mut self, audio: &mut Audio, view: &View, frame: &Frame) {
+        let Objective::Bomb { carrier: Some(id), fuse } = frame.objective else {
+            self.tick = None;
+            return;
+        };
+        let left = fuse as f64 / TICK_RATE as f64;
+        // Seconds between two ticks
+        let pause = if left < 1.5 { 0.12 } else { (left * 0.09).clamp(0.2, 0.9) };
+        if self.tick.is_some_and(|t| self.time - t < pause) {
+            return;
+        }
+        self.tick = Some(self.time);
+        let at = frame.players.iter().find(|p| p.state.id == id).map(|p| p.pos);
+        let hurry = (1.0 - left as f32 / 8.0).clamp(0.0, 1.0);
+        let gain = if view.is_local(id) { 0.9 } else { 0.45 } + 0.3 * hurry;
+        audio.play_with("countdown_beep", at, gain, 1.5 + 0.7 * hurry);
     }
 
     /// Winds, odd gravity, belts and cannons are heard when somebody gets into them.
@@ -308,7 +330,8 @@ impl Cues {
         match event {
             // ---- blobs
             &GameEvent::ShotFired { id, pos, kind, pellets, .. } => {
-                let stats = view.roster.get(&id).map(|r| Stats::from_cards(&r.cards));
+                let stats =
+                    view.roster.get(&id).map(|r| Stats::for_player(&r.cards, view.setup.mutators));
                 let interval = stats.map_or(1.0, |s| s.fire_interval);
                 audio.play_with(gun(kind, pellets, interval), Some(pos.get()), own(id), 1.0);
             }
@@ -543,6 +566,16 @@ impl Cues {
                 audio.play_with("status_burn", prop, 1.2, 1.5);
             }
 
+            // ---- modes
+            &GameEvent::BombPassed { from, to, .. } => {
+                let sound = if from.is_some() { "bullet_deflect" } else { "status_burn" };
+                audio.play_with(sound, place(to), 1.3, if from.is_some() { 0.7 } else { 1.2 });
+                audio.play_with("emote_pop", place(to), own(to), 0.6);
+            }
+            GameEvent::HillTaken { by: Some(side), .. } => {
+                let ours = view.roster.values().any(|r| r.side() == *side && view.is_local(r.id));
+                audio.play_with("pulse_ready", None, 0.9, if ours { 1.15 } else { 0.65 });
+            }
             // ---- people
             &GameEvent::PlayerLeft { id } => {
                 self.gone.insert(id);
@@ -581,6 +614,7 @@ impl Cues {
                 audio.say("vo_sudden_death", URGENT);
                 audio.play_with("explosion_big", None, 0.7, 0.6);
             }
+            GameEvent::MatchEnded { cut_short: true, .. } => {}
             GameEvent::MatchEnded { .. } => {
                 self.later = Some((self.time + 0.9, "vo_winner", URGENT));
             }

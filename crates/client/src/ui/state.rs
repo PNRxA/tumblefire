@@ -1,6 +1,7 @@
 //! What the HUD, card pick and match end screens show, derived from protocol events. Free of
 //! Godot types. Tolerates events in any order within a batch, and joining at any moment.
 
+use super::social::Social;
 use std::collections::{BTreeMap, VecDeque};
 use tumblefire_core::TICK_RATE;
 use tumblefire_core::cards::CardId;
@@ -28,11 +29,12 @@ pub struct Who {
     pub id: PlayerId,
     pub name: String,
     pub look: PlayerLook,
+    pub team: Option<u8>,
 }
 
 impl From<&RosterEntry> for Who {
     fn from(r: &RosterEntry) -> Self {
-        Self { id: r.id, name: r.name.clone(), look: r.look }
+        Self { id: r.id, name: r.name.clone(), look: r.look, team: r.team }
     }
 }
 
@@ -53,6 +55,8 @@ pub enum ToastKind {
     Cards,
     /// Cheated death.
     Life,
+    /// About the rules.
+    Rules,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +75,12 @@ pub enum BannerKind {
     Tumble,
     RoundWon {
         who: Who,
+        match_point: bool,
+    },
+    TeamWon {
+        team: u8,
+        /// Somebody here is in it.
+        ours: bool,
         match_point: bool,
     },
     Draw,
@@ -118,6 +128,10 @@ pub struct Reveal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchResult {
     pub rows: Vec<(Who, Standing)>,
+    /// Best first; empty without teams.
+    pub teams: Vec<TeamStanding>,
+    /// The host changed the rules: nothing to celebrate.
+    pub cut_short: bool,
     pub age: f64,
 }
 
@@ -134,8 +148,10 @@ pub struct Local {
     never_spawned: bool,
     /// Catch-up cards still to come, as far as the player has been told.
     catch_up_known: u8,
-    /// Died in warmup, back soon.
-    respawning: bool,
+    /// Died, but will be back soon: how many seconds are left.
+    respawning: Option<f64>,
+    /// Has asked to watch (or to play), which will happen after this round.
+    pub changing: Option<bool>,
 }
 
 impl Local {
@@ -147,8 +163,13 @@ impl Local {
             cursor: None,
             never_spawned: true,
             catch_up_known: 0,
-            respawning: false,
+            respawning: None,
+            changing: None,
         }
+    }
+    /// Seconds until they are back, if they have been knocked out for a moment only.
+    pub fn respawning(&self) -> Option<f64> {
+        self.respawning.filter(|s| *s > 0.0)
     }
 }
 
@@ -175,7 +196,20 @@ pub struct HudState {
     pub result: Option<MatchResult>,
     pub sudden_death: bool,
     /// Who won the round that just ended.
-    pub round_winner: Option<PlayerId>,
+    pub round_winner: Option<Side>,
+    /// What the host has set, which may be for later.
+    pub settings: RoomSettings,
+    /// The rules in force.
+    pub setup: RoundSetup,
+    /// Rounds won, without teams empty.
+    pub team_scores: Vec<u8>,
+    pub objective: Objective,
+    /// The last time the bomb changed hands, or the hill, and how long ago.
+    pub passed: Option<(Option<PlayerId>, PlayerId, f64)>,
+    pub taken: Option<(Option<Side>, f64)>,
+    /// The longest fuse seen on this bomb.
+    pub fuse_total: u16,
+    pub social: Social,
     /// Newest known state per player.
     pub states: BTreeMap<PlayerId, PlayerState>,
     /// For the audio system; taken once per frame.
@@ -202,9 +236,18 @@ impl HudState {
             result: None,
             sudden_death: false,
             round_winner: None,
+            settings: (*w.settings).clone(),
+            setup: w.setup.clone(),
+            team_scores: w.team_scores.clone(),
+            objective: Objective::None,
+            passed: None,
+            taken: None,
+            fuse_total: 0,
+            social: Social::default(),
             states: BTreeMap::new(),
             sounds: vec![],
         };
+        s.copy_settings();
         if s.phase.phase == Phase::Countdown {
             s.show(BannerKind::Round, f64::INFINITY);
         }
@@ -221,6 +264,7 @@ impl HudState {
         fresh.feed = std::mem::take(&mut self.feed);
         fresh.states = std::mem::take(&mut self.states);
         fresh.gone = std::mem::take(&mut self.gone);
+        fresh.social = std::mem::take(&mut self.social);
         if fresh.phase.phase == self.phase.phase && fresh.phase.round == self.phase.round {
             fresh.banner = self.banner.take();
             fresh.result = self.result.take();
@@ -273,15 +317,75 @@ impl HudState {
     }
     /// One round away from winning the match.
     pub fn match_point(&self, r: &RosterEntry) -> bool {
-        self.phase.round > 0 && r.score + 1 >= self.room.points_to_win
+        let goal = self.settings.points_to_win;
+        // In a match of a single round, it would be everybody all the time.
+        self.phase.round > 0 && goal > 1 && !r.spectator && r.score + 1 >= goal
     }
-    /// Best first; ties in roster order.
+    /// Those who play. Best first; ties in roster order. With teams, those of one team are next
+    /// to each other.
     pub fn ranked(&self) -> Vec<&RosterEntry> {
-        let mut all: Vec<_> = self.roster.values().collect();
-        all.sort_by_key(|r| std::cmp::Reverse((r.score, r.kills)));
+        let mut all: Vec<_> = self.players().collect();
+        let team = |r: &RosterEntry| r.team.filter(|_| self.setup.teams > 0);
+        all.sort_by_key(|r| (std::cmp::Reverse(r.score), team(r), std::cmp::Reverse(r.kills)));
         all
     }
-
+    pub fn players(&self) -> impl Iterator<Item = &RosterEntry> {
+        self.roster.values().filter(|r| !r.spectator)
+    }
+    pub fn spectators(&self) -> impl Iterator<Item = &RosterEntry> {
+        self.roster.values().filter(|r| r.spectator)
+    }
+    /// Whether nobody here plays, though we are in the room.
+    pub fn watching(&self) -> bool {
+        let mut here = self.locals.iter().filter_map(|l| self.roster.get(&l.id)).peekable();
+        here.peek().is_some() && here.all(|r| r.spectator)
+    }
+    /// Whether somebody here is on that side.
+    pub fn is_ours(&self, side: Side) -> bool {
+        self.locals.iter().filter_map(|l| self.roster.get(&l.id)).any(|r| r.side() == side)
+    }
+    /// Teams in the order of their scores, best first, with those scores.
+    pub fn teams(&self) -> Vec<(u8, u8)> {
+        let mut all: Vec<_> = (0..).zip(self.team_scores.iter().copied()).collect();
+        all.sort_by_key(|t| std::cmp::Reverse(t.1));
+        all
+    }
+    /// Whether people may change teams now.
+    pub fn may_change_team(&self) -> bool {
+        self.settings.teams > 0 && !matches!(self.phase.phase, Phase::Countdown | Phase::Playing)
+    }
+    /// Whether the host can put people out by themselves; otherwise it takes a vote.
+    pub fn can_kick(&self) -> bool {
+        self.settings.host_kicks(self.room.founded_private)
+    }
+    /// Whether somebody here is among those who watch.
+    pub fn spectates(&self, slot: usize) -> bool {
+        self.me(Some(slot)).is_some_and(|r| r.spectator)
+    }
+    /// The match is on hold: everybody else is gone, but somebody may come back.
+    pub fn on_hold(&self) -> Option<Vec<&str>> {
+        let hold = self.phase.phase == Phase::Warmup && self.phase.round > 0;
+        hold.then(|| self.gone.values().map(String::as_str).collect())
+    }
+    /// How much of the current bomb's fuse is left, 0 to 1, and who has it.
+    pub fn bomb(&self) -> Option<(PlayerId, f32, f32)> {
+        let Objective::Bomb { carrier: Some(id), fuse } = self.objective else { return None };
+        let total = self.fuse_total.max(fuse).max(1);
+        Some((id, fuse as f32 / total as f32, fuse as f32 / TICK_RATE as f32))
+    }
+    pub fn lives(&self, id: PlayerId) -> Option<u8> {
+        let Objective::Lives(lives) = &self.objective else {
+            // Until the first word about it, at the start of a round.
+            let soon = self.setup.mode == Mode::Stock && self.phase.phase == Phase::Countdown;
+            return soon.then_some(self.setup.lives);
+        };
+        lives.iter().find(|l| l.0 == id).map(|l| l.1)
+    }
+    /// Seconds a side has held the hill.
+    pub fn held(&self, side: Side) -> f32 {
+        let Objective::Hill { held, .. } = &self.objective else { return 0.0 };
+        held.iter().find(|h| h.0 == side).map_or(0.0, |h| h.1 as f32 / TICK_RATE as f32)
+    }
     fn is_full(&self, l: &Local) -> bool {
         let between = self.phase.phase == Phase::CardPick;
         l.offer.as_ref().is_some_and(|o| !o.offer.catch_up || between)
@@ -308,13 +412,16 @@ impl HudState {
 
     /// Why somebody is not in the arena, if they should be told.
     pub fn sidelined(&self, local: &Local) -> Option<&'static str> {
+        if self.roster.get(&local.id).is_some_and(|r| r.spectator) {
+            return None; // There is a sign for that.
+        }
         let fighting = matches!(self.phase.phase, Phase::Playing | Phase::Warmup);
         if !fighting || self.states.is_empty() || self.alive(local.id) {
             return None;
         }
         Some(if local.never_spawned {
             "You'll drop in next round"
-        } else if local.respawning {
+        } else if local.respawning.is_some() {
             "Respawning..."
         } else {
             "Out until next round"
@@ -387,17 +494,34 @@ impl HudState {
         for left in self.phase_left.iter_mut() {
             *left = (*left - dt).max(0.0);
         }
+        self.social.update(dt);
+        for age in [self.passed.as_mut().map(|p| &mut p.2), self.taken.as_mut().map(|t| &mut t.1)]
+            .into_iter()
+            .flatten()
+        {
+            *age += dt;
+        }
+        for left in self.locals.iter_mut().filter_map(|l| l.respawning.as_mut()) {
+            *left = (*left - dt).max(0.0);
+        }
         if let Some(b) = &mut self.banner {
             let waiting = b.age < 0.0;
             b.age += dt;
             if waiting && b.age >= 0.0 {
+                let watching =
+                    self.locals.iter().all(|l| self.roster.get(&l.id).is_some_and(|r| r.spectator));
                 match &b.kind {
+                    // Good news for somebody.
+                    BannerKind::RoundWon { .. } | BannerKind::TeamWon { .. } if watching => {
+                        self.sounds.push("round_win");
+                    }
                     BannerKind::RoundWon { who, .. }
                         if self.locals.iter().any(|l| l.id == who.id) =>
                     {
                         self.sounds.push("round_win");
                     }
-                    BannerKind::RoundWon { .. } | BannerKind::Draw => {
+                    BannerKind::TeamWon { ours: true, .. } => self.sounds.push("round_win"),
+                    BannerKind::RoundWon { .. } | BannerKind::TeamWon { .. } | BannerKind::Draw => {
                         self.sounds.push("round_lose");
                     }
                     _ => {}
@@ -454,6 +578,11 @@ impl HudState {
         if !s.closing.is_zero() {
             self.sudden_death = true;
         }
+        if let Objective::Bomb { carrier, fuse } = s.objective {
+            // Between two bombs, `fuse` is the time until the next one.
+            self.fuse_total = if carrier.is_some() { self.fuse_total.max(fuse) } else { 0 };
+        }
+        self.objective = s.objective.clone();
     }
 
     /// Player states at the moment being shown.
@@ -461,16 +590,16 @@ impl HudState {
         self.states = states.map(|p| (p.id, p)).collect();
         for l in &mut self.locals {
             if self.states.get(&l.id).is_some_and(PlayerState::alive) {
-                (l.never_spawned, l.respawning) = (false, false);
+                (l.never_spawned, l.respawning) = (false, None);
             }
         }
     }
 
     // ---------------------------------------------------------------- events
 
-    fn who(&self, id: PlayerId) -> Who {
+    pub fn who(&self, id: PlayerId) -> Who {
         self.roster.get(&id).map_or_else(
-            || Who { id, name: "Somebody".into(), look: PlayerLook::default() },
+            || Who { id, name: "Somebody".into(), look: PlayerLook::default(), team: None },
             Who::from,
         )
     }
@@ -492,6 +621,9 @@ impl HudState {
                 self.roster.insert(r.id, r.clone());
                 // Ids are used again eventually, by somebody else.
                 let back = self.gone.remove(&r.id).is_some_and(|name| name == r.name);
+                if !back {
+                    self.social.muted.remove(&r.id);
+                }
                 let text = if back { "is back" } else { "joined" };
                 self.toast(ToastKind::Join, Some(r.into()), text);
                 self.sounds.push("player_join");
@@ -509,14 +641,81 @@ impl HudState {
                 self.reveals.retain(|r| r.id != *id);
                 self.damage.remove(id);
             }
-            GameEvent::RosterUpdated(r) => {
-                self.roster.insert(r.id, r.clone());
+            GameEvent::RosterUpdated(r) => self.roster_updated(r),
+            GameEvent::HostChanged { id } => {
+                if self.host.replace(*id) != Some(*id) && self.roster.len() > 1 {
+                    let text = if self.is_you(*id) { "You host now" } else { "hosts now" };
+                    let who = (!self.is_you(*id)).then(|| self.who(*id));
+                    self.toast(ToastKind::Info, who, text);
+                }
             }
-            GameEvent::HostChanged { id } => self.host = Some(*id),
-            GameEvent::BotFillChanged(n) => self.room.bot_fill = *n,
+            GameEvent::BotFillChanged(n) => {
+                (self.room.bot_fill, self.settings.bot_fill) = (*n, *n);
+            }
+            GameEvent::SettingsChanged(s) => {
+                let news = super::rules::difference(&self.settings, s);
+                self.settings = (**s).clone();
+                self.copy_settings();
+                if let Some(text) = news {
+                    self.toast(ToastKind::Rules, None, text);
+                }
+            }
+            GameEvent::RoundSetup(s) => {
+                self.setup = (**s).clone();
+                self.team_scores.resize(s.teams as usize, 0);
+                (self.passed, self.taken) = (None, None);
+                self.objective = Objective::None;
+            }
+            GameEvent::CardsDealt { reason, gained } => {
+                // The roster knows already; this is for show.
+                let name = super::cards::card_name;
+                let mine = gained.iter().find(|g| self.is_local(g.0) && !self.couch());
+                let text = match (reason, gained.first(), mine) {
+                    (DealReason::HeadStart, ..) => "Head start: random cards for all".into(),
+                    (DealReason::SameForAll, Some(g), _) => format!("For everybody: {}", name(g.1)),
+                    (DealReason::Musical, _, Some(g)) => format!("Passed on to you: {}", name(g.1)),
+                    (DealReason::Musical, ..) => "Everybody passes a card on".into(),
+                    (DealReason::SameForAll, None, _) => return,
+                };
+                self.toast(ToastKind::Cards, None, text);
+                // Three at once per player would be too much to look at.
+                if *reason != DealReason::HeadStart {
+                    for &(id, card) in gained {
+                        self.reveals.retain(|r| r.id != id);
+                        self.reveals.push(Reveal { id, card, age: 0.0 });
+                    }
+                }
+            }
+            GameEvent::BombPassed { from, to, fuse } => {
+                self.passed = Some((*from, *to, 0.0));
+                if from.is_none() {
+                    self.fuse_total = *fuse;
+                }
+            }
+            GameEvent::BombGone { .. } => self.passed = None,
+            GameEvent::HillTaken { by, .. } => self.taken = Some((*by, 0.0)),
+            GameEvent::Chat { id, preset } => {
+                self.social.say(self.who(*id), *preset);
+            }
+            GameEvent::VoteStarted { by, target, ticks_left } => {
+                let seat = self.locals.iter().find(|l| l.id == *by).map(|l| l.slot);
+                self.social.vote_started(self.who(*by), self.who(*target), *ticks_left, seat);
+                self.sounds.push("player_join");
+            }
+            GameEvent::VoteProgress { yes, no, needed } => {
+                self.social.vote_progress(*yes, *no, *needed);
+            }
+            GameEvent::VoteEnded { target, result } => {
+                let text = self.social.vote_ended(self.who(*target), *result);
+                self.toast(ToastKind::Info, None, text);
+            }
             GameEvent::PhaseChanged(phase) => self.phase_changed(*phase),
             GameEvent::MapChanged(map) => self.map = map.def.name.clone(),
-            GameEvent::RoundEnded { winner, scores, .. } => self.round_ended(*winner, scores),
+            GameEvent::RoundEnded { winner, scores, team, team_scores } => {
+                self.team_scores = team_scores.clone();
+                let side = team.map(Side::Team).or(winner.map(Side::Player));
+                self.round_ended(side, scores);
+            }
             GameEvent::PicksStarted { pickers } => {
                 // A repeated list only has those still choosing: remember who is done.
                 self.pickers.retain(|p| p.picked.is_some() && !pickers.contains(&p.id));
@@ -527,9 +726,10 @@ impl HudState {
                 self.sudden_death = true;
                 self.show(BannerKind::SuddenDeath, 2.6);
             }
-            GameEvent::MatchEnded { standings, .. } => {
+            GameEvent::MatchEnded { standings, teams, cut_short } => {
                 let rows = standings.iter().map(|s| (self.who(s.id), *s)).collect();
-                self.result = Some(MatchResult { rows, age: 0.0 });
+                let (teams, cut_short) = (teams.clone(), *cut_short);
+                self.result = Some(MatchResult { rows, teams, cut_short, age: 0.0 });
                 self.banner = None;
                 for s in standings {
                     if let Some(r) = self.roster.get_mut(&s.id) {
@@ -545,6 +745,7 @@ impl HudState {
                     r.cards.clear();
                 }
                 self.damage.clear();
+                self.team_scores.iter_mut().for_each(|s| *s = 0);
                 self.result = None;
                 for l in &mut self.locals {
                     (l.offer, l.catch_up_known) = (None, 0);
@@ -569,7 +770,7 @@ impl HudState {
                     age: 0.0,
                 });
                 if let Some(l) = self.locals.iter_mut().find(|l| l.id == *id) {
-                    (l.never_spawned, l.respawning) = (false, respawn_ticks.is_some());
+                    (l.never_spawned, l.respawning) = (false, seconds(*respawn_ticks));
                 }
             }
             _ => {}
@@ -607,6 +808,7 @@ impl HudState {
                 id,
                 name: format!("Player {}", slot + 1),
                 look: PlayerLook::default(),
+                team: None,
             });
             let who = couch.then_some(who);
             self.toast(ToastKind::Cards, who, text);
@@ -616,6 +818,9 @@ impl HudState {
 
     fn phase_changed(&mut self, phase: PhaseInfo) {
         self.phase = phase;
+        if !matches!(phase.phase, Phase::Playing | Phase::RoundEnd) {
+            (self.objective, self.passed, self.taken) = (Objective::None, None, None);
+        }
         self.phase_left = seconds(phase.ticks_left);
         if !matches!(phase.phase, Phase::Playing) {
             self.sudden_death = false;
@@ -654,7 +859,51 @@ impl HudState {
         }
     }
 
-    fn round_ended(&mut self, winner: Option<PlayerId>, scores: &[(PlayerId, u8)]) {
+    /// Somebody's place, team or name has changed.
+    fn roster_updated(&mut self, new: &RosterEntry) {
+        let old = self.roster.insert(new.id, new.clone());
+        let local = self.locals.iter_mut().find(|l| l.id == new.id);
+        let mine = local.map(|l| l.changing = l.changing.filter(|&w| w != new.spectator)).is_some();
+        let Some(old) = old else { return };
+        if old.spectator != new.spectator {
+            let text = if new.spectator { "is watching now" } else { "joins the game" };
+            self.toast(ToastKind::Join, Some(new.into()), text);
+        } else if mine
+            && old.team != new.team
+            && let Some(t) = new.team
+        {
+            let who = (!self.is_you(new.id)).then(|| new.into());
+            let text = format!("Team {}", super::teams::team(t).name);
+            self.toast(ToastKind::Rules, who, text);
+        }
+    }
+
+    /// Somebody here wants to watch, or to play again.
+    pub fn wish(&mut self, slot: usize, watch: bool) {
+        let now = self.spectates(slot);
+        if let Some(l) = self.local_mut(slot) {
+            l.changing = (watch != now).then_some(watch);
+        }
+    }
+    /// How a room is whose time stands still.
+    pub fn look_at(&mut self, settings: RoomSettings, roster: Vec<RosterEntry>) {
+        self.settings = settings;
+        self.copy_settings();
+        self.roster = roster.into_iter().map(|r| (r.id, r)).collect();
+        for l in &mut self.locals {
+            let watches = self.roster.get(&l.id).is_some_and(|r| r.spectator);
+            l.changing = l.changing.filter(|&w| w != watches);
+        }
+    }
+
+    /// The copy in `room` is from when we joined.
+    fn copy_settings(&mut self) {
+        let s = &self.settings;
+        (self.room.points_to_win, self.room.bot_fill) = (s.points_to_win, s.bot_fill);
+        (self.room.max_players, self.room.private) = (s.max_players, !s.public);
+    }
+
+    fn round_ended(&mut self, winner: Option<Side>, scores: &[(PlayerId, u8)]) {
         for (id, score) in scores {
             if let Some(r) = self.roster.get_mut(id) {
                 r.score = *score;
@@ -662,10 +911,15 @@ impl HudState {
         }
         self.round_winner = winner;
         let kind = match winner {
-            Some(id) => {
+            Some(Side::Player(id)) => {
                 let score = self.roster.get(&id).map_or(0, |r| r.score);
-                let match_point = score + 1 == self.room.points_to_win;
+                let match_point = score + 1 == self.settings.points_to_win;
                 BannerKind::RoundWon { who: self.who(id), match_point }
+            }
+            Some(side @ Side::Team(team)) => {
+                let score = self.team_scores.get(team as usize).copied().unwrap_or(0);
+                let match_point = score + 1 == self.settings.points_to_win;
+                BannerKind::TeamWon { team, ours: self.is_ours(side), match_point }
             }
             None => BannerKind::Draw,
         };
@@ -1102,5 +1356,136 @@ mod tests {
     fn stacking() {
         let c = |i| CardId(i);
         assert_eq!(stacks(&[c(2), c(1), c(2)]), vec![(c(2), 2), (c(1), 1)]);
+    }
+
+    fn setup(mode: Mode, teams: u8) -> GameEvent {
+        GameEvent::RoundSetup(Box::new(RoundSetup {
+            mode,
+            teams,
+            hold_ticks: 600,
+            lives: 3,
+            ..Default::default()
+        }))
+    }
+    fn seated(id: PlayerId, team: Option<u8>, spectator: bool) -> GameEvent {
+        let r = RosterEntry { team, spectator, ..entry(id, "Somebody") };
+        GameEvent::RosterUpdated(r)
+    }
+    fn snapshot(objective: Objective) -> Snapshot {
+        let phase = PhaseInfo { phase: Phase::Playing, round: 2, ticks_left: Some(600) };
+        Snapshot { objective, phase, ..Default::default() }
+    }
+
+    #[test]
+    fn teams_win_and_lose_together() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&setup(Mode::LastStanding, 2));
+        for (id, team) in [(1, 0), (2, 1), (3, 0)] {
+            h.apply(&seated(id, Some(team), false));
+        }
+        assert!(h.is_ours(Side::Team(0)) && !h.is_ours(Side::Team(1)));
+        let order: Vec<_> = h.ranked().iter().map(|r| r.id).collect();
+        assert_eq!(order, [1, 3, 2], "next to those of their team");
+        for (winner, sound) in [(0, "round_win"), (1, "round_lose")] {
+            h.apply(&phase(Phase::RoundEnd, 2));
+            h.apply(&GameEvent::RoundEnded {
+                winner: None,
+                scores: vec![],
+                team: Some(winner),
+                team_scores: vec![1, 4],
+            });
+            h.sounds.clear();
+            h.update(FINALE_SECONDS + 0.1);
+            assert_eq!(h.sounds, [sound]);
+            let Some(BannerKind::TeamWon { team, ours, match_point }) =
+                h.banner.as_ref().map(|b| b.kind.clone())
+            else {
+                panic!("no banner");
+            };
+            assert_eq!((team, ours, match_point), (winner, winner == 0, winner == 1));
+        }
+        assert_eq!(h.teams(), [(1, 4), (0, 1)]);
+    }
+
+    #[test]
+    fn objectives() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&setup(Mode::HotPotato, 0));
+        h.apply(&GameEvent::BombPassed { from: None, to: 2, fuse: 600 });
+        h.observe(&snapshot(Objective::Bomb { carrier: Some(2), fuse: 300 }));
+        assert_eq!(h.bomb(), Some((2, 0.5, 5.0)));
+        h.observe(&snapshot(Objective::Bomb { carrier: None, fuse: 60 }));
+        assert_eq!(h.bomb(), None);
+
+        h.apply(&setup(Mode::KingOfTheHill, 0));
+        let held = vec![(Side::Player(1), 90)];
+        let owner = Some(Side::Player(1));
+        h.observe(&snapshot(Objective::Hill { owner, contested: false, held }));
+        assert_eq!((h.held(Side::Player(1)), h.held(Side::Player(2))), (1.5, 0.0));
+
+        h.observe(&snapshot(Objective::Lives(vec![(1, 2), (2, 0)])));
+        assert_eq!((h.lives(1), h.lives(2), h.lives(3)), (Some(2), Some(0), None));
+        h.apply(&phase(Phase::Countdown, 3));
+        assert_eq!(h.lives(1), None);
+    }
+
+    #[test]
+    fn cards_nobody_chose_are_shown() {
+        let mut h = hud(Phase::Countdown);
+        let gained = vec![(1, CardId(3)), (2, CardId(3))];
+        let deal = |reason| GameEvent::CardsDealt { reason, gained: gained.clone() };
+        let before = h.me(None).unwrap().cards.clone();
+        h.apply(&deal(DealReason::SameForAll));
+        assert_eq!(h.reveals.len(), 2);
+        h.apply(&deal(DealReason::Musical));
+        assert_eq!(h.reveals.len(), 2, "one at a time for each");
+        assert!(h.toasts.iter().any(|t| t.text.starts_with("Passed on to you")));
+        assert_eq!(h.me(None).unwrap().cards, before, "the roster says who has what");
+    }
+
+    #[test]
+    fn watching_and_playing() {
+        let mut h = hud(Phase::Playing);
+        h.wish(0, true);
+        assert_eq!(h.locals[0].changing, Some(true));
+        assert!(!h.watching());
+        h.apply(&seated(1, None, true));
+        assert_eq!(h.locals[0].changing, None);
+        assert!(h.watching() && h.spectates(0));
+        assert_eq!((h.players().count(), h.spectators().count(), h.ranked().len()), (2, 1, 2));
+        h.wish(0, true);
+        assert_eq!(h.locals[0].changing, None, "does so already");
+        h.wish(0, false);
+        h.apply(&seated(1, None, false));
+        assert_eq!((h.locals[0].changing, h.watching()), (None, false));
+    }
+
+    #[test]
+    fn rules_change() {
+        let mut h = hud(Phase::Playing);
+        let mut s = h.settings.clone();
+        (s.points_to_win, s.teams) = (3, 2);
+        h.apply(&GameEvent::SettingsChanged(Box::new(s.clone())));
+        assert_eq!((h.room.points_to_win, h.setup.teams), (3, 0), "teams are for the next match");
+        assert_eq!(h.toasts.back().unwrap().kind, ToastKind::Rules);
+        assert!(!h.may_change_team());
+        h.apply(&phase(Phase::MatchEnd, 2));
+        assert!(h.may_change_team());
+        // As the same thing told in another way: no news.
+        let n = h.toasts.len();
+        h.look_at(s.clone(), vec![entry(1, "You")]);
+        h.apply(&GameEvent::SettingsChanged(Box::new(s)));
+        assert_eq!((h.toasts.len(), h.roster.len()), (n, 1));
+    }
+
+    #[test]
+    fn a_match_on_hold() {
+        let mut h = hud(Phase::Playing);
+        assert_eq!(h.on_hold(), None);
+        h.apply(&GameEvent::PlayerLeft { id: 2 });
+        h.apply(&phase(Phase::Warmup, 2));
+        assert_eq!(h.on_hold(), Some(vec!["Pip"]));
+        h.apply(&phase(Phase::Warmup, 0));
+        assert_eq!(h.on_hold(), None);
     }
 }

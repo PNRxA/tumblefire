@@ -127,6 +127,17 @@ impl Props {
     }
 }
 
+/// Everything on a map where it starts, for a picture.
+pub fn paint_all(map: &MapDef, line: Color, shadow: &mut Brush, b: &mut Brush) {
+    for (i, def) in map.props.iter().enumerate() {
+        let xf = Xf::new(px(def.pos), def.rot);
+        let cast: Vec<_> =
+            soft_outline(&def.shape, 5.0).iter().map(|&q| xf.p(q) + SHADOW).collect();
+        shadow.poly(&cast, shade());
+        b.append(&paint(def, line, 0, i as u32), xf);
+    }
+}
+
 fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
     let mut b = Brush::default();
     let raw = outline(&def.shape);

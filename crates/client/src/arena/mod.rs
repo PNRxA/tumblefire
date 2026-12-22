@@ -10,6 +10,8 @@
 //!   how each kind of thing looks.
 //! * [`elements`] - zones, portals, belts, crumbling platforms, and what cards leave about.
 //! * [`hats`], [`faces`], [`flair`] - what people can choose from for their blobs.
+//! * [`hill`] - what the modes add: the hill, the bomb, lives, team colours.
+//! * [`picture`] - small pictures of maps, for menus.
 //! * [`reactions`] - which effects each game event causes.
 //! * [`demo`] - `--fx-demo`, a staged match that shows everything.
 
@@ -23,7 +25,9 @@ pub(crate) mod elements;
 pub mod faces;
 pub mod flair;
 pub mod hats;
+mod hill;
 pub mod layers;
+pub mod picture;
 mod props;
 mod reactions;
 pub mod tags;
@@ -94,6 +98,12 @@ pub struct Arena {
     last_death: Vector2,
     /// Place and time of the latest full explosion.
     last_blast: (Vector2, f32),
+    /// The last time the bomb changed hands: from whom, to whom, seconds since.
+    pass: Option<(Option<PlayerId>, PlayerId, f32)>,
+    /// What the fuse of the current bomb started with, in ticks.
+    fuse: u16,
+    /// What people have said, and how long ago.
+    speech: BTreeMap<PlayerId, (&'static str, f32)>,
     time: f32,
     brushes: Brushes,
 }
@@ -168,6 +178,9 @@ impl Arena {
             focus: v2(0.0, 0.0),
             last_death: v2(0.0, 0.0),
             last_blast: (v2(0.0, 0.0), -1.0),
+            pass: None,
+            fuse: 0,
+            speech: BTreeMap::new(),
             time: 0.0,
             brushes: Brushes::default(),
         }
@@ -178,6 +191,11 @@ impl Arena {
         self.root.set_visible(false);
         self.map = None;
         self.blobs.clear();
+        self.speech.clear();
+    }
+    /// Shows a line of quick chat.
+    pub fn say(&mut self, id: PlayerId, words: &'static str) {
+        self.speech.insert(id, (words, 0.0));
     }
     /// Strength of camera shake and zoom punches, 0..=1.
     pub fn set_shake(&mut self, scale: f32) {
@@ -212,11 +230,23 @@ impl Arena {
         for event in events {
             self.react(view, event);
         }
-        self.blobs.retain(|id, _| view.roster.contains_key(id));
+        let plays = |id: &PlayerId| view.roster.get(id).is_some_and(|r| !r.spectator);
+        self.blobs.retain(|id, _| plays(id));
         self.props.update(view, &frame.props, self.terrain.palette.line, dt);
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.update(&frame.bullets, color, dt, &mut self.particles);
         self.tags.update(dt);
+        if let Some(pass) = &mut self.pass {
+            pass.2 += dt;
+        }
+        match frame.objective {
+            Objective::Bomb { carrier: Some(_), fuse } => self.fuse = self.fuse.max(fuse),
+            _ => self.fuse = 0,
+        }
+        self.speech.retain(|_, (_, age)| {
+            *age += dt;
+            *age < hill::SPEECH_LIFE
+        });
         self.update_particles(view, frame, dt);
         self.place_camera(dt);
         self.paint(view, frame, seats);
@@ -230,7 +260,7 @@ impl Arena {
         self.bullets.clear();
         self.props.clear();
         self.tags.clear();
-        self.finale = None;
+        (self.finale, self.pass) = (None, None);
         let palette = &self.terrain.palette;
         let show = |layer: &Layer, paint: &dyn Fn(&mut Brush)| {
             let mut brush = Brush::default();
@@ -250,8 +280,11 @@ impl Arena {
         for p in &frame.players {
             let id = p.state.id;
             let Some(entry) = view.roster.get(&id) else { continue };
-            let blob = self.blobs.entry(id).or_insert_with(|| Blob::new(id, Look::new(entry)));
-            blob.look = Look::new(entry);
+            let blob = self
+                .blobs
+                .entry(id)
+                .or_insert_with(|| Blob::new(id, Look::new(entry, view.setup.mutators)));
+            blob.look = Look::new(entry, view.setup.mutators);
             let mut p = p.clone();
             if let Some((_, point)) = aims.iter().find(|a| a.0 == id) {
                 p.aim = (*point - p.pos).normalize_or(Vec2::from_angle(p.aim)).angle();
@@ -343,6 +376,17 @@ impl Arena {
         terrain.paint_pits(shadow, t);
         let clock = view.map.time_at(frame.present);
         elements::paint_zones(shadow, glow, &view.map.def, clock, t);
+        hill::paint_hill(
+            view,
+            &frame.objective,
+            &self.blobs,
+            t,
+            shadow,
+            main,
+            glow,
+            over,
+            &mut self.text,
+        );
         elements::paint_fields(shadow, glow, &view.map.def, clock, t);
         terrain.paint_hazards(shadow, glow, view.map.time_at(frame.present));
 
@@ -370,6 +414,9 @@ impl Arena {
         }
         for (&id, blob) in alive(false).chain(alive(true)) {
             let own = view.is_local(id);
+            if let Some(team) = view.roster.get(&id).and_then(|r| r.team) {
+                hill::paint_rim(blob, team, main);
+            }
             blob.paint(&mut cast, main, glow);
             elements::paint_moons(main, id, blob, if own { frame.own_tick } else { frame.tick });
         }
@@ -396,17 +443,47 @@ impl Arena {
                     seat: seats.iter().find(|s| s.0 == id).filter(|_| several).map(|s| s.1),
                     color: if several { blob.look.color } else { brush::rgb(0xffe08a) },
                 });
+                let lives = match &frame.objective {
+                    Objective::Lives(l) => l.iter().find(|l| l.0 == id).map(|l| l.1),
+                    _ => None,
+                };
+                let extra = tags::Extra {
+                    team: entry.team,
+                    level: entry.bot_level,
+                    lives: lives.map(|l| (l, view.setup.lives)),
+                    king: matches!(&frame.objective, Objective::Hill { owner: Some(o), .. }
+                        if *o == entry.side() && view.setup.hill.is_some_and(|h| h.contains(p.pos))),
+                };
                 tags::paint_status(
                     blob,
                     &p.state,
                     &entry.name,
                     you,
+                    extra,
                     terrain.half,
                     t,
                     over,
                     &mut self.text,
                 );
                 tags::paint_offscreen(blob, terrain.half, over);
+            }
+        }
+        if let Objective::Bomb { carrier: Some(id), fuse } = frame.objective
+            && let Some(blob) = self.blobs.get(&id).filter(|b| b.alive)
+        {
+            let rate = tumblefire_core::TICK_RATE as f32;
+            let (left, total) = (fuse as f32 / rate, self.fuse.max(fuse) as f32 / rate);
+            let own = view.is_local(id);
+            hill::paint_bomb(blob, left, total, own, t, shadow, glow, over, &mut self.text);
+        }
+        if let Some((Some(from), to, age)) = self.pass
+            && let (Some(from), Some(to)) = (self.blobs.get(&from), self.blobs.get(&to))
+        {
+            hill::paint_pass(from.pos, to.pos, age, over, glow);
+        }
+        for (id, &(words, age)) in &self.speech {
+            if let Some(blob) = self.blobs.get(id).filter(|b| b.alive) {
+                hill::paint_speech(blob, words, age, terrain.half, over, &mut self.text);
             }
         }
         self.tags.paint_emotes(&self.blobs, over);

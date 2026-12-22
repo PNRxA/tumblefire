@@ -36,6 +36,9 @@ pub mod pad {
     pub const Y: i32 = 3;
     pub const BACK: i32 = 4;
     pub const START: i32 = 6;
+    /// Pressing the sticks.
+    pub const L3: i32 = 7;
+    pub const R3: i32 = 8;
     pub const LB: i32 = 9;
     pub const RB: i32 = 10;
     pub const UP: i32 = 11;
@@ -78,14 +81,19 @@ pub enum Deed {
     Emote4,
     Scores,
     Pause,
+    /// Opens the quick chat menu.
+    Chat,
+    /// For votes about removing somebody.
+    VoteYes,
+    VoteNo,
 }
 
 use Deed::*;
 
 impl Deed {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Left, Right, Jump, Down, Fire, Pulse, Reload, Pick1, Pick2, Pick3, Emote1, Emote2, Emote3,
-        Emote4, Scores, Pause,
+        Emote4, Scores, Pause, Chat, VoteYes, VoteNo,
     ];
     pub const PICKS: [Self; 3] = [Pick1, Pick2, Pick3];
     pub const EMOTES: [Self; 4] = [Emote1, Emote2, Emote3, Emote4];
@@ -109,6 +117,9 @@ impl Deed {
             Emote4 => "emote_4",
             Scores => "scoreboard",
             Pause => "pause",
+            Chat => "chat",
+            VoteYes => "vote_yes",
+            VoteNo => "vote_no",
         }
     }
     pub fn title(self) -> &'static str {
@@ -129,6 +140,9 @@ impl Deed {
             Emote4 => "Emote: wow",
             Scores => "Scoreboard",
             Pause => "Pause",
+            Chat => "Quick chat",
+            VoteYes => "Vote yes",
+            VoteNo => "Vote no",
         }
     }
     /// `game_left`, `pick_1` or `quick_pick_1`, as in `--press`.
@@ -162,6 +176,9 @@ impl Deed {
                 Emote4 => &[Key(52)],
                 Scores => &[Key(TAB)],
                 Pause => &[Key(ESCAPE)],
+                Chat => &[Key(84)],
+                VoteYes => &[Key(89)],
+                VoteNo => &[Key(78)],
             },
             (Kind::Pad, d) => match d {
                 Left => &[Axis(pad::MOVE, false)],
@@ -177,6 +194,9 @@ impl Deed {
                 Emote4 | Pick1 => &[Button(pad::LEFT)],
                 Scores => &[Button(pad::BACK)],
                 Pause => &[Button(pad::START)],
+                Chat => &[Button(pad::Y)],
+                VoteYes => &[Button(pad::L3)],
+                VoteNo => &[Button(pad::R3)],
             },
         }
     }

@@ -40,9 +40,9 @@ pub struct Gun {
 }
 
 impl Look {
-    pub fn new(entry: &RosterEntry) -> Self {
+    pub fn new(entry: &RosterEntry, mutators: Mutators) -> Self {
         let color = player_color(entry);
-        let s = Stats::from_cards(&entry.cards);
+        let s = Stats::for_player(&entry.cards, mutators);
         Self { moons: s.moons, ..Self::plain(entry.look, color, Gun::new(&s, color)) }
     }
     fn plain(look: PlayerLook, color: Color, gun: Gun) -> Self {

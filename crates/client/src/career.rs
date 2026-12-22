@@ -167,7 +167,7 @@ impl Career {
                     let who =
                         locals.iter().find(|l| l.0 == slot).and_then(|l| hud.roster.get(&l.1));
                     let who = who.filter(|_| hud.couch());
-                    let who = who.map(|r| Who { id: r.id, name: r.name.clone(), look: r.look });
+                    let who = who.map(Who::from);
                     hud.toast(ToastKind::Life, who, format!("New record! {text}"));
                 }
                 News::Unlocked(goal) => extra.unlocks.push_back((slot, goal, 0.0)),

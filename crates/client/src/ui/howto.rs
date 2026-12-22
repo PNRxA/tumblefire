@@ -8,6 +8,7 @@ use super::couch::{device_glyph, key_cap};
 use super::icons::{damage_glyph, glyph};
 use super::kit::*;
 use super::pages::{PageNode, page, window};
+use super::rules::Purpose;
 use super::{Action, Ctx, Page, Shared};
 use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::Device;
@@ -239,7 +240,7 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         rect(520.0, 654.0, 400.0, 96.0),
         "PLAY VS BOTS",
         ORANGE,
-        act(Action::PlayOffline),
+        act(Action::Setup(Purpose::Offline)),
     );
     button(ctx, &root, rect(944.0, 654.0, 216.0, 96.0), "STAY HERE", 0x6a5aa8, act(Action::Back));
     button(ctx, &root, rect(1184.0, 654.0, 216.0, 96.0), "MENU", GREY, act(Action::Leave));

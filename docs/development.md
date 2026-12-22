@@ -48,7 +48,10 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
 | `--local` | straight into an offline game |
 | `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `editor` (the map workshop), `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range` or `data` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `setup` (the rules; of the running game with `--local` or `--connect`), `browser` (public rooms of the server given with `--connect`), `editor` (the map workshop) `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range` or `data` |
+| `--mode=hill`, `--teams=2`, `--ff`, `--points=3`, `--fill=6`, `--bots=easy,expert`, `--mutators=rush,giants`, `--map=picnic,tilt`, `--lives=`, `--hill=`, `--bomb=` | rules of an offline game, also for `--screen=setup`; modes are `last`, `hill`, `potato` and `stock` |
+| `--lobby-tab=twists` | which part of the setup page to show: `twists`, `maps` or `cards` |
+| `--spectate` | only watch |
 | `--tab=<n>` | which tab to open on pages that have some (`codex`, `customize`, `profile`), from 0 |
 | `--tutorial`, `--practice` | straight into the lesson, or onto the practice range |
 | `--profile=<file>` | keep stats and unlocks in this file, even if the run is scripted (which otherwise keeps none); `--profile=demo` pretends that somebody has played for weeks |
