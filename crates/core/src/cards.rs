@@ -263,8 +263,8 @@ pub static CARDS: &[CardDef] = cards! {
     // ---- bullets ----
     2 Common "Rubber Rounds", "bounce", 0x7be36b, x 4;
         "Miss first, hit later.";
-        [+ "+2 bullet bounces", - "-10% damage"];
-        |s| { s.bounces += 2; s.damage *= 0.9; }
+        [+ "+2 bullet bounces", - "-5% damage"];
+        |s| { s.bounces += 2; s.damage *= 0.95; }
 
     9 Common "Lead Dumplings", "bullet", 0x9a9fb5, x 3;
         "Dense. Filling. Served hot.";
