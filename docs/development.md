@@ -34,6 +34,17 @@ cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 3 create 
 cargo run --release -p tumblefire-core --example botlab -- 4 30 1 [mode=stock teams=2 levels=easy,hard]
 ```
 
+`crates/core/tests/soak.rs` puts rooms through everything at once (people coming, going, coming
+back, watching, voting and changing the rules, in every mode with and without teams) and watches
+for stalls, growing queues, and clients who believe something else than the room. A short version
+is among the tests; the long one takes the minutes to simulate per combination:
+
+```sh
+SOAK=30 cargo test -p tumblefire-core --test soak -- --ignored --nocapture
+# Where the hills are that people fight over, drawn as a picture per map.
+cargo run -p tumblefire-core --example map_preview -- /tmp/hills 1 hills
+```
+
 How the controls feel can be measured: `cargo test -p tumblefire-client feel_report -- --ignored
 --nocapture` plays scripted and bot matches over pretended connections, and prints how far the
 picture is from the truth (`LAG=80,20` for only that connection).
@@ -48,7 +59,7 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
 | `--local` | straight into an offline game |
 | `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `setup` (the rules; of the running game with `--local` or `--connect`), `browser` (public rooms of the server given with `--connect`), `editor` (the map workshop) `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range` or `data` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `setup` (the rules; of the running game with `--local` or `--connect`), `browser` (public rooms of the server given with `--connect`), `editor` (the map workshop), `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range` or `data` |
 | `--mode=hill`, `--teams=2`, `--ff`, `--points=3`, `--fill=6`, `--bots=easy,expert`, `--mutators=rush,giants`, `--map=picnic,tilt`, `--lives=`, `--hill=`, `--bomb=` | rules of an offline game, also for `--screen=setup`; modes are `last`, `hill`, `potato` and `stock` |
 | `--lobby-tab=twists` | which part of the setup page to show: `twists`, `maps` or `cards` |
 | `--spectate` | only watch |
