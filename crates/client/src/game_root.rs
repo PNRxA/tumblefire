@@ -94,7 +94,7 @@ impl INode2D for GameRoot {
             let mut layer = CanvasLayer::new_alloc();
             layer.set_layer(100);
             let mut label = Label::new_alloc();
-            label.set_position(Vector2::new(20.0, 1010.0));
+            label.set_position(Vector2::new(20.0, 910.0));
             layer.add_child(&label);
             self.base_mut().add_child(&layer);
             self.net_debug = Some((label, 0.0));
@@ -147,7 +147,8 @@ impl INode2D for GameRoot {
             label.set_text(&text);
             if self.elapsed - *logged >= 1.0 {
                 *logged = self.elapsed;
-                godot_print!("[net] {}", text.replace('\n', "; "));
+                let fps = godot::classes::Engine::singleton().get_frames_per_second();
+                godot_print!("[net] {fps} fps; {}", text.replace('\n', "; "));
             }
         }
         self.audio().update(dt);

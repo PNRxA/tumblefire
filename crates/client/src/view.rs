@@ -16,6 +16,9 @@ const SPARE_TICKS: f64 = 0.75;
 /// Snapshots to learn from, and the share of them that has to be in time.
 const ARRIVALS: usize = 75;
 const IN_TIME: f64 = 0.95;
+/// Snapshots do not get this much faster all of a sudden: rather, some time has gone missing
+/// here, during a long frame.
+const LOST_TICKS: f64 = 3.0;
 /// Clock errors beyond this are jumped rather than smoothed over.
 const MAX_CLOCK_ERROR: f64 = 45.0;
 /// Without fresh snapshots, things carry on along their velocity for this long, then freeze.
@@ -58,6 +61,8 @@ struct Arrivals {
     clock: f64,
     /// By how much each recent snapshot's tick was ahead of the clock.
     leads: VecDeque<f64>,
+    /// The largest one as of the last frame.
+    best: f64,
     /// Ticks between the last two snapshots.
     interval: f64,
     last: f64,
@@ -71,7 +76,11 @@ impl Arrivals {
             self.interval = (tick - self.last).min(6.0);
         }
         self.last = tick;
-        self.leads.push_back(tick - self.clock);
+        let lead = tick - self.clock;
+        if self.best + LOST_TICKS < lead {
+            self.leads.clear();
+        }
+        self.leads.push_back(lead);
         if self.leads.len() > ARRIVALS {
             self.leads.pop_front();
         }
@@ -83,6 +92,7 @@ impl Arrivals {
         leads.sort_by(|a, b| b.total_cmp(a));
         let (best, last) = (*leads.first()?, leads.len() - 1);
         let late = best - leads[(last as f64 * IN_TIME) as usize];
+        self.best = best;
         let want = (self.interval + late + SPARE_TICKS).clamp(MIN_DELAY_TICKS, MAX_DELAY_TICKS);
         // Quickly up, since things stutter right now; slowly down.
         self.delay += (want - self.delay).clamp(-0.01 * step, 0.25 * step);
@@ -152,6 +162,7 @@ impl View {
             arrivals: Arrivals {
                 clock: 0.0,
                 leads: VecDeque::new(),
+                best: f64::MAX,
                 interval: TICKS_PER_SNAPSHOT as f64,
                 last: 0.0,
                 delay: FIRST_DELAY_TICKS,
@@ -518,6 +529,21 @@ mod tests {
         // Two ticks between snapshots, and some slack.
         assert!((frame.tick - (120.0 - 2.0 - SPARE_TICKS)).abs() < 1.5, "{}", frame.tick);
         assert!((frame.props[0].pos.x - frame.tick as f32 / 6.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_long_frame_is_forgotten() {
+        let mut v = view();
+        for tick in 1..=240 {
+            if tick % 2 == 0 {
+                v.push_snapshot(snapshot(tick, 0.0));
+            }
+            // Half a second, but the engine admits only to a part of it.
+            if !(120..150).contains(&tick) {
+                v.advance(1.0 / 60.0, None);
+            }
+        }
+        assert!(v.behind() < 4.0, "{}", v.behind());
     }
 
     #[test]
