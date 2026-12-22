@@ -144,7 +144,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
     // How
     type Get = fn(&Setup) -> bool;
-    let switches: [(&'static str, Get, fn(bool) -> Order); 3] = [
+    type Set = fn(bool) -> Order;
+    let switches: [(&'static str, Get, Set); 3] = [
         ("Nothing hurts me", |r| r.invulnerable, Order::Invulnerable),
         ("Targets take a beating", |r| r.tough, Order::Tough),
         ("Slow motion", |r| r.slow, Order::SlowMotion),

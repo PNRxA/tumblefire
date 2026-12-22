@@ -265,7 +265,7 @@ fn prizes(pen: &mut Pen, goal: &Goal, at: V2, r: f32, look: PlayerLook, stages: 
         pen.circle(c, r * 1.12, rgb(INK).with_alpha(0.5));
         let stage = stages.entry(item).or_default();
         pen.at(c, 0.0, V2::ONE, |pen| {
-            let r = if item.0 == Slot::Trail { r * 0.5 } else { r * 0.8 };
+            let r = if item.0 == Slot::Trail { r * 0.72 } else { r * 0.8 };
             sample(pen, item, look, r, stage, false);
         });
     }

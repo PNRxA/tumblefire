@@ -9,7 +9,7 @@ use super::icons::{damage_glyph, glyph};
 use super::kit::*;
 use super::pages::{PageNode, page, window};
 use super::{Action, Ctx, Page, Shared};
-use crate::controls::{Deed, Kind};
+use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::Device;
 use crate::tutorial::{Coach, Step};
 use godot::classes::Control;
@@ -17,6 +17,8 @@ use godot::prelude::*;
 use std::f32::consts::TAU;
 use tumblefire_core::cards::{CARDS, Rarity};
 use tumblefire_core::protocol::{DamageKind, PlayerLook};
+
+type Picture = fn(&mut Pen, &Shared, V2);
 
 /// Rules, controls, and the way to the lesson.
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
@@ -28,7 +30,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let body_rect = rect(130.0, 176.0, 1660.0, 690.0);
     sketch(ctx, &root, body_rect, move |pen| {
         let s = c.shared.borrow();
-        let steps: [(&str, &str, fn(&mut Pen, &Shared, V2)); 3] = [
+        let steps: [(&str, &str, Picture); 3] = [
             (
                 "1. FIGHT",
                 "Knock the others out, or push them out of the arena. The last one bouncing wins the round.",
@@ -57,13 +59,12 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 "2. PICK A CARD",
                 "Whoever lost chooses one of three cards. They add up, and every one of them changes something.",
                 |pen, _, at| {
-                    for i in 0..3 {
+                    for (i, any) in CARDS.iter().enumerate().take(3) {
                         let k = i as f32 - 1.0;
                         let lift = ((time() * 1.2 - i as f32 * 0.8).rem_euclid(3.2) - 0.4).abs();
                         let up = 14.0 * (1.0 - smooth(lift * 2.0));
                         let rare = CARDS.iter().filter(|c| c.rarity == Rarity::Rare);
-                        let card =
-                            rare.clone().nth(i * 3).or(rare.clone().next()).unwrap_or(&CARDS[i]);
+                        let card = rare.clone().nth(i * 3).or(rare.clone().next()).unwrap_or(any);
                         pen.at(at + v2(k * 82.0, 4.0 - up), k * 0.09, v2(0.27, 0.27), |pen| {
                             cards::front(pen, card.id, 0.0, 0);
                         });
@@ -274,7 +275,9 @@ fn keys(pen: &mut Pen, s: &Shared, kind: Kind, step: Step, mut x: f32, y: f32) -
     for deed in step.deeds() {
         // As wide as `key_cap` is going to be.
         let source = s.settings.controls.sources(kind, *deed).next();
-        let label = source.map_or("?".into(), crate::controls::Source::label);
+        let label = source.map_or("?".into(), Source::label);
+        let arrow = |s| matches!(s, Source::Button(pad::UP..=pad::RIGHT));
+        let label = if source.is_some_and(arrow) { String::new() } else { label };
         let w = (pen.width(&label, display(size * 1.2, rgb(INK))) + size * 0.7).max(size * 2.0);
         key_cap(pen, v2(x + w / 2.0, y), s, kind, *deed, size);
         x += w + 8.0;

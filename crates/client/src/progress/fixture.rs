@@ -1,5 +1,7 @@
 //! A book as if somebody had played for weeks, for `--profile=demo` and tests.
 
+use super::goals::GOALS;
+use super::recorder::Summary;
 use super::{Book, CardStat, Match, Record, Records, Tally, Totals, mode_key};
 use tumblefire_core::cards::CARDS;
 use tumblefire_core::protocol::Mode;
@@ -40,7 +42,7 @@ fn record(matches: u32, seed: u64) -> Record {
     };
     for card in CARDS {
         let h = hash(card.id.0 as u64 * 7 + seed);
-        if h % 5 != 0 && h % 60 < matches as u64 + 20 {
+        if !h.is_multiple_of(5) && h % 60 < matches as u64 + 20 {
             let seen = 1 + (h % 17) as u32 * n / 40;
             let picked = seen * (h / 64 % 8) as u32 / 10;
             let won = picked * (h / 512 % 9) as u32 / 5;
@@ -67,7 +69,7 @@ fn record(matches: u32, seed: u64) -> Record {
     r.feats.insert("pulses".into(), 118);
     for i in 0..12u64.min(n as u64) {
         let h = hash(i * 31 + seed + 5);
-        let cards = CARDS.iter().filter(|c| hash(c.id.0 as u64 + h) % 11 == 0);
+        let cards = CARDS.iter().filter(|c| hash(c.id.0 as u64 + h).is_multiple_of(11));
         r.recent.push(Match {
             when: 1_790_000_000 - i * 9000 - h % 5000,
             mode: mode_key(Mode::ALL[(h % 3) as usize]),
@@ -84,4 +86,24 @@ fn record(matches: u32, seed: u64) -> Record {
     let news = r.fresh.len().min(3);
     r.fresh = r.fresh.into_iter().take(news).collect();
     r
+}
+
+/// How a match went.
+pub fn summary() -> Summary {
+    let book = book();
+    Summary {
+        sums: Totals {
+            rounds: 9,
+            round_wins: 3,
+            kills: 11,
+            damage: 1460,
+            shots: 96,
+            hits: 41,
+            ..Default::default()
+        },
+        entry: book.seats[0].recent[0].clone(),
+        bests: vec!["4 knock-outs in one round".into()],
+        goals: GOALS[..1].iter().collect(),
+        ranked: true,
+    }
 }

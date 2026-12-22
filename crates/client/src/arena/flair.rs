@@ -190,6 +190,7 @@ pub fn paint_pattern(
 const FAST: f32 = 260.0;
 
 /// Called every frame for a living blob.
+#[allow(clippy::too_many_arguments)]
 pub fn trail(
     ps: &mut Particles,
     trail: u8,

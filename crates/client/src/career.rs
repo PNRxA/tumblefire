@@ -29,6 +29,8 @@ pub struct Career {
     /// What happens now counts.
     counts: bool,
     online: bool,
+    /// `--profile=demo`
+    demo: bool,
     pub tutorial: Option<Tutorial>,
     pub range: Option<Range>,
 }
@@ -45,7 +47,10 @@ impl Career {
     pub fn open(args: &Args, usual: String) -> (Self, Book, Option<String>) {
         let mut career = Self::default();
         match args.profile.as_deref() {
-            Some("demo") => return (career, fixture::book(), None),
+            Some("demo") => {
+                career.demo = true;
+                return (career, fixture::book(), None);
+            }
             Some(path) => career.path = Some(path.into()),
             None if args.automated() => return (career, Book::default(), None),
             None => career.path = Some(usual),
@@ -130,6 +135,10 @@ impl Career {
         }
 
         if !self.counts {
+            // Something to look at with `--demo=matchend`.
+            if self.demo && hud.phase.phase == Phase::MatchEnd && extra.summaries.is_empty() {
+                extra.summaries.extend(locals.iter().map(|l| (l.0, fixture::summary())));
+            }
             return out;
         }
         let map = maps::slug(&view.map.def.name);

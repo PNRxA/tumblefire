@@ -266,8 +266,9 @@ pub fn map() -> MapDef {
         kill_margin: 3.0,
         statics: vec![
             wall(0.0, floor + 1.0, 32.0, 2.0),
-            wall(-15.5, -0.5, 1.0, 15.0),
-            wall(15.5, -0.5, 1.0, 15.0),
+            // Higher than anybody gets
+            wall(-15.5, -3.0, 1.0, 20.0),
+            wall(15.5, -3.0, 1.0, 20.0),
             // The shelf with the crates
             wall(-11.4, 2.75, 4.2, 0.5),
             // The shaft
@@ -316,8 +317,7 @@ mod tests {
 
     #[test]
     fn steps_follow_from_what_happens() {
-        let mut t = Tutorial::default();
-        t.way = WAY;
+        let mut t = Tutorial { way: WAY, ..Default::default() };
         observe(&mut t, &[]);
         assert_eq!((t.step, &t.done[..]), (Step::Jump, &[Step::Move][..]));
         // Others do not count.

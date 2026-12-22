@@ -51,7 +51,9 @@ impl Screen {
                 Show::Scene(map, _) => (map, 0),
                 Show::Fight(map) => (map, 3),
             };
-            let range = Range::exhibit(map.clone(), 11);
+            // By its name, the arena notices that it is another one.
+            let map = MapDef { name: name.into(), ..map.clone() };
+            let range = Range::exhibit(map, 11);
             let hello = Hello {
                 version: PROTOCOL_VERSION,
                 name: String::new(),

@@ -278,7 +278,7 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
         pen.text_fit(c.one.label, v2(28.0, y), 180.0, body(font, rgb(CREAM)).left());
         let style = display(font, rgb(LILAC)).right();
         pen.text(&c.before.text(), v2(columns[0], y), style);
-        let shades = [Some(&c.one), Some(&c.max).filter(|_| stacks)];
+        let shades = [Some(&c.one), stacks.then_some(&c.max)];
         for (fact, x) in shades.into_iter().zip(&columns[1..]) {
             let Some(fact) = fact else { continue };
             let color = match fact.better_than(&c.before) {

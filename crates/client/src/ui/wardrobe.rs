@@ -145,14 +145,21 @@ impl Stage {
         if !self.started {
             self.started = true;
             // As far as it looks best.
-            let ahead = if slot == Slot::Trail { 1.6 } else { POP_EVERY + 0.27 };
+            let ahead = if slot == Slot::Trail { 1.6 } else { POP_EVERY + 0.2 };
             for _ in 0..(ahead * 60.0) as usize {
                 self.step(look, slot, 1.0 / 60.0);
+            }
+            if !live && slot == Slot::Pop {
+                self.particles.keep_within(88.0);
             }
         } else if live {
             self.step(look, slot, dt());
         }
-        let k = r / R * if slot == Slot::Trail { 0.62 } else { 0.42 };
+        let k = r / R
+            * match slot {
+                Slot::Trail if live => 0.62,
+                _ => 0.42,
+            };
         let zoom = k * pen.scale();
         let (mut solid, mut glow) = (Brush::zoomed(zoom), Brush::zoomed(zoom));
         self.particles.draw(&mut solid, &mut glow);

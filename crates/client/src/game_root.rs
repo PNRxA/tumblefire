@@ -153,6 +153,16 @@ impl INode2D for GameRoot {
         {
             let mut shared = self.ui().ctx.shared.borrow_mut();
             shared.extra.book = book;
+            if args.profile.as_deref() == Some("demo") {
+                for slot in 0..couch::SEATS {
+                    let mut x = 0.43 + slot as f32 * 0.21;
+                    let look = shared.extra.book.seats[slot].shuffled(|| {
+                        x = (x * 7.3 + 0.31).fract();
+                        x
+                    });
+                    shared.settings.profiles[slot].look = PlayerLook { color: slot as u8, ..look };
+                }
+            }
             let tab = args.tab.unwrap_or(0);
             let e = &mut shared.extra;
             (e.codex, e.wardrobe, e.profile) = (tab, tab, tab);

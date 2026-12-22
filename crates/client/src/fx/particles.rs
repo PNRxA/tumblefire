@@ -210,6 +210,12 @@ impl Particles {
         splashes
     }
 
+    /// Drops those that are further from the origin.
+    pub fn keep_within(&mut self, reach: f32) {
+        self.pool.retain(|p| p.pos.length() < reach);
+        self.cursor = 0;
+    }
+
     pub fn draw(&self, solid: &mut Brush, glow: &mut Brush) {
         for p in self.pool.iter().filter(|p| p.age >= 0.0) {
             let t = (p.age / p.life).clamp(0.0, 1.0);
