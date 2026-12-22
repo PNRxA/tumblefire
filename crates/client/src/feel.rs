@@ -677,8 +677,8 @@ fn busy(t: Tick) -> Move {
     roll(swing(t, 55))
         .press(Buttons::JUMP, t % 41 < 16)
         .press(Buttons::DOWN, t % 97 > 80)
-        .press(Buttons::PULSE, t % 53 == 0)
-        .press(Buttons::FIRE, t % 100 < 80 && (t / 200 % 2 == 0 || t % 9 < 2))
+        .press(Buttons::PULSE, t.is_multiple_of(53))
+        .press(Buttons::FIRE, t % 100 < 80 && ((t / 200).is_multiple_of(2) || t % 9 < 2))
         .aim(vec2(12.0 * swing(t, 170), if t % 340 < 200 { 4.0 } else { -3.0 }))
 }
 
@@ -691,7 +691,8 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     if calm[1] > if case.other.is_some() { 0.25 } else { 0.04 } {
         out.push(format!("off by {calm:?}"));
     }
-    let kinds: [(&str, fn(&GameEvent) -> bool); 5] = [
+    type Kind = fn(&GameEvent) -> bool;
+    let kinds: [(&str, Kind); 5] = [
         ("shots", |e| matches!(e, GameEvent::ShotFired { .. })),
         ("jumps", |e| matches!(e, GameEvent::Jumped { .. })),
         ("pulses", |e| matches!(e, GameEvent::PulseUsed { .. })),
