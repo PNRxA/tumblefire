@@ -123,7 +123,7 @@ pub struct Match {
     pub place: u8,
     pub players: u8,
     pub kills: u16,
-    /// Only beginners to beat.
+    /// Did not count; see [`recorder`].
     pub easy: bool,
     pub cards: Vec<CardId>,
 }
@@ -148,7 +148,8 @@ pub struct Records {
 pub struct Record {
     /// Matches that count.
     pub ranked: Totals,
-    /// Those against nobody but beginner bots.
+    /// Those that do not, being too easy to win: against nobody but beginner bots, for less than
+    /// three points, with one hit being enough, or on maps from the workshop.
     pub easy: Totals,
     /// Matches won in a row, up to now.
     pub streak: u32,

@@ -22,13 +22,16 @@ const FIRM: f32 = 0.5;
 
 /// Once at the start. Keys are named after what is printed on them, whatever the layout.
 pub fn set_up() {
-    // Godot 4.7 walks through menus with a gamepad, but has no button on it to press things with.
-    let mut accept = InputEventJoypadButton::new_gd();
-    accept.set_button_index(JoyButton::A);
-    accept.set_device(-1); // any
+    // Godot 4.7 walks through menus with a gamepad, but has no buttons on it to press things with,
+    // or to go back.
     let mut map = InputMap::singleton();
-    if !map.action_has_event("ui_accept", &accept) {
-        map.action_add_event("ui_accept", &accept);
+    for (action, button) in [("ui_accept", JoyButton::A), ("ui_cancel", JoyButton::B)] {
+        let mut event = InputEventJoypadButton::new_gd();
+        event.set_button_index(button);
+        event.set_device(-1); // any
+        if !map.action_has_event(action, &event) {
+            map.action_add_event(action, &event);
+        }
     }
     controls::name_keys_with(|code| {
         let key =
@@ -790,4 +793,66 @@ fn crosshair_image(dot_color: Color) -> Gd<ImageTexture> {
         }
     }
     ImageTexture::create_from_image(&img).expect("valid image")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Hands {
+        input: InputReader,
+        controls: Controls,
+        seq: u32,
+    }
+    impl Hands {
+        fn frame(&mut self, captured: bool) -> Buttons {
+            self.seq += 1;
+            let (me, mouse) = (Vec2::ZERO, Vec2 { x: 1.0, y: 0.0 });
+            let device = Device::Keyboard;
+            self.input.frame(device, &self.controls, self.seq, me, mouse, captured).buttons
+        }
+        fn put(&mut self, down: bool) {
+            let mut heard = Heard {
+                device: Device::Keyboard,
+                touched: Touched::Mouse,
+                pressed: None,
+                cancel: false,
+            };
+            self.input.put(&mut heard, Source::Mouse(1), down);
+        }
+    }
+
+    /// The click on RESUME is not a shot, whether the world stood still behind the menu
+    /// (`suspend`) or went on (`captured`).
+    #[test]
+    fn what_closes_a_menu_does_nothing_else() {
+        for offline in [true, false] {
+            let (input, controls) = Default::default();
+            let mut h = Hands { input, controls, seq: 0 };
+            assert_eq!(h.frame(false), Buttons::empty());
+            let wait = |h: &mut Hands| {
+                if offline {
+                    h.input.suspend();
+                } else {
+                    assert_eq!(h.frame(true), Buttons::empty());
+                }
+            };
+            wait(&mut h);
+            h.put(true);
+            wait(&mut h);
+            for _ in 0..5 {
+                assert_eq!(h.frame(false), Buttons::empty(), "still held, offline: {offline}");
+            }
+            h.put(false);
+            assert_eq!(h.frame(false), Buttons::empty());
+            h.put(true);
+            assert_eq!(h.frame(false), Buttons::FIRE);
+            h.put(false);
+            assert_eq!(h.frame(false), Buttons::empty());
+            // Too short for a frame, but it happened.
+            h.put(true);
+            h.put(false);
+            assert_eq!(h.frame(false), Buttons::FIRE);
+        }
+    }
 }

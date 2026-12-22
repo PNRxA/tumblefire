@@ -192,16 +192,33 @@ impl Room {
             self.map_bag.clear();
             self.last_map = None;
         }
-        if self.phase == Phase::Warmup {
-            if new.new_match(&old) && self.held {
-                self.reset_match();
-            }
+        if self.barely_begun(&old) {
+            // Nothing is lost by beginning again, but whoever opens a room and then says what it is
+            // for would have to sit through a round of something else.
+            self.start_warmup();
+        } else if new.new_match(&old) && self.held {
+            self.start_warmup();
+        } else if self.phase == Phase::Warmup {
             self.adopt_settings();
             self.announce_setup();
         } else if new.new_match(&old) && self.phase != Phase::MatchEnd {
             self.end_match(true);
         }
         self.balance_bots(false);
+    }
+
+    /// Whether the match has just started, or only bots would mind, and the round being played is
+    /// not what the new settings ask for.
+    fn barely_begun(&self, old: &RoomSettings) -> bool {
+        let (new, map) = (&self.settings, &self.sim.map().def);
+        let elsewhere = !new.custom_maps.contains(map) && !new.maps.contains(&slug(&map.name));
+        let other = new.new_match(old) || elsewhere;
+        self.round == 1
+            && match self.phase {
+                Phase::Countdown => other || new.mutators != old.mutators,
+                Phase::Playing => other && self.player_count() == 1,
+                _ => false,
+            }
     }
 
     /// Puts the settings into force, as far as they concern rounds.

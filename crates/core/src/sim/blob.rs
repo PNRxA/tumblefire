@@ -866,3 +866,26 @@ impl Sim {
         self.damage_blob(other, damage, Some(id), DamageKind::Ram, dir);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clients only know health in whole points; it must not make a difference for anything they
+    /// predict.
+    #[test]
+    fn rage_is_the_same_on_both_ends_of_the_wire() {
+        for max_hp in [100.0, 77.0, 130.5] {
+            let mut blob = Blob::new(Stats { rage: 0.5, max_hp, ..Default::default() });
+            let mut raging = 0;
+            for i in 1..(max_hp * 8.0) as u32 {
+                blob.hp = i as f32 / 8.0;
+                let here = blob.raging();
+                raging += here as u32;
+                blob.hp = blob.hp.ceil();
+                assert_eq!(blob.raging(), here, "{} of {max_hp}", i as f32 / 8.0);
+            }
+            assert!(raging > 100);
+        }
+    }
+}

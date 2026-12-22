@@ -103,7 +103,8 @@ fn changes_in_every_phase() {
                 s.maps = vec!["cold-storage".into()];
             })
             .unwrap();
-            let now = phase == Phase::Warmup;
+            // A match about to start simply starts again.
+            let now = matches!(phase, Phase::Warmup | Phase::Countdown);
             assert_eq!(g.room.setup().lives, if now { 5 } else { before.lives });
             // This does not.
             set(&mut g, |s| (s.mode, s.teams) = (mode, teams)).unwrap();
@@ -111,7 +112,7 @@ fn changes_in_every_phase() {
             let expected = if now { Phase::Warmup } else { Phase::MatchEnd };
             assert_eq!(g.phase(), expected, "{phase:?}");
             let cut = |e: &GameEvent| matches!(e, GameEvent::MatchEnded { cut_short: true, .. });
-            let interrupted = !matches!(phase, Phase::Warmup | Phase::MatchEnd);
+            let interrupted = !now && phase != Phase::MatchEnd;
             assert_eq!(g.seen(g.ids[0], cut), interrupted as usize);
             g.until(Phase::Countdown);
             let setup = g.room.setup().clone();
@@ -122,6 +123,61 @@ fn changes_in_every_phase() {
             g.until(Phase::RoundEnd);
         }
     }
+}
+
+/// Whoever opens a room says what it is for right afterwards, or after the server has had a look at
+/// their maps, when a match against bots may have begun.
+#[test]
+fn a_founder_gets_what_they_ask_for() {
+    for seconds in [0.0, 1.0, 5.0] {
+        let mut g = Game::new(config(3), 1);
+        g.run(seconds);
+        let began = g.phase();
+        let host = g.ids[0];
+        set(&mut g, |s| {
+            (s.mode, s.teams, s.bot_fill) = (Mode::Stock, 3, 0);
+            s.maps = vec!["tilt".into()];
+        })
+        .unwrap();
+        for team in [2, 2, 1] {
+            g.room.handle_msg(
+                host,
+                ClientMsg::AddBot { level: BotLevel::Beginner, team: Some(team) },
+            );
+        }
+        g.tick();
+        g.until(Phase::Playing);
+        assert_eq!((g.room.setup().mode, g.room.phase().round), (Mode::Stock, 1), "{began:?}");
+        assert_eq!(g.room.sim().map().def.name, "Tilt");
+        let mut teams: Vec<_> = g.room.roster().filter(|r| r.bot).map(|r| r.team).collect();
+        teams.sort();
+        assert_eq!(teams, [Some(1), Some(2), Some(2)], "{began:?}");
+        let ended = |e: &GameEvent| matches!(e, GameEvent::MatchEnded { .. });
+        assert_eq!(g.seen(host, ended), 0, "{began:?}");
+    }
+}
+
+/// While a match is waiting for somebody to return, a change that ends it must tell so.
+#[test]
+fn a_held_match_can_be_dropped() {
+    let mut g = Game::new(config(0), 2);
+    g.finish_round(None);
+    g.until(Phase::Playing);
+    g.room.leave(g.ids[1]);
+    g.until(Phase::Warmup);
+    let host = g.ids[0];
+    let last = |g: &Game| {
+        let mut phases = g.log[&host].iter().filter_map(|e| match e {
+            GameEvent::PhaseChanged(p) => Some(p.round),
+            _ => None,
+        });
+        phases.next_back()
+    };
+    g.tick();
+    assert_eq!((g.room.phase().round, last(&g)), (2, Some(2)));
+    set(&mut g, |s| s.mode = Mode::Stock).unwrap();
+    g.tick();
+    assert_eq!((g.room.phase().round, last(&g)), (0, Some(0)));
 }
 
 /// `MapChanged`, then `RoundSetup`, then whatever else, then everybody's `Spawned`.

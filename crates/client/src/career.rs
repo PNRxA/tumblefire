@@ -26,6 +26,9 @@ pub struct Career {
     save_in: Option<f64>,
     recorder: Recorder,
     mode: Mode,
+    mutators: Mutators,
+    /// Whether the map is one that comes with the game.
+    known_map: bool,
     /// What happens now counts.
     counts: bool,
     online: bool,
@@ -68,7 +71,12 @@ impl Career {
     pub fn prepare(&mut self, target: &Target, seed: u64) -> Option<RoomConfig> {
         self.leave();
         self.online = matches!(target, Target::Server { .. });
-        self.counts = matches!(target, Target::Server { .. } | Target::Offline);
+        self.counts = match target {
+            Target::Server { .. } | Target::Offline => true,
+            // These are counted apart, like all matches on such maps.
+            Target::Map { test, .. } => !test,
+            _ => false,
+        };
         match target {
             Target::Tutorial => {
                 self.tutorial = Some(Tutorial::default());
@@ -87,7 +95,8 @@ impl Career {
 
     /// `Welcome` arrived, again perhaps.
     pub fn welcome(&mut self, w: &Welcome) {
-        self.mode = w.setup.mode;
+        (self.mode, self.mutators) = (w.setup.mode, w.setup.mutators);
+        self.known_map = comes_with_the_game(&w.map.def);
         self.recorder.resync();
     }
 
@@ -105,7 +114,10 @@ impl Career {
         let extra = &mut shared.extra;
         for event in events {
             match event {
-                GameEvent::RoundSetup(setup) => self.mode = setup.mode,
+                GameEvent::RoundSetup(setup) => {
+                    (self.mode, self.mutators) = (setup.mode, setup.mutators);
+                }
+                GameEvent::MapChanged(map) => self.known_map = comes_with_the_game(&map.def),
                 GameEvent::MatchReset => extra.summaries.clear(),
                 _ => {}
             }
@@ -154,6 +166,7 @@ impl Career {
             map: &map,
             mode: self.mode,
             points_to_win: hud.room.points_to_win,
+            fair: self.known_map && !self.mutators.contains(Mutators::ONE_HIT),
             online: self.online,
             now,
         };
@@ -237,5 +250,30 @@ impl Career {
         *book = new;
         self.save(book);
         "Done: everybody has the stats from the copy.".into()
+    }
+}
+
+/// Not going by the name, which anybody can give to their own.
+fn comes_with_the_game(map: &MapDef) -> bool {
+    maps::all().iter().any(|m| m == map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tumblefire_core::room::Room;
+
+    #[test]
+    fn knows_maps_that_were_sent() {
+        for map in maps::all() {
+            let mut room = Room::new(RoomConfig { maps: vec![map.clone()], ..Default::default() });
+            let id = room.join("H", PlayerLook::default()).unwrap();
+            let bytes = encode(&ServerMsg::Welcome(Box::new(room.welcome_for(id))));
+            let Ok(ServerMsg::Welcome(w)) = decode(&bytes) else { panic!("no welcome") };
+            assert!(comes_with_the_game(&w.map.def), "{}", map.name);
+            let mut fake = map;
+            fake.statics.pop();
+            assert!(!comes_with_the_game(&fake));
+        }
     }
 }

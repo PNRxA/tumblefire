@@ -745,3 +745,30 @@ impl Sim {
 fn reflect(v: Vec2, normal: Vec2) -> Vec2 {
     v - normal * (2.0 * v.dot(normal).min(0.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::maps;
+    use crate::math::vec2;
+    use crate::protocol::SpawnKind;
+
+    /// Clients number the bullets they predict from there on.
+    #[test]
+    fn numbers_of_bullets_stay_clear_of_those_of_clients() {
+        let mut sim = Sim::new(maps::all().remove(0), 1);
+        sim.next_bullet = FIRST_CLIENT_BULLET - 20;
+        let stats = Stats { fire_interval: 0.05, magazine: 60, ..Default::default() };
+        sim.add_blob(0, stats);
+        let at = sim.map().def.spawns[0];
+        sim.spawn_blob(0, at, 0, SpawnKind::RoundStart);
+        let mut seen = std::collections::BTreeSet::new();
+        for tick in 0..400 {
+            sim.set_input(0, InputFrame::new(tick, 0.0, at + vec2(1.0, -9.0), Buttons::FIRE));
+            sim.step();
+            seen.extend(sim.bullets().keys().copied());
+        }
+        assert!(seen.contains(&(FIRST_CLIENT_BULLET - 1)) && seen.contains(&0), "{seen:?}");
+        assert!(seen.iter().all(|&id| id < FIRST_CLIENT_BULLET), "{seen:?}");
+    }
+}

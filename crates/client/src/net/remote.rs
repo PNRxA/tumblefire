@@ -17,6 +17,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_SLICE: Duration = Duration::from_millis(2);
 /// Snapshots arrive all the time, so this much silence means the connection is gone.
 const SILENCE_LIMIT: Duration = Duration::from_secs(8);
+/// How long the server gets to finish its sentence when we leave.
+const GOODBYE_LIMIT: Duration = Duration::from_secs(1);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_PORT: u16 = 7777;
 
@@ -212,6 +214,20 @@ fn pump(
                     // The game let go of us.
                     let _ = ws.close(None);
                     let _ = ws.flush();
+                    // Hanging up on somebody who is still talking resets the connection, and then
+                    // our goodbye may never be read.
+                    let enough = Instant::now() + GOODBYE_LIMIT;
+                    while Instant::now() < enough {
+                        match ws.read() {
+                            Err(tungstenite::Error::Io(e))
+                                if matches!(
+                                    e.kind(),
+                                    ErrorKind::WouldBlock | ErrorKind::TimedOut
+                                ) => {}
+                            Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
                     return Ok(());
                 }
             }

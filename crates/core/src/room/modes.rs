@@ -323,20 +323,21 @@ impl Room {
         let states = self.sim.prop_states();
         let defs = self.sim.props();
         let props = || states.iter().filter_map(|s| Some((*s, &*defs.get(&s.id)?.def)));
-        // Hazards move. Half of the time all doors are open and all blocks broken, so that the hill
-        // is on neither.
+        // Hazards move. Half of the time all doors are open, all blocks broken and all that can
+        // crumble has done so, so that the hill is on none of them.
         let plates = map.def.plates.iter().enumerate();
         let open: Vec<PlateState> =
             plates.map(|(i, p)| PlateState { index: i as u8, down: 60, open: p.whole() }).collect();
         let blocks = map.def.statics.iter().enumerate().filter(|(_, s)| s.brick.is_some());
         let broken: Vec<BrickState> =
             blocks.map(|(i, _)| BrickState { index: i as u16, hp: 0.0.into(), ticks: 0 }).collect();
+        let weak = map.def.statics.iter().enumerate().filter(|(_, s)| s.crumble.is_some());
+        let fallen: Vec<CrumbleState> =
+            weak.map(|(i, _)| CrumbleState { index: i as u16, gone: true, ticks: 60 }).collect();
         let arenas: Vec<Arena> = (0..12)
             .map(|i| {
                 let arena = Arena::new(map, map.started + i * 45, 0.0, &[], &[], props());
-                let (open, broken) =
-                    if i % 2 == 1 { (&open[..], &broken[..]) } else { (&[][..], &[][..]) };
-                arena.with_state(&[], open, broken)
+                if i % 2 == 1 { arena.with_state(&fallen, &open, &broken) } else { arena }
             })
             .collect();
         let spots = hill_spots(&arenas, HILL_HALF);

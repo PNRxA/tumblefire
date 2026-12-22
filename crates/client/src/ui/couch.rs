@@ -279,13 +279,13 @@ fn catch_up(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, o: &Offer, col
 
 /// How the screen is divided among those who choose: with up to two, they get proper cards; with
 /// more, wide tiles below each other, which can be read from a couch.
-struct Layout {
-    columns: Vec<Rect2>,
+pub struct Layout {
+    pub columns: Vec<Rect2>,
     tiles: bool,
 }
 
 impl Layout {
-    fn new(n: usize) -> Self {
+    pub fn new(n: usize) -> Self {
         let (w, gap) = match n {
             0 | 1 => (1240.0, 0.0),
             2 => (916.0, 28.0),
@@ -316,6 +316,22 @@ impl Layout {
         let k = ((step - 14.0) / cards::CARD.x).min(1.08);
         let mid = c.position + v2(12.0 + step * (i + 0.5), 80.0 + (c.size.y - 96.0) / 2.0);
         Rect2::new(mid - cards::CARD * k / 2.0, cards::CARD * k)
+    }
+}
+
+/// Where on the screen the menu of one player goes, which is as wide as a panel: above their
+/// panel, but not in front of cards that others choose from.
+pub fn menu_x(hud: Option<&HudState>, slot: usize) -> f32 {
+    let usual = panel_rect(slot).position.x;
+    let Some(hud) = hud.filter(|h| h.picking_fullscreen()) else { return usual };
+    let pickers = hud.local_pickers();
+    let columns = Layout::new(pickers.len()).columns;
+    match pickers.iter().position(|l| l.slot == slot) {
+        Some(own) => columns[own].center().x - panel_rect(slot).size.x / 2.0,
+        // Next to a single column there is room.
+        None if columns.len() == 1 && slot * 2 < SEATS => panel_rect(0).position.x,
+        None if columns.len() == 1 => panel_rect(SEATS - 1).position.x,
+        None => usual,
     }
 }
 

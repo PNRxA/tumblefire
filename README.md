@@ -12,6 +12,9 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
   table and upside-down space stations.
 - **Four modes**: last blob standing, king of the hill, hot potato and stock, each for everybody on
   their own or in teams, with ten twists from low gravity to one hit.
+- **Build your own maps** in the workshop, with everything the built-in ones have. Try them on the
+  spot, share them as a line of text or a file, or open a room online with one: everybody who
+  joins gets it by themselves.
 - **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
   seats and make room when people arrive.
 - **Up to four on one couch**, with a gamepad each (or one of you on mouse and keyboard), offline
@@ -77,6 +80,9 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
   fight if you like.
 - **Disconnected?** Come back to the same room within 90 seconds and you have your score and cards
   again. If you left in the middle of a round, you wait for the next one.
+- **Statistics and unlocks**: what you play against nobody but beginner bots, to fewer than three
+  points, with one hit being enough, or on maps from the workshop is "just for fun". It is counted
+  apart and unlocks nothing.
 - **Bots** fill rooms up to three players by default. The host of a room changes that in the pause
   menu, down to none.
 

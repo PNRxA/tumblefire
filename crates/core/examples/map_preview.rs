@@ -1,9 +1,12 @@
 //! Draws every map as an SVG, after letting its physics settle for a moment.
 //!
-//! `cargo run -p tumblefire-core --example map_preview -- <out_dir> [seconds]`
+//! `cargo run -p tumblefire-core --example map_preview -- <out_dir> [seconds] [hills]`
+//!
+//! With `hills`, also where King of the Hill may put its hill.
 
 use std::fmt::Write;
 use tumblefire_core::protocol::*;
+use tumblefire_core::room::{Room, RoomConfig, Timing};
 use tumblefire_core::sim::Sim;
 use tumblefire_core::{TICK_RATE, Vec2, maps};
 
@@ -11,17 +14,46 @@ fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let out = args.next().unwrap_or_else(|| "map_previews".into());
     let seconds: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let hills = args.next().is_some_and(|a| a == "hills");
     std::fs::create_dir_all(&out)?;
     for map in maps::all() {
+        let hills = if hills { hills_of(&map) } else { vec![] };
         let mut sim = Sim::new(map, 1);
         for _ in 0..(seconds * TICK_RATE as f32) as u32 {
             sim.step();
         }
         let file = format!("{out}/{}.svg", sim.map().def.name.to_lowercase().replace(' ', "_"));
-        std::fs::write(&file, draw(&sim))?;
+        std::fs::write(&file, draw(&sim, &hills))?;
         println!("{file}");
+        for hill in hills {
+            println!("    hill at {:.2} {:.2}", hill.feet().x, hill.feet().y);
+        }
     }
     Ok(())
+}
+
+/// The different places in 24 tries.
+fn hills_of(map: &MapDef) -> Vec<HillZone> {
+    let mut all: Vec<HillZone> = vec![];
+    for seed in 0..24 {
+        let timing = Timing { warmup_grace: 0.0, ..Default::default() };
+        let (mode, maps) = (Mode::KingOfTheHill, vec![map.clone()]);
+        let config = RoomConfig {
+            mode,
+            maps,
+            seed,
+            timing,
+            attract: true,
+            bot_fill: 2,
+            ..Default::default()
+        };
+        let mut room = Room::new(config);
+        while room.setup().hill.is_none() {
+            room.tick();
+        }
+        all.extend(room.setup().hill.filter(|h| !all.contains(h)));
+    }
+    all
 }
 
 fn shape(svg: &mut String, shape: &Shape, pos: Vec2, rot: f32, style: &str) {
@@ -46,7 +78,7 @@ fn shape(svg: &mut String, shape: &Shape, pos: Vec2, rot: f32, style: &str) {
     };
 }
 
-fn draw(sim: &Sim) -> String {
+fn draw(sim: &Sim, hills: &[HillZone]) -> String {
     let map = &sim.map().def;
     let time = sim.map().time_at(sim.tick() as f64);
     let (sky, ground) = match map.theme {
@@ -214,6 +246,11 @@ fn draw(sim: &Sim) -> String {
             x = s.x,
             y = s.y
         );
+    }
+    for h in hills {
+        let style = "fill='#ff0' fill-opacity='.12' stroke='#ff0' stroke-width='.05'";
+        shape(&mut svg, &Shape::Box { half: h.half }, h.pos, 0.0, style);
+        shape(&mut svg, &Shape::Ball { radius: 0.12 }, h.feet(), 0.0, "fill='#ff0'");
     }
     let safe = map.safe_half_size(1.0);
     let _ = writeln!(

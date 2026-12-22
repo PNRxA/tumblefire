@@ -218,6 +218,8 @@ impl Session {
         }
     }
     pub fn shut_down(&mut self) {
+        // All at once, since each of them may take a moment.
+        self.links.iter_mut().for_each(|l| l.net.send(ClientMsg::Leave));
         self.links.iter_mut().for_each(|l| l.net.shut_down());
     }
 

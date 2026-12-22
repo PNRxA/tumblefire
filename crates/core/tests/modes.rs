@@ -103,7 +103,7 @@ fn every_map_has_a_hill() {
     for map in maps::all() {
         let name = map.name.clone();
         let mut spots = BTreeSet::new();
-        for seed in 0..4 {
+        for seed in 0..8 {
             let maps = vec![map.clone()];
             let config = RoomConfig { maps, seed, ..mode(Mode::KingOfTheHill, 0, 4) };
             let mut g = Game::new(config, 1);
@@ -123,7 +123,7 @@ fn every_map_has_a_hill() {
                 let Shape::Box { half } = s.shape else { continue };
                 let d = under - s.pos;
                 let on = d.x.abs() < half.x && d.y.abs() < half.y;
-                let shaky = s.brick.is_some() || doors.contains(&(i as u16));
+                let shaky = s.brick.is_some() || s.crumble.is_some() || doors.contains(&(i as u16));
                 assert!(!(on && shaky), "{name}: the hill is on platform {i}");
             }
         }

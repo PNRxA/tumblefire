@@ -403,6 +403,10 @@ impl HudState {
         let listed = |l: &&Local| self.pickers.iter().any(|p| p.id == l.id);
         self.locals.iter().filter(|l| self.is_full(l) || listed(l)).collect()
     }
+    /// Whether somebody here other than this player still has to choose.
+    pub fn others_pick(&self, slot: usize) -> bool {
+        self.locals.iter().any(|l| l.slot != slot && self.is_full(l))
+    }
     /// Whether to show who is still choosing (nobody here is).
     pub fn waiting_for_picks(&self) -> bool {
         self.phase.phase == Phase::CardPick
@@ -1306,6 +1310,32 @@ mod tests {
         let mut h = hud(phase);
         h.set_locals([(0, 1), (2, 3)].into_iter());
         h
+    }
+
+    #[test]
+    fn menus_leave_the_cards_of_others_alone() {
+        use crate::couch::SEATS;
+        use crate::ui::couch::{Layout, menu_x, panel_rect};
+        for n in 1..=SEATS {
+            let mut h = hud(Phase::RoundEnd);
+            h.set_locals((0..SEATS).map(|slot| (slot, slot as u8 + 1)));
+            assert!((0..SEATS).all(|s| menu_x(Some(&h), s) == panel_rect(s).position.x));
+            h.apply(&phase(Phase::CardPick, 2));
+            for slot in 0..n {
+                h.apply_private(slot, &offer(7, false, 0));
+            }
+            assert_eq!((h.others_pick(0), h.others_pick(SEATS - 1)), (n > 1, true));
+            // Others who open a menu do without it when there is no room for it.
+            for slot in (0..SEATS).filter(|&s| s < n || n == 1) {
+                let x = menu_x(Some(&h), slot);
+                let end = x + panel_rect(slot).size.x;
+                assert!(x >= 0.0 && end <= 1920.0);
+                for (i, c) in Layout::new(n).columns.iter().enumerate() {
+                    let apart = end <= c.position.x || x >= c.end().x;
+                    assert!(apart || i == slot, "{n}: {slot} hides {i}");
+                }
+            }
+        }
     }
 
     #[test]

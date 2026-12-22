@@ -17,6 +17,8 @@ pub struct Scene<'a> {
     pub map: &'a str,
     pub mode: Mode,
     pub points_to_win: u8,
+    /// Played on a map that everybody has, and without anything that makes knock-outs a gift.
+    pub fair: bool,
     pub online: bool,
     /// Seconds since 1970.
     pub now: u64,
@@ -57,6 +59,8 @@ struct Round {
 #[derive(Clone, Default)]
 struct Play {
     sums: Totals,
+    /// Of the rounds, how many were [`casual`].
+    casual: u32,
     round: Option<Round>,
     /// A rival needed only one more round.
     cornered: bool,
@@ -113,6 +117,9 @@ impl Recorder {
                 }
                 GameEvent::CardPicked { id, card, .. } => {
                     for &(slot, _) in scene.locals.iter().filter(|l| l.1 == *id) {
+                        if scene.roster.get(id).is_some_and(|me| casual(scene, me)) {
+                            continue;
+                        }
                         book.seats[slot].cards.entry(card.0).or_default().picked += 1;
                     }
                 }
@@ -181,8 +188,10 @@ impl Recorder {
                 }
             }
         };
-        let feat = |record: &mut Record, name: &str| {
-            *record.feats.entry(name.into()).or_default() += 1;
+        let feat = |id: &PlayerId, record: &mut Record, name: &str| {
+            if scene.roster.get(id).is_some_and(|me| !casual(scene, me)) {
+                *record.feats.entry(name.into()).or_default() += 1;
+            }
         };
         // Hurting one's own team is nothing to be proud of.
         let foe = |a: &PlayerId, b: &PlayerId| match (scene.roster.get(a), scene.roster.get(b)) {
@@ -213,9 +222,11 @@ impl Recorder {
                 }
             }
             GameEvent::Jumped { id, kind: JumpKind::Wall, .. } => {
-                mine(id, &mut |_, record| feat(record, "wall_jumps"));
+                mine(id, &mut |_, record| feat(id, record, "wall_jumps"));
             }
-            GameEvent::PulseUsed { id, .. } => mine(id, &mut |_, record| feat(record, "pulses")),
+            GameEvent::PulseUsed { id, .. } => {
+                mine(id, &mut |_, record| feat(id, record, "pulses"))
+            }
             _ => {}
         }
     }
@@ -234,7 +245,8 @@ impl Recorder {
         sums.rounds = 1;
         sums.round_wins = won as u32;
         play.sums.add(&sums);
-        if easy(scene, me) {
+        if casual(scene, me) {
+            play.casual += 1;
             record.easy.add(&sums);
             return;
         }
@@ -302,7 +314,9 @@ impl Recorder {
         if play.sums.rounds == 0 {
             return; // Has not taken part.
         }
-        let (won, easy) = (place == 0, easy(scene, me));
+        // Not just by how it ended: the others may have been replaced, and the rules changed.
+        let short = scene.points_to_win < FAIR_POINTS;
+        let (won, easy) = (place == 0, short || play.casual * 2 > play.sums.rounds);
         let outcome = Totals { matches: 1, wins: won as u32, ..Default::default() };
         play.sums.add(&outcome);
         let mut broken = vec![];
@@ -365,7 +379,7 @@ impl Recorder {
         };
         news.push((slot, News::MatchOver(Box::new(summary))));
         // In case the next one begins without a `MatchReset`.
-        play.sums = Totals::default();
+        (play.sums, play.casual) = Default::default();
     }
 }
 
@@ -378,10 +392,17 @@ fn foes(a: &RosterEntry, b: &RosterEntry) -> bool {
     a.id != b.id && !b.spectator && (a.team.is_none() || a.team != b.team)
 }
 
-/// Nobody but beginners to beat.
-fn easy(scene: &Scene, me: &RosterEntry) -> bool {
+/// A match for fewer points is over before it has begun.
+const FAIR_POINTS: u8 = 3;
+
+/// Whether a round is only for fun: it is counted apart, and unlocks nothing. That is so when there
+/// is nobody but beginner bots to beat, when the match takes fewer than [`FAIR_POINTS`], when one
+/// hit is enough, and on maps from the workshop, which can be made to win by themselves. (Cards one
+/// has been offered are known from then on, wherever that was.)
+fn casual(scene: &Scene, me: &RosterEntry) -> bool {
     let mut foes = scene.roster.values().filter(|r| foes(me, r)).peekable();
-    foes.peek().is_some() && foes.all(|r| r.bot_level == Some(BotLevel::Beginner))
+    let easy = foes.peek().is_some() && foes.all(|r| r.bot_level == Some(BotLevel::Beginner));
+    easy || !scene.fair || scene.points_to_win < FAIR_POINTS
 }
 
 #[cfg(test)]
@@ -398,6 +419,8 @@ mod tests {
         roster: BTreeMap<PlayerId, RosterEntry>,
         states: Vec<PlayerState>,
         mode: Mode,
+        points: u8,
+        fair: bool,
     }
 
     fn at() -> (QVec, QAngle) {
@@ -438,7 +461,15 @@ mod tests {
             let bot = roster.get_mut(&3).unwrap();
             (bot.bot, bot.bot_level) = (true, Some(level));
             let (rec, book) = Default::default();
-            Self { rec, book, roster, states: vec![], mode: Mode::LastStanding }
+            Self {
+                rec,
+                book,
+                roster,
+                states: vec![],
+                mode: Mode::LastStanding,
+                points: 3,
+                fair: true,
+            }
         }
         fn play(&mut self, seats: usize, events: &[GameEvent], dt: f64) -> Vec<(usize, News)> {
             let scene = Scene {
@@ -447,7 +478,8 @@ mod tests {
                 states: &self.states,
                 map: "somewhere",
                 mode: self.mode,
-                points_to_win: 3,
+                points_to_win: self.points,
+                fair: self.fair,
                 online: false,
                 now: 1000,
             };
@@ -521,6 +553,33 @@ mod tests {
         assert_eq!((a.easy.wins, a.easy.kills, a.easy.round_wins), (1, 1, 1));
         assert!(a.unlocked.is_empty() && a.maps.is_empty() && a.streak == 0);
         assert!(a.recent[0].easy);
+    }
+
+    #[test]
+    fn matches_that_win_themselves_unlock_nothing() {
+        for (points, fair, ranked) in
+            [(3, true, true), (2, true, false), (1, true, false), (5, false, false)]
+        {
+            let mut t = Table::new(BotLevel::Expert);
+            (t.points, t.fair) = (points, fair);
+            t.play(1, &[phase(Phase::Playing)], 0.0);
+            let (pos, _) = at();
+            let pulse = GameEvent::PulseUsed { id: 1, pos, radius: QLen::from(1.0) };
+            t.play(1, &[pulse, died(3, Some(1)), died(2, Some(1))], 2.0);
+            let picked = GameEvent::CardPicked { id: 1, card: CardId(4), auto: false };
+            t.play(1, &[phase(Phase::RoundEnd), round_end(1, &[]), picked], 0.0);
+            // A map of one's own for all but the last round does not help.
+            t.fair = true;
+            t.play(1, &[phase(Phase::MatchEnd), match_end(&[1, 2, 3])], 0.0);
+            let a = &t.book.seats[0];
+            assert_eq!((a.ranked.wins, a.easy.wins), (ranked as u32, !ranked as u32));
+            assert_eq!(a.unlocked.is_empty(), !ranked);
+            assert_eq!(
+                (a.feat("pulses"), a.card(CardId(4)).picked),
+                (ranked as u32, ranked as u32)
+            );
+            assert_eq!(a.recent[0].easy, !ranked, "it is remembered anyway");
+        }
     }
 
     #[test]
@@ -609,6 +668,7 @@ mod tests {
                 map: "x",
                 mode: Mode::LastStanding,
                 points_to_win: view.room.points_to_win,
+                fair: true,
                 online: false,
                 now: 0,
             };
