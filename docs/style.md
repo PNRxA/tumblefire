@@ -24,7 +24,8 @@ Everything is drawn in Rust (`crates/client/src`), into triangle meshes, plus a 
 | `style/finish.rs` | materials; `Billboard`, which prints the scenery on a wall; `Finish`, the last pass; `Damage` |
 | `ui/kit.rs`, `ui/kit/sheets.rs` | the interface: `Pen` and its panels, notes, tabs, rows, bars, tooltips; `button`, `slider`, `toggle` |
 | `ui/cards.rs` | cards: `front`, `back`, and the smaller `slip`, `row`, `tile`, `chip` |
-| `arena/slab.rs`, `arena/signs.rs` | platforms; lettering on concrete and tags on the wall |
+| `arena/slab.rs`, `arena/signs.rs` | platforms; lettering on concrete |
+| `arena/dressing.rs` | what each theme hangs on its wall, writes on it and lets grow on its platforms, and what floats in its air |
 
 ## Rules of thumb
 
@@ -104,3 +105,16 @@ Look at it: `scripts/screenshot.sh`, with `--screen=`, `--demo=` and `--fx-demo=
 [development.md](development.md)). `--net-debug` logs draw calls, triangles and how long a frame
 takes. Shader errors only show up in the log. On a slow machine, count CPU time instead of frames:
 Godot's `--fixed-fps 30 --quit-after 200` makes two runs comparable.
+
+## What it costs
+
+A frame of a fight must stay about as cheap as it was before all this. So:
+
+- What moves slowly is printed seldom: the wall six times a second (`Billboard`), the strip with the
+  players ten times (`ui/kit/still.rs`). Anything on the wall is free until the next print.
+- Props and moving platforms keep their meshes (`Flock` in `arena/layers.rs`) and are only uploaded
+  again when they look different. Their dots move along with them, too.
+- Reading the screen in a shader costs as much as a good part of the arena. The damage does it only in
+  the strips that slip; the grain never does.
+- Tinted areas (water, zones, light) go to the `dots` and `wash` layers, where the opacity of a vertex
+  is the size of the dots.
