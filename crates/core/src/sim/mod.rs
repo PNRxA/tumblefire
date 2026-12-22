@@ -216,6 +216,16 @@ impl Sim {
         Some(blob.body.map_or(blob.last_pos, |b| self.world.bodies[b].translation().into()))
     }
 
+    /// How much the last step had to deal with: bodies that are awake, pairs of things that are
+    /// close to each other, bullets and gadgets. The time a step takes follows from this, but
+    /// unlike that it is the same on every machine, however busy.
+    pub fn workload(&self) -> usize {
+        self.world.active_bodies().count()
+            + self.world.contact_pairs().count()
+            + self.bullets.len()
+            + self.gadgets.len()
+    }
+
     /// Advances one fixed step.
     pub fn step(&mut self) {
         self.tick += 1;

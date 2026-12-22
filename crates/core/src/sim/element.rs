@@ -3,6 +3,7 @@
 //! part of the snapshot.
 
 use super::*;
+use crate::math;
 use rapier2d::parry::query;
 
 /// Upwards push on something fully under water, as a multiple of its weight.
@@ -136,7 +137,7 @@ impl Sim {
                 // Long things float lying down.
                 let quarter = if half.x > half.y { 0.0 } else { std::f32::consts::FRAC_PI_2 };
                 let tilt = body.rotation().angle() + quarter;
-                spin -= (2.0 * tilt).sin() * RIGHTING * a.water.min(0.5) * DT;
+                spin -= math::sin(2.0 * tilt) * RIGHTING * a.water.min(0.5) * DT;
             }
             body.set_angvel(spin, true);
         }

@@ -349,7 +349,7 @@ impl Sim {
             b.vel = b.vel * (1.0 + b.stats.accelerate * DT);
         }
         if b.stats.wobble > 0.0 {
-            let turn = b.stats.wobble * (b.age as f32 * DT * WOBBLE_RATE).cos();
+            let turn = b.stats.wobble * crate::math::cos(b.age as f32 * DT * WOBBLE_RATE);
             b.vel = b.vel.rotated(turn * DT);
         }
         if b.stats.homing <= 0.0 {

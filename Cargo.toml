@@ -11,7 +11,9 @@ publish = false
 tumblefire-core = { path = "crates/core" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
-rapier2d = "0.36"
+# Without this feature it computes angles with the C library, which differs between systems.
+rapier2d = { version = "0.36", features = ["enhanced-determinism"] }
+libm = "0.2"
 miniz_oxide = "0.8"
 bitflags = { version = "2", features = ["serde"] }
 rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "thread_rng"] }

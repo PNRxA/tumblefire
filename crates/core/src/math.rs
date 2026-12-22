@@ -1,6 +1,26 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, AddAssign, Mul, Neg, Sub};
 
+// The standard library leaves these to the C library of the system, and each of those rounds a
+// little differently (even two versions of the same one do). Clients have to get what the server
+// gets, bit for bit, so everything in this crate uses these instead: see `clippy.toml`. What is
+// not here (`+ - * / %`, `sqrt`, rounding) is exact everywhere.
+pub fn sin(a: f32) -> f32 {
+    libm::sinf(a)
+}
+pub fn cos(a: f32) -> f32 {
+    libm::cosf(a)
+}
+pub fn atan2(y: f32, x: f32) -> f32 {
+    libm::atan2f(y, x)
+}
+pub fn ln(x: f32) -> f32 {
+    libm::logf(x)
+}
+pub fn powf(x: f32, y: f32) -> f32 {
+    libm::powf(x, y)
+}
+
 /// Plain 2D vector used in the public API and in map data (full `f32` precision).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec2 {
@@ -16,10 +36,10 @@ impl Vec2 {
     pub const ZERO: Vec2 = vec2(0.0, 0.0);
 
     pub fn from_angle(a: f32) -> Self {
-        vec2(a.cos(), a.sin())
+        vec2(cos(a), sin(a))
     }
     pub fn angle(self) -> f32 {
-        self.y.atan2(self.x)
+        atan2(self.y, self.x)
     }
     pub fn dot(self, o: Self) -> f32 {
         self.x * o.x + self.y * o.y
@@ -36,7 +56,7 @@ impl Vec2 {
         if l > 1e-5 && l.is_finite() { self * (1.0 / l) } else { fallback }
     }
     pub fn rotated(self, a: f32) -> Self {
-        let (s, c) = a.sin_cos();
+        let (s, c) = (sin(a), cos(a));
         vec2(self.x * c - self.y * s, self.x * s + self.y * c)
     }
     pub fn lerp(self, o: Self, t: f32) -> Self {

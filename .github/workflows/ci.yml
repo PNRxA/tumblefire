@@ -32,4 +32,5 @@ jobs:
       - run: scripts/version.sh --check
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # All failures at once, not just those of the first crate that has some.
+      - run: cargo test --workspace --locked --no-fail-fast

@@ -191,6 +191,11 @@ thread_local! {
     static MESHES: RefCell<Meshes> = RefCell::default();
 }
 
+/// Forgets what cannot be dropped any more once the engine has shut down.
+pub fn release() {
+    MESHES.take();
+}
+
 impl Mesh {
     /// Things that change their size every frame must not fill the memory.
     const KEPT: usize = 600;

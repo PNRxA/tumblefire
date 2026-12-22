@@ -21,6 +21,11 @@ server uses exactly one input per tick, from a small queue (`room/inputs.rs`), w
 this exact. Anything new that moves a blob must be in `Sim::step`, and if it has a memory, in
 `OwnState`; `cargo test -p tumblefire-client feel` notices if it is not.
 
+The server and the client may run on different systems, whose C libraries disagree about the last
+bit of `sin` and the like. So the core gets those from `math.rs`, clippy refuses the ones of the
+standard library there (`crates/core/clippy.toml`), and Rapier is built with
+`enhanced-determinism`.
+
 A player who leaves keeps a ghost in the room (`room/ghosts.rs`) for `Timing::rejoin_grace`, with
 score, statistics and cards. The private token from the first welcome turns it back into a player.
 
