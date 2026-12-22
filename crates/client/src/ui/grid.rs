@@ -40,6 +40,8 @@ pub struct State {
     /// The direction being held, and for how long.
     held: Option<(usize, f32)>,
     dragging: bool,
+    /// Shows the selected one at once.
+    jump: bool,
 }
 
 /// How to draw a cell.
@@ -177,6 +179,10 @@ impl Grid {
             st.count = n;
             st.selected = st.selected.min(n.saturating_sub(1));
             st.repeat(&c, &me, room);
+            if std::mem::take(&mut st.jump) {
+                st.show_selected(room);
+                st.scroll = st.target;
+            }
             let height = n.div_ceil(spec.columns) as f32 * pitch.y - spec.gap + 2.0 * PAD;
             st.target = st.target.min(height - r.size.y).max(0.0);
             let target = st.target;
@@ -230,6 +236,11 @@ impl Grid {
     pub fn rewind(&self) {
         let mut s = self.state.borrow_mut();
         (s.selected, s.target) = (0, 0.0);
+    }
+    /// Something else is in it now, and this is the one that matters.
+    pub fn go_to(&self, i: usize) {
+        let mut s = self.state.borrow_mut();
+        (s.selected, s.target, s.jump) = (i, 0.0, true);
     }
 }
 

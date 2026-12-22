@@ -229,12 +229,12 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         });
         for i in 0..14 {
             let a = i as f32 / 14.0 * TAU + time() * 0.2;
-            let at = v2(500.0, 178.0);
+            let at = v2(500.0, 170.0);
             let (l, r) = (V2::from_angle(a), V2::from_angle(a + TAU / 28.0));
-            pen.poly(&[at, at + l * 128.0, at + r * 128.0], rgb(YELLOW));
+            pen.poly(&[at, at + l * 112.0, at + r * 112.0], rgb(YELLOW));
         }
         let pose = Pose { cheer: Some(time()), ..Default::default() };
-        blob(pen, v2(500.0, 178.0), 66.0, s.mirror(), pose);
+        blob(pen, v2(500.0, 170.0), 62.0, s.mirror(), pose);
         pen.text(Step::Done.title(), v2(500.0, 314.0), display(58.0, rgb(INK)));
         let text = "The rest is practice, luck and cards.";
         pen.text(text, v2(500.0, 370.0), body(28.0, rgb(INK)));

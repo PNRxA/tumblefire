@@ -20,7 +20,8 @@ pub fn panel_rect(slot: usize) -> Rect2 {
     let x = [20.0, 330.0, W - 630.0, W - 320.0][slot.min(SEATS - 1)];
     rect(x, H - 88.0, 300.0, 68.0)
 }
-const CATCH_UP: V2 = v2(300.0, 246.0);
+/// High enough for three lines of effects on each card.
+pub const CATCH_UP: V2 = v2(300.0, 300.0);
 
 /// How visible something on top of the arena should be, given who is behind it.
 fn see_through(hud: &HudState, r: Rect2) -> f32 {
@@ -192,7 +193,7 @@ fn trouble(seat: &super::SeatView) -> Option<(String, String, u32)> {
 
 /// Health, ammunition and pulse, right of the face.
 fn vitals(pen: &mut Pen, r: Rect2, me: &PlayerState) {
-    let (x, y, w) = (r.position.x + 70.0, r.position.y, 168.0);
+    let (x, y, w) = (r.position.x + 70.0, r.position.y, 160.0);
     let share = clamp01(me.hp as f32 / me.max_hp.max(1) as f32);
     let color = if share > 0.55 {
         GREEN

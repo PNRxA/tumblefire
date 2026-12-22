@@ -97,7 +97,13 @@ chequered.
 **The icon of the game** and the splash are in `ui/brand.rs`; `scripts/brand.sh` makes the files.
 
 Look at everything of a kind side by side with `--proof=<sheet>`: hats, faces, moods, patterns,
-small, crowd, trails, pops, poses, icons, chips, fronts, emotes, symbols or brand.
+small, crowd, trails, pops, poses, icons, chips, fronts, tiles, rows, lines, emotes, symbols or
+brand. The four ways to print a card (fronts, tiles, rows, lines) have several pages: `--tab=1` is
+the second. Look through them after changing the words on a card.
+
+**Players come first.** Blobs are in front of explosions, big bullets and the colour of water; only
+small bullets, the dots of water and numbers cross them. Name tags make room for each other. The
+torn strips of the screen spare your own blob, cards, votes and whatever somebody is reading.
 
 ## Checking
 

@@ -94,7 +94,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if let Some(result) = &hud.result {
         pen.shade(0.76 * smooth(result.age as f32 * 3.0));
         match_result(pen, s, hud);
-        toasts(pen, hud);
+        toasts(pen, s, hud);
         talk::log(pen, s, hud);
         talk::menus(pen, s, hud);
         return;
@@ -106,7 +106,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         kill_feed(pen, hud);
     }
     if !(choosing && hud.couch()) {
-        toasts(pen, hud);
+        toasts(pen, s, hud);
         room_chip(pen, s, hud);
         talk::log(pen, s, hud);
     }
@@ -186,7 +186,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     let x = pos.x + 64.0;
     let tag = r.bot as u8 as f32 * 36.0;
     let name = stencil(23.0, rgb(if you { YELLOW } else { PAPER })).left();
-    pen.text_fit(&r.name, v2(x + 4.0, pos.y + 21.0), size.x - 76.0 - tag, name);
+    pen.text_fit(&r.name, v2(x + 4.0, pos.y + 21.0), size.x - 82.0 - tag, name);
     if r.bot {
         let t = rect(area.end().x - 43.0, pos.y + 12.0, 33.0, 17.0);
         pen.fill(t, rgb(PAPER_EDGE));
@@ -253,7 +253,13 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
         let w = pen.width(&name, style) + 66.0;
         // Narrow entries sit close to the edge of the screen.
         let x = spot.x.clamp(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
-        pen.at(v2(x, spot.y + down), 0.0, v2(grow, grow), |pen| {
+        let y = spot.y + down;
+        // Who knocked out whom is news by now.
+        let rows = hud.feed.len() as f32 * 46.0;
+        if rows > 0.0 && x + w / 2.0 > W - 400.0 && y + 22.0 > 133.0 && y - 22.0 < 133.0 + rows {
+            continue;
+        }
+        pen.at(v2(x, y), 0.0, v2(grow, grow), |pen| {
             let r = rect(-w / 2.0, -22.0, w, 44.0);
             pen.note(r, rgb(PAPER));
             cards::chip(pen, reveal.card, v2(-w / 2.0 + 25.0, 0.0), 32.0, 1);
@@ -270,9 +276,13 @@ fn come_and_go(age: f32, left: f32, from: f32) -> (f32, f32) {
 }
 
 fn kill_feed(pen: &mut Pen, hud: &HudState) {
-    for (i, k) in hud.feed.iter().rev().enumerate() {
+    // With a couch, votes are below it.
+    let most = if hud.couch() && hud.social.vote.is_some() { 4 } else { usize::MAX };
+    // The scores of three teams or more reach over there.
+    let top = if hud.settings.teams > 2 { 178.0 } else { 152.0 };
+    for (i, k) in hud.feed.iter().rev().take(most).enumerate() {
         let (dx, alpha) = come_and_go(k.age as f32, 6.0 - k.age as f32, 120.0);
-        let y = 152.0 + i as f32 * 46.0;
+        let y = top + i as f32 * 46.0;
         let style = display(21.0, rgb(PAPER)).left();
         let involved = |w: &Who| hud.is_local(w.id);
         let mine = involved(&k.victim) || k.killer.as_ref().is_some_and(involved);
@@ -318,10 +328,12 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
     }
 }
 
-fn toasts(pen: &mut Pen, hud: &HudState) {
+fn toasts(pen: &mut Pen, s: &Shared, hud: &HudState) {
+    // On the practice range, the numbers are there.
+    let top = if s.extra.range.is_some() { 160.0 + 142.0 * hud.locals.len() as f32 } else { 133.0 };
     for (i, t) in hud.toasts.iter().enumerate() {
         let (dx, alpha) = come_and_go(t.age as f32, (t.life - t.age) as f32, -160.0);
-        let y = 152.0 + i as f32 * 54.0;
+        let y = top + 19.0 + i as f32 * 54.0;
         let text = body(24.0, rgb(PAPER)).left();
         let name = display(24.0, rgb(PAPER)).left();
         let name_w = t.who.as_ref().map_or(0.0, |w| pen.width(&w.name, name) + 8.0);
@@ -676,7 +688,7 @@ fn banner(pen: &mut Pen, hud: &HudState) {
                 let k = 1.0 + 0.03 * (age * 16.0).sin();
                 pen.at(v2(W / 2.0, y - 12.0), -0.025, v2(k, k), |pen| {
                     pen.text("SUDDEN DEATH", V2::ZERO, shout(84.0));
-                    for x in [-370.0, 370.0] {
+                    for x in [-412.0, 412.0] {
                         glyph(pen, "skull", v2(x, 0.0), 44.0, rgb(INK), rgb(INK));
                         glyph(pen, "skull", v2(x, 0.0), 38.0, rgb(PAPER), rgb(INK));
                     }

@@ -394,8 +394,8 @@ impl Finish {
         Self { grain, tape, copies, take: 0, damage: Damage::default(), shown: None }
     }
 
-    /// See [`Damage::update`].
-    pub fn update(&mut self, dt: f32, trauma: f32, cut: bool, doom: bool) {
+    /// See [`Damage::update`]. `keep` are parts of the height of the screen that stay in place.
+    pub fn update(&mut self, dt: f32, trauma: f32, cut: bool, doom: bool, keep: &[(f32, f32)]) {
         let damage = self.damage.update(dt, trauma, cut, doom);
         let now = if calm() { (0.0, true) } else { (damage, false) };
         if self.shown != Some(now) {
@@ -408,18 +408,19 @@ impl Finish {
         let take = (self.damage.time * 24.0) as u32;
         if now.0 > 0.01 && self.take != take {
             self.take = take;
-            self.slip(now.0);
+            self.slip(now.0, keep);
         }
     }
 
     /// Chooses which strips slip, and how far.
-    fn slip(&mut self, damage: f32) {
+    fn slip(&mut self, damage: f32, keep: &[(f32, f32)]) {
         let mut rs = RenderingServer::singleton();
         let item = self.tape.get_canvas_item();
         rs.canvas_item_clear(item);
         let size = self.tape.get_size();
         let mut copies = self.copies.iter();
-        for (y, h, far) in strips(damage, self.take) {
+        let kept = |y: f32, h: f32| keep.iter().any(|k| y < k.1 && y + h > k.0);
+        for (y, h, far) in strips(damage, self.take).filter(|s| !kept(s.0, s.1)) {
             let r = Rect2::new(Vector2::new(0.0, y * size.y), Vector2::new(size.x, h * size.y));
             if let Some(&copy) = copies.next() {
                 // A little more, as reading it blends neighbouring pixels.

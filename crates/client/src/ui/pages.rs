@@ -248,7 +248,7 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
             pen.boxed(all, 24.0, Some(fill), Some(border), None);
             let hop = (time() * 3.0 + slot as f32).sin().abs();
             let pose = Pose { squash: 0.94 + 0.08 * hop, ..Default::default() };
-            blob(pen, v2(mid, 66.0 - hop * 5.0), 27.0, profile.look, pose);
+            blob(pen, v2(mid, 61.0 - hop * 5.0), 25.0, profile.look, pose);
             badge(pen, v2(24.0, 20.0), slot, color, 18.0);
             let ink = rgb(if seat.lost.is_some() { RED } else { QUIET });
             device_glyph(pen, v2(tile.size.x - 25.0, 20.0), 9.5, seat.device, ink);
@@ -373,13 +373,13 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.poster(v2(640.0, 300.0), rgb(if wrong(&s) { BAD_ON_PAPER } else { BLUE }));
         });
         if wrong(&s) {
-            pen.paragraph(&s.reason, v2(0.0, 0.0), 540.0, body(28.0, rgb(BAD_ON_PAPER)));
+            pen.paragraph(&s.reason, v2(0.0, 11.0), 560.0, body(26.0, rgb(BAD_ON_PAPER)));
         } else {
             let hint = "Ask a friend for the code on their screen";
             pen.text(hint, v2(0.0, 6.0), body(30.0, rgb(INK)));
         }
     });
-    let code = line_edit(&root, rect(710.0, 412.0, 500.0, 136.0), "", ROOM_CODE_LEN, 82);
+    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", ROOM_CODE_LEN, 82);
     let mut me = code.clone();
     code.signals().text_changed().connect(move |text: GString| {
         let text = text.to_string();
