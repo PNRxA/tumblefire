@@ -109,6 +109,22 @@ pub struct PropDef {
     pub density: f32,
     /// `None` = indestructible.
     pub hp: Option<f32>,
+    pub material: Material,
+}
+
+/// What a prop is made of: decides friction, bounciness, brittleness and how it should look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Material {
+    #[default]
+    Wood,
+    Metal,
+    Stone,
+    /// Shatters when it hits something hard.
+    Glass,
+    /// Hardly any friction.
+    Ice,
+    /// Bouncy.
+    Rubber,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,9 +212,13 @@ impl MapInstance {
 }
 
 impl MapDef {
-    /// Half extents of the area that is safe during sudden death. Shrinks to nothing at 1.
+    /// What is left of the arena when sudden death has closed it completely.
+    pub const FINAL_HALF_SIZE: Vec2 = Vec2 { x: 3.5, y: 2.5 };
+
+    /// Half extents of the area (centred on the origin) that is safe during sudden death: the
+    /// whole arena at 0, [`MapDef::FINAL_HALF_SIZE`] at 1.
     pub fn safe_half_size(&self, closing: f32) -> Vec2 {
-        self.half_size * (1.0 - closing)
+        self.half_size.lerp(Self::FINAL_HALF_SIZE, closing.clamp(0.0, 1.0))
     }
     /// Whether a blob here has been knocked out of the arena. Flying out of the top is forgiven
     /// for a while, since what goes up comes down.
@@ -244,7 +264,23 @@ impl Shape {
 
 impl PropDef {
     pub fn new(kind: PropKind, shape: Shape, pos: Vec2) -> Self {
-        Self { kind, shape, pos, rot: 0.0, density: 1.0, hp: None }
+        let material = match kind {
+            PropKind::Crate | PropKind::Plank => Material::Wood,
+            PropKind::Barrel
+            | PropKind::ExplosiveBarrel
+            | PropKind::ChainLink
+            | PropKind::Spinner => Material::Metal,
+            PropKind::Boulder => Material::Stone,
+        };
+        Self { kind, shape, pos, rot: 0.0, density: 1.0, hp: None, material }
+    }
+    pub fn material(mut self, material: Material) -> Self {
+        self.material = material;
+        self
+    }
+    pub fn rotated(mut self, rot: f32) -> Self {
+        self.rot = rot;
+        self
     }
     pub fn hp(mut self, hp: f32) -> Self {
         self.hp = Some(hp);

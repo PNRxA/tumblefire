@@ -1,188 +1,504 @@
+use super::blob::Shot;
+use super::damage::{Afflictions, Explosion};
 use super::*;
 use rand::RngExt;
+use rapier2d::parry::query::ShapeCastOptions;
+use rapier2d::parry::shape::Ball;
+use std::sync::Arc;
 
-const LIFETIME_TICKS: u32 = crate::ticks(4.0);
-const DENSITY: f32 = 1.0;
-const DEFLECT_SPEED: f32 = 24.0;
+/// Live bullets in the whole world. Beyond this, the oldest make room for new shots.
+const MAX_BULLETS: usize = 120;
+const DEFLECT_SPEED: f32 = 26.0;
+/// Ticks during which a bullet ignores a body it has just passed through.
+const PIERCE_TICKS: u32 = 14;
+const HOMING_RANGE: f32 = 13.0;
+/// Age at which boomerangs turn around.
+const BOOMERANG_TICKS: u32 = crate::ticks(0.5);
+/// Most that distance can add to damage, share.
+const MAX_DISTANCE_BONUS: f32 = 1.5;
+const MAX_BULLET_DAMAGE: f32 = 600.0;
+/// Bounces off rubber are free, up to a point.
+const RUBBER_BOUNCES: u8 = 8;
+/// Direct hits, blasts and wall bounces one bullet can go through in one step.
+const MAX_HITS_PER_STEP: u32 = 5;
 
+/// Not a rapier body: it sweeps through the world on its own.
 pub struct Bullet {
-    pub(super) body: RigidBodyHandle,
+    pub pos: Vec2,
+    pub vel: Vec2,
     pub owner: PlayerId,
     pub kind: BulletFlags,
     pub radius: f32,
+    /// Of the shooter, at the time of the shot.
+    stats: Arc<Stats>,
     damage: f32,
-    knockback: f32,
     bounces: u8,
+    rubber_bounces: u8,
+    pierce: u8,
+    split: u8,
+    age: u32,
     ticks_left: u32,
-    /// Velocity before the physics step, since a hit has already altered it afterwards.
-    vel: Vec2,
+    travelled: f32,
+    /// Bodies it does not collide with, until the given age.
+    ignore: Vec<(Tag, u32)>,
+    stuck: Option<Stuck>,
+    /// Boomerangs on their way back.
+    returning: bool,
+}
+
+struct Stuck {
+    /// Body it clings to, with the place in that body's local space.
+    anchor: Option<(RigidBodyHandle, Vec2)>,
+    ticks_left: u32,
+}
+
+/// What became of a bullet after a hit.
+enum Fate {
+    Gone,
+    Stuck,
+    /// Continue with the velocity it now has.
+    Flying,
 }
 
 impl Bullet {
-    pub(super) fn state(&self, id: BulletId, world: &PhysicsWorld) -> BulletState {
-        let body = &world.bodies[self.body];
+    pub(super) fn state(&self, id: BulletId) -> BulletState {
         BulletState {
             id,
             owner: self.owner,
             kind: self.kind,
-            pos: Vec2::from(body.translation()).into(),
-            vel: Vec2::from(body.linvel()).into(),
+            pos: self.pos.into(),
+            vel: self.vel.into(),
             radius: self.radius.into(),
         }
+    }
+
+    fn current_damage(&self) -> f32 {
+        let far = (self.stats.distance_damage * self.travelled).min(MAX_DISTANCE_BONUS);
+        (self.damage * (1.0 + far)).min(MAX_BULLET_DAMAGE)
+    }
+
+    /// Forgets that it came from its owner: from now on it can hit them.
+    fn arm(&mut self) {
+        let owner = Tag::Blob(self.owner);
+        self.ignore.retain(|i| i.0 != owner);
     }
 }
 
 impl Sim {
-    /// Spawns the pellets of one trigger pull. Recoil is the caller's business.
-    pub(super) fn shoot(&mut self, owner: PlayerId, pos: Vec2, aim: f32, stats: &Stats) {
-        let muzzle = pos + Vec2::from_angle(aim) * (stats.radius + stats.bullet_radius + 0.05);
-        for _ in 0..stats.pellets {
-            let angle = aim + self.rng.random_range(-1.0..=1.0) * stats.spread;
-            self.spawn_bullet(owner, muzzle, Vec2::from_angle(angle) * stats.bullet_speed, stats);
+    /// Spawns the pellets of one volley. Recoil is the caller's business.
+    pub(super) fn shoot(&mut self, owner: PlayerId, pos: Vec2, aim: f32, shot: &Shot) {
+        let stats = &shot.stats;
+        // Stay smaller than the shooter, or it would touch the floor from the start.
+        let radius = (stats.bullet_radius * shot.size).min(stats.radius * 0.8);
+        let reach = Vec2::from_angle(aim) * (stats.radius + radius + 0.05);
+        // Do not reach through walls.
+        let muzzle = match self.sweep(pos, reach, 1.0, radius, &[Tag::Blob(owner)]) {
+            Some((_, t, _)) => pos + reach * (t - 0.05).max(0.0),
+            None => pos + reach,
+        };
+        let mut kind = stats.bullet_kind;
+        kind.set(BulletFlags::HEAVY, kind.contains(BulletFlags::HEAVY) || shot.size > 1.0);
+        for i in 0..stats.pellets {
+            // Spread the pellets evenly, with some noise, so that shotguns are dependable.
+            let noise = self.rng.random_range(-1.0..=1.0);
+            let slot = match stats.pellets {
+                1 => noise,
+                n => ((i as f32 + 0.5 + noise * 0.4) / n as f32) * 2.0 - 1.0,
+            };
+            let speed = if stats.pellets > 1 { 1.0 + noise * 0.08 } else { 1.0 };
+            let dir = Vec2::from_angle(aim + slot * stats.spread);
+            let bullet = Bullet {
+                pos: muzzle,
+                vel: dir * (stats.bullet_speed * speed),
+                owner,
+                kind,
+                radius,
+                damage: stats.damage * shot.damage,
+                bounces: stats.bounces,
+                rubber_bounces: RUBBER_BOUNCES,
+                pierce: stats.pierce,
+                split: stats.split,
+                age: 0,
+                ticks_left: crate::ticks(stats.bullet_lifetime),
+                travelled: 0.0,
+                ignore: vec![(Tag::Blob(owner), u32::MAX)],
+                stuck: None,
+                returning: false,
+                stats: stats.clone(),
+            };
+            self.insert_bullet(bullet);
         }
         self.events.push(GameEvent::ShotFired {
             id: owner,
             pos: muzzle.into(),
             dir: aim.into(),
-            kind: stats.bullet_kind,
+            kind,
             pellets: stats.pellets,
         });
     }
 
-    fn spawn_bullet(&mut self, owner: PlayerId, pos: Vec2, vel: Vec2, stats: &Stats) {
+    fn insert_bullet(&mut self, bullet: Bullet) {
+        if self.bullets.len() >= MAX_BULLETS
+            && let Some((&oldest, b)) = self.bullets.iter().max_by_key(|(_, b)| b.age)
+        {
+            let pos = b.pos.into();
+            self.bullets.remove(&oldest);
+            self.events.push(GameEvent::BulletExpired { bullet: oldest, pos });
+        }
         while self.bullets.contains_key(&self.next_bullet) {
             self.next_bullet = self.next_bullet.wrapping_add(1);
         }
-        let id = self.next_bullet;
-        self.next_bullet = id.wrapping_add(1);
-        let (body, _) = self.world.insert(
-            RigidBodyBuilder::dynamic()
-                .translation(pos.into())
-                .linvel(vel.into())
-                .gravity_scale(stats.bullet_gravity)
-                .ccd_enabled(true)
-                .can_sleep(false)
-                .user_data(Tag::Bullet(id).pack()),
-            ColliderBuilder::ball(stats.bullet_radius)
-                .density(DENSITY)
-                .friction(0.0)
-                .friction_combine_rule(CoefficientCombineRule::Min)
-                .restitution(1.0)
-                .restitution_combine_rule(CoefficientCombineRule::Max)
-                .collision_groups(layer::bullet())
-                .active_events(ActiveEvents::COLLISION_EVENTS),
-        );
-        let bullet = Bullet {
-            body,
-            owner,
-            kind: stats.bullet_kind,
-            radius: stats.bullet_radius,
-            damage: stats.damage,
-            knockback: stats.knockback,
-            bounces: stats.bounces,
-            ticks_left: LIFETIME_TICKS,
-            vel,
-        };
-        self.bullets.insert(id, bullet);
+        self.bullets.insert(self.next_bullet, bullet);
+        self.next_bullet = self.next_bullet.wrapping_add(1);
     }
 
-    fn remove_bullet(&mut self, id: BulletId) {
-        if let Some(bullet) = self.bullets.remove(&id) {
-            self.world.remove_body(bullet.body);
-        }
-    }
-
-    pub(super) fn deflect_bullet(&mut self, id: BulletId, by: PlayerId, away: Vec2) {
+    /// Turns a bullet around. `reflect` is the pulse owner's bonus and aim, if they have one.
+    pub(super) fn deflect_bullet(
+        &mut self,
+        id: BulletId,
+        by: PlayerId,
+        away: Vec2,
+        reflect: Option<(f32, Vec2)>,
+    ) {
         let Some(bullet) = self.bullets.get_mut(&id) else { return };
+        let (bonus, dir) = reflect.unwrap_or((0.0, away));
         bullet.owner = by;
         bullet.kind |= BulletFlags::DEFLECTED;
-        bullet.vel = away * bullet.vel.length().max(DEFLECT_SPEED);
-        bullet.ticks_left = LIFETIME_TICKS;
-        let body = &mut self.world.bodies[bullet.body];
-        body.set_linvel(bullet.vel.into(), true);
-        let pos = Vec2::from(body.translation()).into();
-        self.events.push(GameEvent::BulletDeflected { bullet: id, by, pos });
+        bullet.damage *= 1.0 + bonus;
+        bullet.vel = dir * bullet.vel.length().max(DEFLECT_SPEED);
+        bullet.ticks_left = crate::ticks(bullet.stats.bullet_lifetime);
+        bullet.age = 0;
+        bullet.returning = false;
+        bullet.stuck = None;
+        // The old owner is fair game now, the new one is safe.
+        bullet.ignore = vec![(Tag::Blob(by), u32::MAX)];
+        self.events.push(GameEvent::BulletDeflected { bullet: id, by, pos: bullet.pos.into() });
     }
 
-    pub(super) fn resolve_bullet_contacts(&mut self, contacts: Vec<Contact>) {
-        for c in contacts {
-            // Orient the contact so that the normal points at the bullet. Colliders of entities
-            // removed earlier in this loop no longer resolve to a tag.
-            let (id, other, normal) = match (self.tag_of(c.a), self.tag_of(c.b)) {
-                (Some(Tag::Bullet(id)), Some(other)) => (id, other, -c.normal),
-                (Some(other), Some(Tag::Bullet(id))) => (id, other, c.normal),
-                _ => continue,
-            };
-            self.bullet_hit(id, other, normal);
+    /// First thing a ball hits on its way: what, when, and the surface normal.
+    fn sweep(
+        &self,
+        pos: Vec2,
+        vel: Vec2,
+        time: f32,
+        radius: f32,
+        ignore: &[Tag],
+    ) -> Option<(ColliderHandle, f32, Vec2)> {
+        let options = ShapeCastOptions {
+            max_time_of_impact: time,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+            ..Default::default()
+        };
+        let bodies = &self.world.bodies;
+        let allowed = |_: ColliderHandle, c: &Collider| {
+            let tag = c.parent().and_then(|b| Tag::unpack(bodies[b].user_data));
+            tag.is_some_and(|t| !ignore.contains(&t))
+        };
+        let filter = QueryFilter::new().groups(layer::bullet()).predicate(&allowed);
+        let (collider, hit) = self.world.cast_shape(
+            &Pose::from_translation(pos.into()),
+            vel.into(),
+            &Ball::new(radius),
+            options,
+            filter,
+        )?;
+        let normal = Vec2::from(hit.normal1).normalize_or(-vel).normalize_or(Vec2::ZERO);
+        Some((collider, hit.time_of_impact, normal))
+    }
+
+    pub(super) fn advance_bullets(&mut self) {
+        let ids: Vec<BulletId> = self.bullets.keys().copied().collect();
+        for id in ids {
+            // Out of the map while it is being worked on; may be evicted by its own fragments.
+            let Some(mut bullet) = self.bullets.remove(&id) else { continue };
+            if self.advance_bullet(id, &mut bullet) {
+                self.bullets.insert(id, bullet);
+            }
         }
     }
 
-    fn bullet_hit(&mut self, id: BulletId, other: Tag, normal: Vec2) {
-        let Some(bullet) = self.bullets.get_mut(&id) else { return };
-        let pos = Vec2::from(self.world.bodies[bullet.body].translation());
-        let dir = bullet.vel.normalize_or(-normal);
-        let normal = normal.normalize_or(-dir);
-        let (owner, damage) = (bullet.owner, bullet.damage);
-        let impulse = Vector::from(dir * bullet.knockback);
+    /// Returns whether the bullet still exists.
+    fn advance_bullet(&mut self, id: BulletId, b: &mut Bullet) -> bool {
+        b.age += 1;
+        b.ticks_left = b.ticks_left.saturating_sub(1);
+        if b.stuck.is_some() {
+            return self.advance_stuck(id, b);
+        }
+        if b.ticks_left == 0 {
+            // Grenades that found nothing to stick to still go off.
+            if b.kind.contains(BulletFlags::STICKY) {
+                self.detonate(id, b, None);
+            } else {
+                self.expire(id, b);
+            }
+            return false;
+        }
 
-        let target = match other {
-            Tag::Static(_) if bullet.bounces > 0 => {
-                bullet.bounces -= 1;
-                if bullet.bounces == 0 {
-                    bullet.kind -= BulletFlags::BOUNCY;
+        self.steer_bullet(b);
+        if b.returning && self.caught(b) {
+            self.expire(id, b);
+            return false;
+        }
+
+        let mut time = DT;
+        for _ in 0..MAX_HITS_PER_STEP {
+            let ignore: Vec<Tag> = b.ignore.iter().filter(|i| i.1 > b.age).map(|i| i.0).collect();
+            let hit = self.sweep(b.pos, b.vel, time, b.radius, &ignore);
+            let flown = hit.map_or(time, |h| h.1.clamp(0.0, time));
+            b.pos += b.vel * flown;
+            b.travelled += b.vel.length() * flown;
+            time -= flown;
+            let Some((collider, _, normal)) = hit else { break };
+            match self.bullet_hit(id, b, collider, normal) {
+                Fate::Gone => return false,
+                Fate::Stuck => return true,
+                Fate::Flying => {}
+            }
+        }
+        if self.map.def.is_out(b.pos) || !(b.pos.x.is_finite() && b.pos.y.is_finite()) {
+            self.expire(id, b);
+            return false;
+        }
+        true
+    }
+
+    /// Gravity, drag, homing and the return of boomerangs.
+    fn steer_bullet(&self, b: &mut Bullet) {
+        let speed = b.vel.length();
+        if b.stats.boomerang && b.age >= BOOMERANG_TICKS && !b.kind.contains(BulletFlags::STICKY) {
+            let home = self.blob_pos(b.owner).filter(|_| self.blobs[&b.owner].alive());
+            if let Some(home) = home {
+                if !b.returning {
+                    b.returning = true;
+                    // It may hit everybody again on the way back.
+                    b.ignore.retain(|i| i.1 == u32::MAX);
                 }
-                self.events.push(GameEvent::BulletBounced {
-                    bullet: id,
-                    pos: pos.into(),
-                    normal: normal.angle().into(),
-                });
+                let wish = (home - b.pos).normalize_or(Vec2::ZERO) * b.stats.bullet_speed;
+                b.vel = b.vel.lerp(wish, 0.12);
                 return;
             }
-            Tag::Static(_) => HitTarget::World,
-            Tag::Blob(p) => HitTarget::Player(p),
-            Tag::Prop(p) => HitTarget::Prop(p),
-            Tag::Bullet(b) => HitTarget::Bullet(b),
-        };
-        self.remove_bullet(id);
-        self.events.push(GameEvent::BulletHit {
-            bullet: id,
-            pos: pos.into(),
-            normal: normal.angle().into(),
-            target,
-            consumed: true,
-        });
-        match target {
-            HitTarget::Player(p) => {
-                if let Some(body) = self.blobs.get(&p).and_then(|b| b.body) {
-                    self.world.bodies[body].apply_impulse(impulse, true);
-                }
-                self.damage_blob(p, damage, Some(owner), DamageKind::Bullet, dir);
-            }
-            HitTarget::Prop(p) => {
-                if let Some(prop) = self.props.get(&p) {
-                    self.world.bodies[prop.body].apply_impulse_at_point(impulse, pos.into(), true);
-                }
-                self.damage_prop(p, damage, Some(owner));
-            }
-            HitTarget::World | HitTarget::Bullet(_) => {}
+        }
+        b.vel.y += GRAVITY * b.stats.bullet_gravity * DT;
+        b.vel = b.vel * (1.0 - b.stats.bullet_drag * DT);
+        if b.stats.homing <= 0.0 {
+            return;
+        }
+        let dir = b.vel.normalize_or(Vec2::ZERO);
+        let target = self
+            .blobs
+            .iter()
+            .filter(|&(&id, blob)| id != b.owner && blob.alive() && blob.shield_ticks == 0)
+            .filter_map(|(&id, _)| self.blob_pos(id))
+            .map(|p| p - b.pos)
+            // Not backwards, or missed bullets would circle for ever.
+            .filter(|d| d.length() < HOMING_RANGE && d.normalize_or(dir).dot(dir) > -0.1)
+            .min_by(|x, y| x.length().total_cmp(&y.length()));
+        if let Some(to) = target {
+            let diff = crate::math::lerp_angle(b.vel.angle(), to.angle(), 1.0) - b.vel.angle();
+            let max = b.stats.homing * DT;
+            let turned = Vec2::from_angle(b.vel.angle() + diff.clamp(-max, max));
+            b.vel = turned * b.vel.length().max(speed);
         }
     }
 
-    /// Ages bullets, drops the old and the lost, and remembers velocities for the next step.
-    pub(super) fn expire_bullets(&mut self) {
-        let mut expired = vec![];
-        for (&id, bullet) in &mut self.bullets {
-            let body = &self.world.bodies[bullet.body];
-            let pos = Vec2::from(body.translation());
-            bullet.vel = body.linvel().into();
-            bullet.ticks_left -= 1;
-            if bullet.ticks_left == 0 || self.map.def.is_out(pos) {
-                expired.push((id, pos));
+    fn caught(&self, b: &Bullet) -> bool {
+        self.blob_pos(b.owner).is_some_and(|p| p.distance(b.pos) < b.radius + 0.8)
+    }
+
+    fn expire(&mut self, id: BulletId, b: &Bullet) {
+        self.events.push(GameEvent::BulletExpired { bullet: id, pos: b.pos.into() });
+    }
+
+    fn advance_stuck(&mut self, id: BulletId, b: &mut Bullet) -> bool {
+        let Some(stuck) = &mut b.stuck else { return true };
+        if let Some((body, local)) = stuck.anchor {
+            match self.world.bodies.get(body) {
+                Some(body) => b.pos = (body.position() * Vector::from(local)).into(),
+                // Whatever it clung to is gone: hang in the air until the fuse runs out.
+                None => stuck.anchor = None,
             }
         }
-        for (id, pos) in expired {
-            self.remove_bullet(id);
-            self.events.push(GameEvent::BulletExpired { bullet: id, pos: pos.into() });
+        stuck.ticks_left = stuck.ticks_left.saturating_sub(1);
+        if stuck.ticks_left > 0 {
+            return true;
+        }
+        self.detonate(id, b, None);
+        false
+    }
+
+    /// The end of a sticky bullet.
+    fn detonate(&mut self, id: BulletId, b: &Bullet, spare: Option<PlayerId>) {
+        self.expire(id, b);
+        self.blast(b, spare);
+    }
+
+    fn blast(&mut self, b: &Bullet, spare: Option<PlayerId>) {
+        let damage = b.current_damage() * b.stats.explosive_damage;
+        self.queue_explosion(
+            0,
+            Explosion {
+                pos: b.pos,
+                radius: b.stats.explosive_radius,
+                damage,
+                force: (b.stats.knockback * 2.2).clamp(4.0, 22.0),
+                owner: Some(b.owner),
+                spare,
+                afflictions: Afflictions::new(&b.stats, damage),
+            },
+        );
+    }
+
+    fn bullet_hit(
+        &mut self,
+        id: BulletId,
+        b: &mut Bullet,
+        collider: ColliderHandle,
+        normal: Vec2,
+    ) -> Fate {
+        let Some(tag) = self.tag_of(collider) else { return Fate::Gone };
+        let dir = b.vel.normalize_or(-normal);
+        let (pos, angle) = (b.pos.into(), normal.angle().into());
+
+        if b.stats.sticky_time > 0.0 {
+            let body = self.world.colliders[collider].parent();
+            let anchor = body.map(|h| {
+                let local = self.world.bodies[h].position().inverse_transform_point(b.pos.into());
+                (h, local.into())
+            });
+            b.stuck = Some(Stuck { anchor, ticks_left: crate::ticks(b.stats.sticky_time) });
+            b.vel = Vec2::ZERO;
+            return Fate::Stuck;
+        }
+
+        let target = match tag {
+            Tag::Static(i) => {
+                let rubber = self.map.def.statics.get(i as usize).map(|s| s.surface)
+                    == Some(Surface::Rubber);
+                if self.bounce_or_not(id, b, normal, rubber) {
+                    return Fate::Flying;
+                }
+                HitTarget::World
+            }
+            Tag::Prop(i) => {
+                let solid = self.props.get(&i).is_some_and(|p| p.hp.is_none());
+                self.shove_prop(i, b, dir);
+                if solid && self.bounce_or_not(id, b, normal, false) {
+                    return Fate::Flying;
+                }
+                HitTarget::Prop(i)
+            }
+            Tag::Blob(i) => HitTarget::Player(i),
+        };
+        let pierces = b.pierce > 0 && target != HitTarget::World;
+        self.events.push(GameEvent::BulletHit {
+            bullet: id,
+            pos,
+            normal: angle,
+            target,
+            consumed: !pierces,
+        });
+
+        let damage = b.current_damage();
+        let mut spare = None;
+        match target {
+            HitTarget::Player(p) => {
+                spare = Some(p);
+                self.shove(p, dir * b.stats.knockback);
+                self.damage_blob(p, damage, Some(b.owner), DamageKind::Bullet, dir);
+                self.afflict(p, Afflictions::new(&b.stats, damage), Some(b.owner));
+            }
+            HitTarget::Prop(p) => self.damage_prop(p, damage, Some(b.owner)),
+            HitTarget::World | HitTarget::Bullet(_) => {}
+        }
+        if b.stats.explosive_radius > 0.0 {
+            self.blast(b, spare);
+        }
+        if b.split > 0 {
+            let out = if target == HitTarget::World { reflect(dir, normal) } else { dir };
+            self.split_bullet(b, out, tag);
+        }
+        if pierces {
+            b.pierce -= 1;
+            b.kind.set(BulletFlags::PIERCING, b.pierce > 0);
+            b.ignore.push((tag, b.age + PIERCE_TICKS));
+            return Fate::Flying;
+        }
+        Fate::Gone
+    }
+
+    fn shove_prop(&mut self, id: PropId, b: &Bullet, dir: Vec2) {
+        let Some(prop) = self.props.get_mut(&id) else { return };
+        prop.touched_by = Some((b.owner, self.tick));
+        let body = &mut self.world.bodies[prop.body];
+        // Light props would otherwise leave the arena at the first touch.
+        let impulse = (b.stats.knockback * b.stats.prop_force).min(body.mass() * 24.0);
+        body.apply_impulse_at_point((dir * impulse).into(), b.pos.into(), true);
+    }
+
+    /// Bounces if the bullet still can. A bullet that splits does so instead.
+    fn bounce_or_not(&mut self, id: BulletId, b: &mut Bullet, normal: Vec2, rubber: bool) -> bool {
+        if b.split > 0 {
+            return false;
+        }
+        if rubber && b.rubber_bounces > 0 {
+            b.rubber_bounces -= 1;
+        } else if b.bounces > 0 {
+            b.bounces -= 1;
+        } else {
+            return false;
+        }
+        b.damage *= 1.0 + b.stats.bounce_damage;
+        b.kind.set(BulletFlags::BOUNCY, b.bounces > 0);
+        b.vel = reflect(b.vel, normal);
+        b.pos += normal * 0.01;
+        b.arm();
+        self.events.push(GameEvent::BulletBounced {
+            bullet: id,
+            pos: b.pos.into(),
+            normal: normal.angle().into(),
+        });
+        true
+    }
+
+    /// Releases smaller copies in a fan around `dir`. The original must not split again.
+    fn split_bullet(&mut self, b: &mut Bullet, dir: Vec2, origin: Tag) {
+        let n = std::mem::take(&mut b.split);
+        b.kind -= BulletFlags::SPLITTING;
+        for i in 0..n {
+            if self.bullets.len() >= MAX_BULLETS {
+                return;
+            }
+            let slot = (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
+            let angle = dir.angle() + slot * 0.8 + self.rng.random_range(-0.08..=0.08);
+            let mut ignore = vec![(Tag::Blob(b.owner), 10)];
+            if !matches!(origin, Tag::Static(_)) {
+                ignore.push((origin, PIERCE_TICKS));
+            }
+            let out = Vec2::from_angle(angle);
+            self.insert_bullet(Bullet {
+                pos: b.pos,
+                vel: out * (b.stats.bullet_speed * 0.75),
+                owner: b.owner,
+                kind: b.kind,
+                radius: b.radius * 0.7,
+                damage: b.damage * 0.5,
+                bounces: b.bounces,
+                rubber_bounces: b.rubber_bounces,
+                pierce: b.pierce,
+                split: 0,
+                age: 0,
+                ticks_left: b.ticks_left.min(crate::ticks(1.2)),
+                travelled: b.travelled,
+                ignore,
+                stuck: None,
+                returning: false,
+                stats: b.stats.clone(),
+            });
         }
     }
+}
+
+fn reflect(v: Vec2, normal: Vec2) -> Vec2 {
+    v - normal * (2.0 * v.dot(normal).min(0.0))
 }
