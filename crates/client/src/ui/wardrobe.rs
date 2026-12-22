@@ -125,7 +125,9 @@ pub fn sample(
             // Never all in step.
             let t = if live { time() } else { 0.55 + n as f32 * 0.31 };
             let pose = Pose { cheer: Some(t), ..Default::default() };
-            blob(pen, v2(0.0, r * 0.3), r * 0.52, look, pose);
+            // Those with rays need the room.
+            let (down, size) = if matches!(n, 7 | 11) { (0.04, 0.36) } else { (0.3, 0.52) };
+            blob(pen, v2(0.0, r * down), r * size, look, pose);
         }
     }
 }
@@ -406,12 +408,12 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     // ---- about the current one
     let info = rect(640.0, 806.0, 1140.0, 150.0);
     let (c, g) = (ctx.clone(), grid.clone());
-    let mut tab = 0;
+    let mut tab = usize::MAX;
     sketch(ctx, &root, info, move |pen| {
         let s = c.shared.borrow();
         if tab != s.extra.wardrobe {
             tab = s.extra.wardrobe;
-            g.rewind();
+            g.go_to(open(&s).get(s.settings.profiles[s.selected].look) as usize);
             return;
         }
         let slot = open(&s);

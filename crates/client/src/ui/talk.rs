@@ -116,6 +116,9 @@ pub fn log(pen: &mut Pen, s: &Shared, hud: &HudState) {
     }
 }
 
+/// Half the height of the keys to vote with.
+const KEY: f32 = 13.0;
+
 /// "Remove Bao?"
 pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let Some(v) = &hud.social.vote else { return };
@@ -148,7 +151,7 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     pen.text_fit(&title, v2(x + 92.0, y + 34.0), 306.0, stencil(33.0, rgb(PAPER)).left());
     if !slim {
         let by = format!("{} has called a vote", v.by.name);
-        pen.text_fit(&by, v2(x + 92.0, y + 65.0), 306.0, body(21.0, rgb(PAPER_EDGE)).left());
+        pen.text_fit(&by, v2(x + 92.0, y + 65.0), 240.0, body(21.0, rgb(PAPER_EDGE)).left());
     }
 
     // One box per vote it takes.
@@ -180,40 +183,47 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pen.text(&left, v2(r.end().x - 20.0, y + 46.0), stencil(26.0, rgb(PAPER)).right());
         return;
     }
+    // From the left edge of the first key.
     let mut answer = |kind, at: V2, said: Option<bool>| {
-        for (yes, dx) in [(true, 0.0), (false, 150.0)] {
+        for (yes, dx) in [(true, 0.0), (false, 170.0)] {
             let deed = if yes { Deed::VoteYes } else { Deed::VoteNo };
             let chosen = said == Some(yes);
             let color = rgb(if yes { GOOD } else { BAD });
             let c = at + v2(dx, 0.0);
             let word = s.settings.controls.label(kind, deed);
             // The names of stick buttons are long.
-            let long = pen.width(&word, display(14.0, rgb(INK))) + 9.0;
-            let half = (long / 2.0).max(13.0);
-            if chosen {
-                let back = rect(c.x - half - 6.0, c.y - 18.0, half * 2.0 + 74.0, 36.0);
-                pen.fill(back, rgb(NIGHT));
-                pen.tick(c + v2(half + 50.0, 0.0), 10.0, true, false);
-            }
-            key_cap(pen, c, s, kind, deed, 13.0);
+            let half =
+                (pen.width(&word, stencil(KEY * 1.3, rgb(INK))) + KEY * 0.7).max(KEY * 2.0) / 2.0;
             let style = stencil(23.0, if said.is_none() || chosen { color } else { rgb(GREY) });
-            pen.text(if yes { "YES" } else { "NO" }, c + v2(half + 7.0, 0.0), style.left());
+            let word = if yes { "YES" } else { "NO" };
+            if chosen {
+                // No need for the key any more.
+                let w = pen.width(word, style) + 48.0;
+                pen.fill(rect(c.x - 6.0, c.y - 18.0, w, 36.0), rgb(NIGHT));
+                pen.tick(c + v2(12.0, 0.0), 10.0, true, false);
+                pen.text(word, c + v2(32.0, 0.0), style.left());
+            } else {
+                key_cap(pen, c + v2(half, 0.0), s, kind, deed, KEY);
+                pen.text(word, c + v2(half * 2.0 + 8.0, 0.0), style.left());
+            }
         }
     };
     if hud.couch() {
         for (i, l) in voters.iter().enumerate() {
             let y = y + 124.0 + 38.0 * i as f32;
             let said = v.said.get(&l.slot).copied();
-            answer(s.kind_of(l.slot), v2(x + 160.0, y), said);
+            answer(s.kind_of(l.slot), v2(x + 70.0, y), said);
         }
         for (i, l) in voters.iter().enumerate() {
             let look = hud.roster[&l.id].look;
             badge(pen, v2(x + 42.0, y + 124.0 + 38.0 * i as f32), l.slot, player_color(look), 17.0);
         }
     } else if let Some(l) = voters.first() {
-        answer(s.kind_of(l.slot), v2(x + 64.0, mid), v.said.get(&l.slot).copied());
+        answer(s.kind_of(l.slot), v2(x + 28.0, mid), v.said.get(&l.slot).copied());
     }
-    pen.text(&left, v2(r.end().x - 20.0, mid), stencil(23.0, rgb(PAPER)).right());
+    // The rows of a couch are full.
+    let clock = v2(r.end().x - 20.0, if hud.couch() { y + 65.0 } else { mid });
+    pen.text(&left, clock, stencil(23.0, rgb(PAPER)).right());
     if v.no > 0 {
         let no = format!("{} against", v.no);
         pen.text(&no, v2(r.end().x - 20.0, r.end().y - 16.0), body(18.0, rgb(QUIET)).right());

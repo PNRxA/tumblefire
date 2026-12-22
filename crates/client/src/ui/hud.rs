@@ -94,7 +94,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if let Some(result) = &hud.result {
         pen.shade(0.76 * smooth(result.age as f32 * 3.0));
         match_result(pen, s, hud);
-        toasts(pen, hud);
+        toasts(pen, s, hud);
         talk::log(pen, s, hud);
         talk::menus(pen, s, hud);
         return;
@@ -106,7 +106,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         kill_feed(pen, hud);
     }
     if !(choosing && hud.couch()) {
-        toasts(pen, hud);
+        toasts(pen, s, hud);
         room_chip(pen, s, hud);
         talk::log(pen, s, hud);
     }
@@ -272,9 +272,11 @@ fn come_and_go(age: f32, left: f32, from: f32) -> (f32, f32) {
 fn kill_feed(pen: &mut Pen, hud: &HudState) {
     // With a couch, votes are below it.
     let most = if hud.couch() && hud.social.vote.is_some() { 4 } else { usize::MAX };
+    // The scores of three teams or more reach over there.
+    let top = if hud.settings.teams > 2 { 178.0 } else { 152.0 };
     for (i, k) in hud.feed.iter().rev().take(most).enumerate() {
         let (dx, alpha) = come_and_go(k.age as f32, 6.0 - k.age as f32, 120.0);
-        let y = 152.0 + i as f32 * 46.0;
+        let y = top + i as f32 * 46.0;
         let style = display(21.0, rgb(PAPER)).left();
         let involved = |w: &Who| hud.is_local(w.id);
         let mine = involved(&k.victim) || k.killer.as_ref().is_some_and(involved);
@@ -320,10 +322,12 @@ fn kill_feed(pen: &mut Pen, hud: &HudState) {
     }
 }
 
-fn toasts(pen: &mut Pen, hud: &HudState) {
+fn toasts(pen: &mut Pen, s: &Shared, hud: &HudState) {
+    // On the practice range, the numbers are there.
+    let top = if s.extra.range.is_some() { 160.0 + 142.0 * hud.locals.len() as f32 } else { 133.0 };
     for (i, t) in hud.toasts.iter().enumerate() {
         let (dx, alpha) = come_and_go(t.age as f32, (t.life - t.age) as f32, -160.0);
-        let y = 152.0 + i as f32 * 54.0;
+        let y = top + 19.0 + i as f32 * 54.0;
         let text = body(24.0, rgb(PAPER)).left();
         let name = display(24.0, rgb(PAPER)).left();
         let name_w = t.who.as_ref().map_or(0.0, |w| pen.width(&w.name, name) + 8.0);

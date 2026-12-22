@@ -373,13 +373,13 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.poster(v2(640.0, 300.0), rgb(if wrong(&s) { BAD_ON_PAPER } else { BLUE }));
         });
         if wrong(&s) {
-            pen.paragraph(&s.reason, v2(0.0, 0.0), 540.0, body(28.0, rgb(BAD_ON_PAPER)));
+            pen.paragraph(&s.reason, v2(0.0, 11.0), 560.0, body(26.0, rgb(BAD_ON_PAPER)));
         } else {
             let hint = "Ask a friend for the code on their screen";
             pen.text(hint, v2(0.0, 6.0), body(30.0, rgb(INK)));
         }
     });
-    let code = line_edit(&root, rect(710.0, 412.0, 500.0, 136.0), "", ROOM_CODE_LEN, 82);
+    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", ROOM_CODE_LEN, 82);
     let mut me = code.clone();
     code.signals().text_changed().connect(move |text: GString| {
         let text = text.to_string();

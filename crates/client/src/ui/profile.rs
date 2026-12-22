@@ -101,7 +101,7 @@ fn tile(pen: &mut Pen, r: Rect2, label: &str, value: &str, color: u32) {
     let p = r.position;
     pen.fill(rect(p.x + 12.0, p.y + 16.0, 9.0, 52.0), rgb(INK));
     pen.fill(rect(p.x + 12.0, p.y + 16.0, 6.0, 49.0), rgb(color));
-    pen.text_fit(value, p + v2(32.0, 43.0), r.size.x - 44.0, stencil(56.0, rgb(INK)).left());
+    pen.text_fit(value, p + v2(32.0, 43.0), r.size.x - 56.0, stencil(56.0, rgb(INK)).left());
     pen.text_fit(label, p + v2(14.0, 87.0), r.size.x - 28.0, body(23.0, rgb(INK)).left());
 }
 
@@ -518,14 +518,18 @@ pub fn celebrate(pen: &mut Pen, s: &Shared, stages: &mut Stages) {
     let names = names.join(" + ").to_uppercase();
     let (ink, n) = (rgb(INK), goal.gives.len() as f32);
     // Below the podium, next to the table of results.
-    let over = s.hud.as_ref().is_some_and(|h| h.phase.phase == Phase::MatchEnd);
-    if s.covered && !over {
+    let phase = s.hud.as_ref().map(|h| h.phase.phase);
+    let over = phase == Some(Phase::MatchEnd);
+    let fight = !s.covered && matches!(phase, Some(Phase::Countdown | Phase::Playing));
+    if s.covered && !over || fight {
         // Pages have their buttons down there: a thin strip below their windows is all there is.
+        // It must not hide a fight either. Between the panels of a couch there is less room.
         let style = stencil(26.0, ink).left();
         let title_w = pen.width(&title, style) + 36.0;
         let from = title_w + 12.0 + n * 56.0;
-        let w = (from + pen.width(&names, style) + 28.0).min(1500.0);
-        let at = v2((W - w) / 2.0, STRIP_TOP + 100.0 * (1.0 - come));
+        let w = (from + pen.width(&names, style) + 28.0).min(if fight { 620.0 } else { 1500.0 });
+        let top = if fight { FIGHT_TOP } else { STRIP_TOP };
+        let at = v2((W - w) / 2.0, top + 100.0 * (1.0 - come));
         pen.at(at, 0.0, V2::ONE, |pen| {
             pen.note(rect(0.0, 0.0, w, STRIP), rgb(PAPER));
             pen.round(rect(-4.0, -3.0, title_w, STRIP + 6.0), 0.0, rgb(YELLOW));
@@ -562,6 +566,8 @@ pub fn celebrate(pen: &mut Pen, s: &Shared, stages: &mut Stages) {
 /// Between the windows of all pages and the lower edge of the screen.
 const STRIP: f32 = 48.0;
 const STRIP_TOP: f32 = 1022.0;
+/// Above "out until next round" and the code of the room.
+const FIGHT_TOP: f32 = 936.0;
 /// Seconds that takes.
 pub const PARTY: f32 = 5.0;
 

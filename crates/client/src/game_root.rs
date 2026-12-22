@@ -439,6 +439,7 @@ impl GameRoot {
         // Nothing damages what somebody is reading.
         let playing = stage == Stage::Playing
             && self.ui().page().is_none()
+            && !self.ui().ctx.shared.borrow().scoreboard
             && !matches!(phase, Some(Phase::CardPick | Phase::MatchEnd));
         let trauma = self.arena.as_ref().filter(|_| playing).map_or(0.0, Arena::trauma);
         let doom =
@@ -455,6 +456,18 @@ impl GameRoot {
             }));
             if hud.banner.as_ref().is_some_and(|b| b.kind == BannerKind::SuddenDeath) {
                 keep.push(part(150.0, 320.0));
+            }
+            // Who has the hill, and for how long.
+            if matches!(hud.objective, Objective::Hill { .. }) {
+                keep.push(part(170.0, 230.0));
+            }
+            // Cards to choose from, and votes.
+            let couch = hud.couch();
+            if hud.locals.iter().any(|l| l.offer.is_some()) {
+                keep.push(if couch { part(680.0, 985.0) } else { part(435.0, 895.0) });
+            }
+            if hud.social.vote.is_some() {
+                keep.push(if couch { part(355.0, 670.0) } else { part(420.0, 595.0) });
             }
         }
         if let Some(finish) = &mut self.finish {
