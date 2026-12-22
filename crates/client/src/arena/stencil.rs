@@ -278,12 +278,12 @@ impl Cut {
         let n = pts.len();
         let base = self.vertices.len() as i32;
         let along = |a: usize| (pts[a + 1] - pts[a]).normalized_or_zero();
-        for i in 0..n {
+        for (i, &p) in pts.iter().enumerate() {
             let (one, two) = (along(i.max(1) - 1), along(i.min(n - 2)));
             let m = v2(one.y, -one.x) + v2(two.y, -two.x);
             let m = m * (2.0 / m.length_squared().max(1.4));
             for (out, side) in [(m, 1.0), (m, -1.0), (-m, -1.0), (-m, 1.0)] {
-                self.vertex(pts[i] + out * half, out, side, color);
+                self.vertex(p + out * half, out, side, color);
             }
         }
         for i in 0..n as i32 - 1 {
