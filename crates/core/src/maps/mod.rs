@@ -344,7 +344,7 @@ fn lost_luggage() -> MapDef {
     m.prop_pair(barrel_on(-4.4, 6.6, PropKind::Barrel));
     m.prop(barrel_on(0.0, 5.8, PropKind::ExplosiveBarrel));
 
-    m.spawn_pairs(&[(-1.5, 1.3), (-5.9, 2.9), (-4.1, 2.9), (-1.1, -3.5), (-13.6, -2.5)]);
+    m.spawn_pairs(&[(-1.5, 1.3), (-5.9, 2.9), (-4.1, 2.9), (-1.1, -3.5)]);
     m.finish()
 }
 
