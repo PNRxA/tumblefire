@@ -29,6 +29,7 @@ pub fn mode_about(mode: Mode) -> &'static str {
 }
 
 pub struct Twist {
+    #[allow(dead_code)] // for whoever sets up a room
     pub flag: Mutators,
     pub name: &'static str,
     pub about: &'static str,

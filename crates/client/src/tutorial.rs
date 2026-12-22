@@ -3,10 +3,11 @@
 //! anything, and every step can be skipped. Free of Godot types.
 
 use crate::controls::Deed;
+use std::collections::BTreeMap;
 use tumblefire_core::cards::CardId;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
-use tumblefire_core::room::RoomConfig;
+use tumblefire_core::room::{RoomConfig, Timing};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -53,7 +54,9 @@ impl Step {
             Self::Jump => "Hold it longer to get higher.",
             Self::WallJump => "Jump at the wall on the right, and once more while you touch it.",
             Self::Shoot => "Aim at the crates on the left. Every shot pushes you back a little.",
-            Self::Reload => "It happens by itself when you are out of bullets, too.",
+            Self::Reload => {
+                "Fire a shot, then fill up again. Out of bullets, it happens by itself."
+            }
             Self::Pulse => "Pushes everything away, even bullets. Then it has to recharge.",
             Self::Fight => "Here comes a beginner. Shoot it, or push it into something.",
             Self::Card => "Between rounds you choose cards. They add up, for better or worse.",
@@ -79,7 +82,7 @@ const WAY: f32 = 8.0;
 /// Enough shooting even if nothing gets hit.
 const PLENTY: u32 = 14;
 /// Rounds after which it does not matter who wins.
-const PATIENCE: u32 = 4;
+const PATIENCE: u32 = 3;
 /// Seconds of praise between two steps.
 const PRAISE: f32 = 1.1;
 /// How many steps somebody has to have done to have learned something.
@@ -119,7 +122,7 @@ pub struct Tutorial {
     done: Vec<Step>,
     /// Everything that has been done so far, for steps of which it is a part.
     way: f32,
-    at: Option<tumblefire_core::Vec2>,
+    at: BTreeMap<PlayerId, f32>,
     jumps: u32,
     wall_jumps: u32,
     broken: u32,
@@ -173,15 +176,16 @@ impl Tutorial {
     ) -> Vec<Wish> {
         self.age += dt;
         let me = |id: &PlayerId| locals.contains(id);
-        let pos = states.iter().find(|s| me(&s.id) && s.alive()).map(|s| s.pos.get());
-        if let (Some(a), Some(b)) = (self.at, pos) {
+        // Whoever gets going first shows it to the others.
+        let mut at = BTreeMap::new();
+        for s in states.iter().filter(|s| me(&s.id) && s.alive()) {
+            let x = s.pos.get().x;
             // Not when put somewhere else; but slow machines show big steps.
-            let d = (a.x - b.x).abs();
-            if d < 3.0 {
-                self.way += d;
-            }
+            let d = self.at.get(&s.id).map_or(0.0, |before| (before - x).abs());
+            self.way += if d < 3.0 { d } else { 0.0 };
+            at.insert(s.id, x);
         }
-        self.at = pos;
+        self.at = at;
         for event in events {
             match event {
                 GameEvent::Jumped { id, kind, .. } if me(id) => {
@@ -284,6 +288,8 @@ pub fn room(seed: u64) -> RoomConfig {
         bot_fill: 0,
         points_to_win: 5,
         mutators: Mutators::WINNER_PICKS,
+        // Nobody is in a hurry here.
+        timing: Timing { sudden_death_after: 600.0, ..Default::default() },
         seed,
         ..Default::default()
     }
@@ -419,7 +425,10 @@ mod tests {
                     right = 1.0;
                     buttons.set(Buttons::JUMP, i % 30 < 12);
                 }
-                Step::Reload => buttons.set(Buttons::RELOAD, i % 20 < 3),
+                Step::Reload => {
+                    buttons.set(Buttons::FIRE, i % 60 < 3);
+                    buttons.set(Buttons::RELOAD, (30..33).contains(&(i % 60)));
+                }
                 Step::Pulse => buttons.set(Buttons::PULSE, i % 20 < 3),
                 _ => {
                     buttons.set(Buttons::FIRE, i % 12 < 4);

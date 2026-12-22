@@ -436,7 +436,11 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
                 "YOUR MATCH"
             };
             let color = if list.len() > 1 { blob::player_color(look) } else { rgb(YELLOW) };
-            pen.text_fit(title, p + v2(24.0, 32.0), w - 48.0, display(25.0, color).left());
+            let place = format!("{} of {}", m.entry.place, m.entry.players);
+            let style = display(25.0, rgb(if m.entry.place == 1 { YELLOW } else { CREAM }));
+            let room = w - 64.0 - pen.width(&place, style);
+            pen.text(&place, p + v2(w - 24.0, 32.0), style.right());
+            pen.text_fit(title, p + v2(24.0, 32.0), room, display(25.0, color).left());
             let Totals { damage, rounds, round_wins, .. } = m.sums;
             let accuracy = format!("{:.0}%", m.sums.accuracy() * 100.0);
             let facts = [

@@ -193,19 +193,58 @@ fn motion(def: &MapDef, m: &MotionDef) -> Check {
 /// Whether a map keeps to the rules. Takes microseconds to a millisecond, so an editor may call
 /// it on every change. Before a map is played, [`validate_fully`] has a closer look.
 pub fn validate(def: &MapDef) -> Result<(), MapError> {
-    let on = |part: MapPart| move |problem: String| MapError { part, problem };
-    let map = on(MapPart::Map);
+    match inspect(def, 1).into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Everything that is wrong with a map, for an editor to list: at most one entry per element, and
+/// not more than [`MAX_PROBLEMS`]. Empty exactly if [`validate`] is content; the first one is what
+/// that reports.
+pub fn problems(def: &MapDef) -> Vec<MapError> {
+    inspect(def, MAX_PROBLEMS)
+}
+pub const MAX_PROBLEMS: usize = 100;
+
+/// What has been found so far. Methods return `None` once that is enough.
+struct Findings {
+    errors: Vec<MapError>,
+    limit: usize,
+}
+
+impl Findings {
+    fn note(&mut self, part: MapPart, check: Check) -> Option<()> {
+        if let Err(problem) = check {
+            self.errors.push(MapError { part, problem });
+        }
+        (self.errors.len() < self.limit).then_some(())
+    }
+}
+
+fn inspect(def: &MapDef, limit: usize) -> Vec<MapError> {
+    let mut found = Findings { errors: vec![], limit };
+    let _ = look_for_problems(def, &mut found);
+    found.errors
+}
+
+fn look_for_problems(def: &MapDef, found: &mut Findings) -> Option<()> {
     let name = def.name.trim();
-    if name.is_empty() || name.len() != def.name.len() {
-        return Err(map("the map needs a name, without spaces around it".into()));
-    }
-    at_most("letters in the name", name.chars().count(), NAME_CHARS).map_err(map)?;
-    if name.chars().any(|c| c.is_control() || crate::protocol::invisible(c)) {
-        return Err(map("the name contains invisible characters".into()));
-    }
-    within("width of the arena", def.half_size.x * 2.0, doubled(HALF_WIDTH)).map_err(map)?;
-    within("height of the arena", def.half_size.y * 2.0, doubled(HALF_HEIGHT)).map_err(map)?;
-    within("margin around the arena", def.kill_margin, KILL_MARGIN).map_err(map)?;
+    let named = || {
+        if name.is_empty() || name.len() != def.name.len() {
+            return Err("the map needs a name, without spaces around it".into());
+        }
+        at_most("letters in the name", name.chars().count(), NAME_CHARS)?;
+        if name.chars().any(|c| c.is_control() || crate::protocol::invisible(c)) {
+            return Err("the name contains invisible characters".into());
+        }
+        Ok(())
+    };
+    let map = MapPart::Map;
+    found.note(map, named())?;
+    found.note(map, within("width of the arena", def.half_size.x * 2.0, doubled(HALF_WIDTH)))?;
+    found.note(map, within("height of the arena", def.half_size.y * 2.0, doubled(HALF_HEIGHT)))?;
+    found.note(map, within("margin around the arena", def.kill_margin, KILL_MARGIN))?;
     for (what, n, max) in [
         ("platforms", def.statics.len(), STATICS),
         ("props", def.props.len(), PROPS),
@@ -216,19 +255,23 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
         ("zones", def.zones.len(), ZONES),
         ("portals", def.portals.len(), PORTALS),
     ] {
-        at_most(what, n, max).map_err(map)?;
+        found.note(map, at_most(what, n, max))?;
     }
     if def.spawns.len() < MIN_SPAWNS {
         let n = def.spawns.len();
-        return Err(map(format!("not enough spawn points: {n}, at least {MIN_SPAWNS}")));
+        found.note(map, Err(format!("not enough spawn points: {n}, at least {MIN_SPAWNS}")))?;
     }
 
+    // Whether one can tell what is where.
+    let mut sound = true;
     let widest = def.half_size.x.max(def.half_size.y) + OVERHANG;
     for (i, s) in def.statics.iter().enumerate() {
+        let body = shape(&s.shape, 0.05, widest)
+            .and_then(|_| place(def, s.pos))
+            .and_then(|_| angle(s.rot));
+        sound &= body.is_ok();
         let check = || {
-            shape(&s.shape, 0.05, widest)?;
-            place(def, s.pos)?;
-            angle(s.rot)?;
+            body?;
             within("speed of the belt", s.belt, -BELT..=BELT)?;
             if let Some(c) = s.crumble {
                 within("time until it crumbles", c.delay, CRUMBLE_DELAY)?;
@@ -236,20 +279,21 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
             }
             s.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
         };
-        check().map_err(on(MapPart::Static(i)))?;
+        found.note(MapPart::Static(i), check())?;
     }
     for (i, p) in def.props.iter().enumerate() {
+        let body =
+            shape(&p.shape, 0.05, 8.0).and_then(|_| place(def, p.pos)).and_then(|_| angle(p.rot));
+        sound &= body.is_ok();
         let check = || {
-            shape(&p.shape, 0.05, 8.0)?;
-            place(def, p.pos)?;
-            angle(p.rot)?;
+            body?;
             within("density", p.density, 0.1..=10.0)?;
             p.hp.map_or(Ok(()), |hp| within("health", hp, 1.0..=5000.0))
         };
-        check().map_err(on(MapPart::Prop(i)))?;
+        found.note(MapPart::Prop(i), check())?;
     }
     for (i, j) in def.joints.iter().enumerate() {
-        joint(def, j).map_err(on(MapPart::Joint(i)))?;
+        found.note(MapPart::Joint(i), joint(def, j))?;
     }
     for (i, p) in def.bounce_pads.iter().enumerate() {
         let check = || {
@@ -260,21 +304,23 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
             // Also for infinities, whose length is not in the range either.
             within("launch speed", p.launch.length(), 4.0..=40.0)
         };
-        check().map_err(on(MapPart::BouncePad(i)))?;
+        found.note(MapPart::BouncePad(i), check())?;
     }
     for (i, h) in def.hazards.iter().enumerate() {
+        let body = shape(&h.shape, 0.05, widest)
+            .and_then(|_| place(def, h.pos))
+            .and_then(|_| angle(h.rot));
+        sound &= body.is_ok();
         let check = || {
-            shape(&h.shape, 0.05, widest)?;
-            place(def, h.pos)?;
-            angle(h.rot)?;
+            body?;
             within("damage", h.damage_per_second, 0.0..=1000.0)?;
             within("knockback", h.knockback, 0.0..=30.0)?;
             h.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
         };
-        check().map_err(on(MapPart::Hazard(i)))?;
+        found.note(MapPart::Hazard(i), check())?;
     }
     for (i, z) in def.zones.iter().enumerate() {
-        zone(def, z).map_err(on(MapPart::Zone(i)))?;
+        found.note(MapPart::Zone(i), zone(def, z))?;
     }
     for (i, p) in def.portals.iter().enumerate() {
         let check = || {
@@ -288,14 +334,15 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
             }
             Ok(())
         };
-        check().map_err(on(MapPart::Portal(i)))?;
+        found.note(MapPart::Portal(i), check())?;
     }
-    spawns(def)?;
+    spawns(def, sound, found)?;
     let size = encode(def).len();
     if size > ENCODED_BYTES {
-        return Err(map(format!("the map is too big: {size} bytes, at most {ENCODED_BYTES}")));
+        let problem = format!("the map is too big: {size} bytes, at most {ENCODED_BYTES}");
+        found.note(map, Err(problem))?;
     }
-    Ok(())
+    Some(())
 }
 
 fn doubled(r: RangeInclusive<f32>) -> RangeInclusive<f32> {
@@ -372,7 +419,8 @@ fn joint(def: &MapDef, j: &JointDef) -> Check {
     Ok(())
 }
 
-fn spawns(def: &MapDef) -> Result<(), MapError> {
+/// `sound`: all shapes and positions make sense.
+fn spawns(def: &MapDef, sound: bool, found: &mut Findings) -> Option<()> {
     let map = MapInstance { started: 0, def: def.clone() };
     let props = def.props.iter().enumerate().map(|(i, p)| {
         let state = PropState {
@@ -383,27 +431,27 @@ fn spawns(def: &MapDef) -> Result<(), MapError> {
         };
         (state, p)
     });
-    let arena = Arena::new(&map, 0, 0.0, &[], &[], props);
+    let arena = sound.then(|| Arena::new(&map, 0, 0.0, &[], &[], props));
     for (i, &at) in def.spawns.iter().enumerate() {
         let check = || {
             if !(at.x.abs() <= def.half_size.x && at.y.abs() <= def.half_size.y) {
-                return Err("it is outside of the arena");
+                return Err("it is outside of the arena".into());
             }
             if def.spawns[..i].iter().any(|b| b.distance(at) < SPAWN_GAP) {
-                return Err("it is too close to another one");
+                return Err("it is too close to another one".into());
             }
+            let Some(arena) = &arena else { return Ok(()) };
             if arena.nearest(at, 0.0, SPAWN_RADIUS, |s| !s.one_way).is_some() {
-                return Err("it is inside something");
+                return Err("it is inside something".into());
             }
             if arena.in_hazard(at, 0.0, SPAWN_RADIUS) {
-                return Err("it is in a hazard");
+                return Err("it is in a hazard".into());
             }
             Ok(())
         };
-        let part = MapPart::Spawn(i);
-        check().map_err(|problem| MapError { part, problem: problem.into() })?;
+        found.note(MapPart::Spawn(i), check())?;
     }
-    Ok(())
+    Some(())
 }
 
 /// [`validate`], followed by a trial run: nobody dies right after spawning, everything stays
@@ -466,4 +514,26 @@ fn trial(def: &MapDef) -> Result<(), MapError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_problems_are_listed() {
+        let mut map = crate::maps::all().remove(0);
+        assert_eq!(problems(&map), vec![]);
+        map.statics[2].pos.x = f32::NAN;
+        map.props[1].density = 99.0;
+        map.props[3].density = -1.0;
+        map.spawns[4] = map.spawns[3];
+        map.name.clear();
+        let parts: Vec<MapPart> = problems(&map).into_iter().map(|p| p.part).collect();
+        let (prop, spawn) = (MapPart::Prop, MapPart::Spawn(4));
+        assert_eq!(parts, vec![MapPart::Map, MapPart::Static(2), prop(1), prop(3), spawn]);
+        assert_eq!(validate(&map).unwrap_err(), problems(&map)[0]);
+        map.spawns = vec![Vec2::ZERO; 500];
+        assert_eq!(problems(&map).len(), MAX_PROBLEMS);
+    }
 }

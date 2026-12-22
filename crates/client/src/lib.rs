@@ -9,6 +9,7 @@
 //!   (particles, camera shake, stains).
 //! * [`audio`] - playing sounds and music; [`cues`] - which ones, when.
 //! * [`ui`] - menus, HUD and card picks, on top of the arena.
+//! * [`editor`] - the map workshop: library and editor for one's own maps.
 //! * [`couch`] - who plays on this machine, with what.
 //! * [`input`] - what is being held on which device; [`controls`] - what that is for.
 //! * [`catalog`] - facts about cards.
@@ -25,6 +26,7 @@ mod catalog;
 mod controls;
 mod couch;
 mod cues;
+mod editor;
 #[cfg(test)]
 mod feel;
 mod fx;

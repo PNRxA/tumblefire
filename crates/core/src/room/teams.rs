@@ -184,7 +184,14 @@ impl Room {
             .map(|i| BOT_NAMES[(start + i) % BOT_NAMES.len()])
             .find(|n| self.roster().all(|r| r.name != *n))
             .unwrap_or("Bot");
-        let look = PlayerLook::random(&mut self.rng);
+        let mut look = PlayerLook::random(&mut self.rng);
+        // Easier to tell apart.
+        for _ in 0..4 {
+            if look.hat != 0 && self.roster().all(|r| r.look.hat != look.hat) {
+                break;
+            }
+            look = PlayerLook::random(&mut self.rng);
+        }
         let bot = Bot::new(self.rng.random(), level);
         self.add_member(name.into(), look, Role::Bot { bot: Box::new(bot), pin, placed })
     }

@@ -41,23 +41,36 @@ pub fn encode_share(def: &MapDef) -> String {
 
 /// Whitespace is ignored. Returns only maps that pass [`validate`].
 pub fn decode_share(text: &str) -> Result<MapDef, ShareError> {
+    let def = unpack(text, limits::ENCODED_BYTES)?;
+    validate(&def).map_err(ShareError::Invalid)?;
+    Ok(def)
+}
+
+/// Room for drafts beyond the limit for finished maps.
+const DRAFT_BYTES: usize = limits::ENCODED_BYTES * 8;
+
+/// Like [`decode_share`], but for unfinished maps that may break any rule, down to numbers that
+/// are none. Only for the editor to clean up; nothing else can cope with those.
+pub fn decode_draft(text: &str) -> Result<MapDef, ShareError> {
+    unpack(text, DRAFT_BYTES)
+}
+
+/// `limit` is on the bytes of the encoded map.
+fn unpack(text: &str, limit: usize) -> Result<MapDef, ShareError> {
     // Enough for the largest map, even if it cannot be compressed.
-    let text: String =
-        text.chars().filter(|c| !c.is_whitespace()).take(limits::ENCODED_BYTES * 2).collect();
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).take(limit * 2).collect();
     let Some(body) = text.strip_prefix(PREFIX) else {
         let foreign = text.starts_with("TFM") && text.contains('-');
         return Err(if foreign { ShareError::OtherVersion } else { ShareError::NotAMap });
     };
     let bytes = from_base64(body).ok_or(ShareError::Damaged)?;
-    let limit = limits::ENCODED_BYTES;
     let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
         .map_err(|_| ShareError::Damaged)?;
-    let def = decode(&bytes).map_err(|_| ShareError::Damaged)?;
-    validate(&def).map_err(ShareError::Invalid)?;
-    Ok(def)
+    decode(&bytes).map_err(|_| ShareError::Damaged)
 }
 
-fn to_base64(bytes: &[u8]) -> String {
+/// Unpadded base64url.
+pub fn to_base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 4 / 3 + 3);
     for chunk in bytes.chunks(3) {
         let n = chunk.iter().fold(0u32, |n, &b| n << 8 | b as u32) << (8 * (3 - chunk.len()));
@@ -68,7 +81,7 @@ fn to_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     for chunk in text.as_bytes().chunks(4) {
         if chunk.len() == 1 {
@@ -76,7 +89,15 @@ fn from_base64(text: &str) -> Option<Vec<u8>> {
         }
         let mut n = 0u32;
         for c in chunk {
-            n = n << 6 | ALPHABET.iter().position(|a| a == c)? as u32;
+            let digit = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'-' => 62,
+                b'_' => 63,
+                _ => return None,
+            };
+            n = n << 6 | digit as u32;
         }
         n <<= 6 * (4 - chunk.len());
         out.extend(&n.to_be_bytes()[1..chunk.len()]);
@@ -129,5 +150,7 @@ mod tests {
         assert_eq!(decode_share(&bomb), Err(ShareError::Damaged));
         let empty = encode_share(&MapDef::default());
         assert!(matches!(decode_share(&empty), Err(ShareError::Invalid(_))));
+        assert_eq!(decode_draft(&empty), Ok(MapDef::default()));
+        assert_eq!(decode_draft(&bomb), Err(ShareError::Damaged));
     }
 }

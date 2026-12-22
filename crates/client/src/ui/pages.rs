@@ -119,7 +119,7 @@ pub fn backdrop(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
 
 const FLOOR: f32 = 1000.0;
 
-fn scenery(pen: &mut Pen) {
+pub fn scenery(pen: &mut Pen) {
     let t = time();
     pen.fill(rect(0.0, 0.0, W, H), rgb(0x33285a));
     let hub = v2(W / 2.0, 330.0);
@@ -304,12 +304,15 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let green = 0x3fa655;
     icon_button(rect(x, 712.0, half, 88.0), "gun", "VS BOTS", green, Action::PlayOffline);
     icon_button(rect(next, 712.0, half, 88.0), "target", "PRACTICE", green, Action::Practice);
-    let purple = 0x6a5aa8;
     let open = |p| Action::Open(p);
-    icon_button(rect(x, 828.0, half, 68.0), "cards", "CODEX", purple, open(Page::Codex));
-    icon_button(rect(next, 828.0, half, 68.0), "star", "HOW TO PLAY", purple, open(Page::HowTo));
-    icon_button(rect(x, 920.0, half, 68.0), "saw", "SETTINGS", purple, open(Page::Settings));
-    icon_button(rect(next, 920.0, half, 68.0), "cross", "QUIT", purple, Action::Quit);
+    icon_button(rect(x, 828.0, half, 68.0), "crate", "WORKSHOP", 0x9a5fe0, open(Page::Workshop));
+    icon_button(rect(next, 828.0, half, 68.0), "cards", "CODEX", 0x9a5fe0, open(Page::Codex));
+    let purple = 0x6a5aa8;
+    let third = (w - 2.0 * 24.0) / 3.0;
+    let last = |i: f32| rect(x + i * (third + 24.0), 920.0, third, 64.0);
+    icon_button(last(0.0), "star", "LEARN", purple, open(Page::HowTo));
+    icon_button(last(1.0), "saw", "SETTINGS", purple, open(Page::Settings));
+    icon_button(last(2.0), "cross", "QUIT", purple, Action::Quit);
 
     // Whoever is selected below
     let card = rect(1090.0, 430.0, 620.0, 310.0);

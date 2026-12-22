@@ -11,7 +11,7 @@
 //!   they need to know.
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
-mod blob;
+pub mod blob;
 mod cards;
 mod codex;
 pub mod controls;
@@ -21,9 +21,9 @@ pub mod extra;
 mod grid;
 mod howto;
 mod hud;
-mod icons;
-mod kit;
-mod pages;
+pub mod icons;
+pub mod kit;
+pub mod pages;
 mod pick;
 pub mod profile;
 mod range;
@@ -77,6 +77,8 @@ pub enum Page {
     Range,
     /// Stats and unlocks.
     Data,
+    /// The map editor, which has a node of its own.
+    Workshop,
     /// Only for `--screen`: the scoreboard as if Tab were held.
     Scoreboard,
 }
@@ -92,6 +94,7 @@ impl Page {
             "connecting" => Self::Connecting,
             "disconnected" => Self::Lost,
             "pause" => Self::Pause,
+            "editor" => Self::Workshop,
             "scoreboard" => Self::Scoreboard,
             "codex" => Self::Codex,
             "profile" => Self::Profile,
@@ -207,6 +210,8 @@ impl Shared {
 #[derive(Clone)]
 pub struct Ctx {
     pub fonts: Fonts,
+    /// For Godot's own controls.
+    pub theme: Gd<godot::classes::Theme>,
     pub shared: Rc<RefCell<Shared>>,
     actions: Rc<RefCell<Vec<Action>>>,
     /// Controls with custom drawing.
@@ -264,6 +269,7 @@ impl Ui {
         };
         let ctx = Ctx {
             fonts,
+            theme: theme.clone(),
             shared: Rc::new(RefCell::new(shared)),
             actions: Rc::default(),
             animated: Rc::default(),
@@ -379,7 +385,7 @@ impl Ui {
             self.refresh();
         }
         self.selected = selected;
-        self.backdrop.set_visible(!playing);
+        self.backdrop.set_visible(!playing && page != Some(Page::Workshop));
         let covers = self.covers();
         self.dim.set_visible(playing && covers);
         self.hud.set_visible(playing);

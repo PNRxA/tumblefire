@@ -7,8 +7,8 @@ use crate::arena::brush::Brush;
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::text_server::JustificationFlag;
 use godot::classes::{
-    Button, CanvasItem, Control, Font, HSlider, LineEdit, Node, RenderingServer, StyleBoxFlat,
-    Texture2D, base_button,
+    Button, CanvasItem, Control, Font, HSlider, ImageTexture, LineEdit, Node, RenderingServer,
+    StyleBoxFlat, Texture2D, base_button,
 };
 use godot::global::HorizontalAlignment;
 use godot::prelude::*;
@@ -295,6 +295,10 @@ impl Pen {
             }
             _ => points,
         };
+        // Something that is just growing out of nothing, for example.
+        if points.len() < 3 {
+            return;
+        }
         let mut points: PackedVector2Array = points.iter().copied().collect();
         self.canvas.draw_colored_polygon(&points, c);
         if c.a > 0.99 {
@@ -302,14 +306,6 @@ impl Pen {
             self.canvas.draw_polyline_ex(&points, c).width(1.0).antialiased(true).done();
         }
     }
-    /// Filled polygon with an outline of `width` around it.
-    pub fn poly_outlined(&mut self, points: &[V2], color: Color, width: f32, line: Color) {
-        let mut closed = points.to_vec();
-        closed.push(points[0]);
-        self.path(&closed, width * 2.0, line);
-        self.poly(points, color);
-    }
-
     fn font(&self, face: Face) -> Gd<Font> {
         match face {
             Face::Display => self.fonts.display.clone(),
@@ -375,6 +371,11 @@ impl Pen {
         for (i, line) in lines.iter().enumerate() {
             self.text(line, v2(at.x, top + step * i as f32), style);
         }
+    }
+
+    pub fn image(&mut self, texture: &Gd<ImageTexture>, r: Rect2) {
+        let c = self.a(Color::WHITE);
+        self.canvas.draw_texture_rect_ex(texture, r, false).modulate(c).done();
     }
 
     /// The standard dark panel: `r` is the face, with a darker lip below.
