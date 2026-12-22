@@ -16,6 +16,7 @@
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
 pub mod blob;
+pub mod brand;
 pub mod browser;
 mod cards;
 mod codex;
@@ -34,6 +35,7 @@ mod modes;
 pub mod pages;
 mod pick;
 pub mod profile;
+pub mod proofs;
 mod range;
 pub mod rules;
 pub mod social;
@@ -350,6 +352,16 @@ impl Ui {
             selected: 0,
             hides: false,
             menu_x: 0.0,
+        }
+    }
+
+    /// Shows a sheet of [`proofs`] on top of everything, or saves the pictures of [`brand`].
+    pub fn prove(&self, sheet: &str, save_to: Option<String>) {
+        if let Some(root) = self.hud.get_parent_control() {
+            match save_to {
+                None if sheet != "brand" => proofs::build(&self.ctx, &root, sheet),
+                folder => brand::build(&self.ctx, &root, folder),
+            }
         }
     }
 

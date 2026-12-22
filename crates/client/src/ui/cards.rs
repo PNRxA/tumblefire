@@ -4,8 +4,8 @@
 use super::icons::{glyph, glyph_for};
 use super::kit::*;
 use crate::arena::brush::{Brush, dir, fade};
-use crate::style::colors::{self, BAD_ON_PAPER, GOOD_ON_PAPER};
-use crate::style::ink::{corners, doodle, dots, drip, gnawed, overspray, stripes};
+use crate::style::colors::{self, BAD_ON_PAPER, GOOD_ON_PAPER, PINK};
+use crate::style::ink::{corners, dots, drip, gnawed, overspray, stripes};
 use crate::style::paper::{scrap, tear_offs};
 use godot::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -41,6 +41,33 @@ fn title(id: CardId) -> String {
 /// Upsides and downsides, on paper.
 fn verdict(good: bool) -> Color {
     rgb(if good { GOOD_ON_PAPER } else { BAD_ON_PAPER })
+}
+
+/// Barrier tape inside of `bar`. Its print tells how rare a card is without the colour: nothing,
+/// stripes, or the squares of a finishing line. `step` is the size of the print.
+fn tape(b: &mut Brush, bar: Rect2, rarity: Rarity, color: Color, step: f32) {
+    let ink = rgb(INK);
+    b.poly(&corners(bar), color);
+    match rarity {
+        Rarity::Common => {}
+        Rarity::Uncommon => stripes(b, &corners(bar), step, ink),
+        Rarity::Rare => {
+            let across = if bar.size.x > bar.size.y { bar.size.y } else { bar.size.x };
+            let side = across / (across / step).round().max(2.0);
+            let (nx, ny) = ((bar.size.x / side).ceil() as i32, (bar.size.y / side).ceil() as i32);
+            for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+                if (i + j) % 2 == 0 {
+                    let at = bar.position + v2(i as f32, j as f32) * side;
+                    if let Some(square) = Rect2::new(at, v2(side, side)).intersect(bar) {
+                        b.poly(&corners(square), ink);
+                    }
+                }
+            }
+        }
+    }
+}
+fn how_rare(def: Option<&CardDef>) -> Rarity {
+    def.map_or(Rarity::Common, |d| d.rarity)
 }
 
 /// A plus or a cross: which it is must not depend on telling red from green.
@@ -123,12 +150,13 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
         }
     });
     // The stencil slipped a little on the second pass.
-    let s = 48.0 + 4.0 * hover;
+    let s = 55.0 + 4.0 * hover;
     glyph(pen, icon, c + v2(4.0, 5.0), s, paper, color);
     glyph(pen, icon, c, s, ink, color);
 
     let tape_y = pic.end().y - 3.0;
-    let (label, tape) = rarity(def.map_or(Rarity::Common, |d| d.rarity));
+    let rare = how_rare(def);
+    let (label, paint) = rarity(rare);
     pen.at(v2(0.0, tape_y), 0.03, V2::ONE, |pen| {
         let style = display(24.0, ink);
         let w = pen.width(label, style) + 28.0;
@@ -136,9 +164,8 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
             let bar = |w: f32| Rect2::new(v2(-w, -31.0) / 2.0, v2(w, 31.0));
             let all = bar(CARD.x + 8.0);
             b.poly(&corners(all.grow(2.5)), ink);
-            b.poly(&corners(all), tape);
-            stripes(b, &corners(all), 16.0, ink);
-            b.poly(&corners(bar(w)), tape);
+            tape(b, all, rare, paint, 15.0);
+            b.poly(&corners(bar(w)), paint);
         });
         pen.text(label, V2::ZERO, style);
     });
@@ -171,18 +198,42 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
     pen.paragraph(def.description, v2(0.0, (end + foot - 6.0) / 2.0), CARD.x - 48.0, flavour);
 }
 
-/// The back of a card.
+/// The back of a card: a bill that has been turned over, sealed with barrier tape.
 pub fn back(pen: &mut Pen) {
     let r = Rect2::new(-CARD / 2.0, CARD);
     pen.sheet_shadow(r, 12.0);
     pen.cached(&"card back", V2::ZERO, |b| {
-        scrap(b, r, 8.0, 4, rgb(PANEL));
-        dots(b, r.grow(-14.0), 15.0, rgb(PANEL_HI), |x, y| {
-            0.75 - (v2(x, y) - v2(0.5, 0.5)).length()
+        scrap(b, r, 8.0, 4, rgb(PAPER));
+        scrap(b, r.grow(-14.0), 6.0, 6, rgb(INK));
+        dots(b, r.grow(-22.0), 15.0, rgb(0x8f1c48), |x, y| {
+            (v2((x - 0.5) * 1.3, y - 0.46).length() * 1.5 - 0.42).max(0.0)
         });
-        b.stroke(&gnawed(&corners(r.grow(-13.0)), 3.0, 40.0, 8), 4.0, rgb(PAPER), true);
-        doodle(b, V2::ZERO, 80.0, 5.0, rgb(PAPER), 9);
+        let c = v2(0.0, -30.0);
+        overspray(b, c, 104.0, rgb(PINK), 12);
+        let cloud: Vec<V2> = (0..56)
+            .map(|i| i as f32 * TAU / 56.0)
+            .map(|a| c + dir(a) * (110.0 + (a * 3.0).sin() * 4.0 + (a * 8.0).sin() * 2.0))
+            .collect();
+        b.star(c, &cloud, rgb(PINK), rgb(PINK));
+        for (x, long) in [(-70.0, 34.0), (-22.0, 16.0), (30.0, 48.0), (74.0, 22.0)] {
+            let y = c.y + (108.0f32 * 108.0 - x * x).sqrt() * 0.94;
+            drip(b, v2(x, y), long, 10.0, rgb(PINK));
+        }
+        for (y, turn) in [(-200.0, 0.16), (190.0, -0.1)] {
+            let xf = crate::arena::brush::Xf::new(v2(0.0, y), turn);
+            let bar = |h: f32| {
+                let all = xf.all(&corners(rect(-260.0, -h / 2.0, 520.0, h)));
+                crate::arena::brush::clip(&all, &corners(r.grow(-4.0)))
+            };
+            b.poly(&bar(39.0), rgb(INK));
+            b.poly(&bar(33.0), rgb(YELLOW));
+            stripes(b, &bar(33.0), 18.0, rgb(INK));
+        }
     });
+    let c = v2(0.0, -30.0);
+    glyph(pen, "skull", c + v2(5.0, 7.0), 70.0, rgb(PAPER), rgb(PINK));
+    glyph(pen, "skull", c, 70.0, rgb(INK), rgb(PINK));
+    pen.text("NO PEEKING", v2(0.0, 142.0), stencil(38.0, rgb(PAPER)));
 }
 
 /// A card mid-flip: `t` from 0 (back) to 1 (front).
@@ -197,8 +248,11 @@ pub fn flipping(pen: &mut Pen, id: CardId, t: f32, hover: f32, owned: usize) {
 
 /// A small tile with just the icon, `size` wide.
 pub fn chip(pen: &mut Pen, id: CardId, center: V2, size: f32, count: usize) {
-    let (icon, color, _) = card_glyph(cards::get(id));
+    let def = cards::get(id);
+    let (icon, color, frame) = card_glyph(def);
     let fill = mix(color, rgb(PAPER), 0.25);
+    // Along the lower edge, if there is room for it.
+    let foot = if size < 34.0 { 0.0 } else { size * 0.16 };
     pen.cached(&("chip", id.0, size), center, |b| {
         let seed = id.0 as u32 * 7;
         let r = Rect2::new(v2(size, size) / -2.0, v2(size, size));
@@ -206,8 +260,15 @@ pub fn chip(pen: &mut Pen, id: CardId, center: V2, size: f32, count: usize) {
             |grow: f32, bite: f32| gnawed(&corners(r.grow(grow)), size * bite, size * 0.4, seed);
         b.star(V2::ZERO, &square(1.5, 0.08), rgb(INK), rgb(INK));
         b.star(V2::ZERO, &square(-size * 0.07, 0.06), fill, fill);
+        if foot > 0.0 {
+            let w = size * 0.94;
+            let bar = rect(-w / 2.0, size * 0.47 - foot, w, foot);
+            b.poly(&corners(rect(-w / 2.0, bar.position.y - 2.0, w, 3.0)), rgb(INK));
+            tape(b, bar, how_rare(def), frame, foot / 2.0);
+        }
     });
-    glyph(pen, icon, center, size * 0.3, rgb(INK), fill);
+    let s = if foot > 0.0 { 0.355 } else { 0.41 };
+    glyph(pen, icon, center - v2(0.0, foot * 0.5), size * s, rgb(INK), fill);
     if count > 1 {
         let r = (size * 0.3).max(9.0).min(14.0f32.max(size * 0.22));
         pen.burst(&count.to_string(), center + v2(size * 0.4, size * 0.36), r);
@@ -215,8 +276,9 @@ pub fn chip(pen: &mut Pen, id: CardId, center: V2, size: f32, count: usize) {
 }
 
 /// The paper that rows and tiles are printed on, with barrier tape for the rarity on the left.
-fn slip(pen: &mut Pen, id: CardId, r: Rect2, tape: f32, hot: bool) {
-    let (_, color, frame) = card_glyph(cards::get(id));
+fn slip(pen: &mut Pen, id: CardId, r: Rect2, wide: f32, hot: bool) {
+    let def = cards::get(id);
+    let (_, color, frame) = card_glyph(def);
     pen.cached(&("slip", id.0, r.size, hot), r.position, |b| {
         let r = Rect2::new(V2::ZERO, r.size);
         let seed = id.0 as u32 * 13;
@@ -229,9 +291,9 @@ fn slip(pen: &mut Pen, id: CardId, r: Rect2, tape: f32, hot: bool) {
         dots(b, half, 12.0, mix(rgb(PAPER), color, 0.35), |x, y| {
             (x * 0.6 + y * 0.3 - 0.4).max(0.0)
         });
-        let bar = corners(rect(0.0, 0.0, tape, r.size.y).grow(-3.0));
-        b.poly(&bar, frame);
-        stripes(b, &bar, 9.0, rgb(INK));
+        let bar = rect(3.0, 3.0, wide - 4.0, r.size.y - 6.0);
+        b.poly(&corners(bar.grow(1.5)), rgb(INK));
+        tape(b, bar, how_rare(def), frame, 8.0);
     });
 }
 
@@ -301,10 +363,10 @@ pub fn tile(pen: &mut Pen, id: CardId, r: Rect2, owned: usize, hot: bool) {
     let room = r.end().x - left - 16.0;
     pen.text_fit(&title(id), v2(left, y + 20.0), room, stencil(34.0, rgb(INK)).left());
     let Some(def) = cards::get(id) else { return };
-    let (label, tape) = rarity(def.rarity);
+    let (label, paint) = rarity(def.rarity);
     let style = display(16.0, rgb(INK));
     let w = pen.width(label, style) + 14.0;
-    pen.fill(rect(left, y + 39.0, w, 21.0), tape);
+    pen.fill(rect(left, y + 39.0, w, 21.0), paint);
     pen.text(label, v2(left + w / 2.0, y + 49.5), style);
     if owned > 0 {
         let at = v2(r.end().x - 16.0, y + 49.0);

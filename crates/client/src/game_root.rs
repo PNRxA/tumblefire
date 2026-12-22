@@ -182,6 +182,9 @@ impl INode2D for GameRoot {
             let e = &mut shared.extra;
             (e.codex, e.wardrobe, e.profile) = (tab, tab, tab);
         }
+        if args.proof.is_some() || args.brand.is_some() {
+            self.ui().prove(args.proof.as_deref().unwrap_or("brand"), args.brand.clone());
+        }
         self.screen = args.screen.or(args.editor_map.is_some().then_some(Page::Workshop));
         editor::library::init(&maps_dir(&args));
         for n in 0..args.couch.map_or(0, |n| n as i32) {

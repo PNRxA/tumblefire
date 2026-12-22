@@ -3,12 +3,13 @@
 use super::blob::Blob;
 use super::brush::*;
 use super::layers::Text;
+use super::stencil::Stencil;
 use super::theme::*;
 use crate::style::colors;
 use crate::style::ink::{gnawed, mark};
 use godot::builtin::{Color, Vector2};
 use std::collections::BTreeMap;
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use tumblefire_core::protocol::*;
 
 /// The interface shows the players along the top of the screen; keep labels out from under it.
@@ -94,103 +95,67 @@ impl Tags {
             let grow = grow * ((2.2 - e.age) * 8.0).min(1.0);
             let at = blob.pos + v2(blob.radius + 52.0, -blob.radius - 50.0);
             let xf = Xf::at(at).scale(grow, grow).rotate((e.age * 5.0).sin() * 0.05);
-            let tail = [v2(-24.0, 12.0), v2(-46.0, 40.0), v2(-6.0, 24.0)];
-            b.poly(&xf.all(&inset(&tail, -4.0)), rgb(INK));
-            b.oval(&xf, v2(0.0, 0.0), v2(34.0, 30.0), rgb(INK));
-            b.oval(&xf, v2(0.0, 0.0), v2(30.0, 26.0), Color::WHITE);
-            b.poly(&xf.all(&tail), Color::WHITE);
-            icon(b, &xf, e.emote);
+            bubble(b, &xf, e.emote);
         }
     }
 }
 
+/// Emotes by number, 100 to the 20 pixels that they reach.
+const EMOTE_ART: [&str; EMOTES as usize] = [
+    // Laughing until it leaks
+    "Gy 0 -92 60 -74 90 -30 92 26 60 76 0 94 -58 78 -92 28 -90 -30 -58 -76; d_,17;
+     pk,6 -62 4 62 4 48 48 0 70 -48 48; pw -50 9 -8 9 -8 26 -44 26; pw 2 9 50 9 44 26 2 26; op 6 54 26 10;
+     sk,15 -62 -48 -28 -28 -62 -12; sk,15 62 -48 28 -28 62 -12; Gb 78 -26 96 0 82 14 68 2; Gb -78 -26 -68 2 -82 14 -96 0",
+    // A heart that has been stapled
+    "Pp,14 0 -44 28 -78 68 -78 96 -44 92 0 0 94 -92 0 -96 -44 -68 -78 -28 -78; d_,17; sk,11 8 -48 -12 -18 16 6 -6 40;
+     sw,10 -26 -26 12 -34; sw,10 -14 16 26 10; cw,12 -74 -22 -66 -46 -46 -56",
+    // Furious
+    "Pr,3 0 -96 28 -72 60 -84 68 -48 96 -34 84 2 98 38 64 50 50 86 14 76 -20 96 -44 74 -82 66 -76 28 -98 2 -78 -30 -80 -66 -42 -66; d_,17;
+     sk,18 -56 -40 -14 -16; sk,18 56 -40 14 -16; ow -32 0 13 13; ow 32 0 13 13; ok -28 2 6 6; ok 28 2 6 6; pk,4 -44 28 44 28 44 58 -44 58; sw,7 -34 43 34 43; sk,5 -18 32 -18 54; sk,5 0 32 0 54; sk,5 18 32 18 54",
+    // Wow
+    "Gy 0 -92 60 -74 90 -30 92 26 60 76 0 94 -58 78 -92 28 -90 -30 -58 -76; d_,17;
+     ow -34 -28 24 28; ow 34 -28 24 28; ak,8 -34 -28 24 28 0 360; ak,8 34 -28 24 28 0 360; ok -34 -26 8 9; ok 34 -26 8 9; ok 0 42 24 32; op 0 58 14 11",
+    // In tears, and more than a few
+    "Gb 0 -92 60 -74 90 -30 92 26 60 76 0 94 -58 78 -92 28 -90 -30 -58 -76; d_,17; sk,14 -62 -30 -18 -44; sk,14 62 -30 18 -44;
+     ak,13 -40 -18 18 14 0 180; ak,13 40 -18 18 14 0 180; pw,8 -56 6 -26 6 -24 88 -58 72; pw,8 56 6 26 6 24 88 58 72; ck,14 -18 52 0 38 18 52",
+    // What?
+    "Cy,30 -44 -42 -26 -80 22 -84 46 -50 28 -16 0 6 0 32; Oy 0 78 18 18; d_,12",
+    // The real thing, nearly: a star of tin
+    "Ty 0 8 104 50; d_,17; cw,11 -58 -18 -28 -24 -10 -56; sk,9 34 30 50 48; sk,9 24 44 38 62",
+    // Dead, laughing
+    "Pw,24 -86 -10 -76 -66 -34 -94 34 -94 76 -66 86 -10 66 40 46 48 44 90 -44 90 -46 48 -66 40; d_,17;
+     ok -36 -16 22 24; ok 36 -16 22 24; pk 0 16 14 38 -14 38; sk,9 -20 62 -20 88; sk,9 0 62 0 88; sk,9 20 62 20 88; sk,8 18 -90 8 -66 24 -52",
+];
+
+fn emote_ink(letter: u8) -> Color {
+    rgb(match letter {
+        b'y' => colors::YELLOW,
+        b'p' => colors::PINK,
+        b'r' => 0xf0322f,
+        b'b' => 0x4fb4e0,
+        b'w' => colors::PAPER_WHITE,
+        _ => INK,
+    })
+}
+
+/// What somebody says, about 35 pixels around the origin of `xf`: a scrap of paper, torn off.
+pub fn bubble(b: &mut Brush, xf: &Xf, emote: u8) {
+    const SCRAP: &str = "Pw,3 -84 -78 -30 -86 26 -80 84 -88 94 -30 86 10 95 60 44 74 -8 68 -62 124 -52 70 -92 64 -86 8 -96 -34;
+        pc -90 40 -58 44 -20 58 20 56 64 64 44 73 -8 67 -51 69 -91 63; dc,10";
+    let xf = xf.scale(34.0, 34.0);
+    let scrap = Stencil::of(SCRAP);
+    b.hull(&scrap, &xf.moved(v2(3.0, 4.0)), 34.0, 0.1, fade(rgb(INK), 0.35));
+    b.stamp(&scrap, &xf, 34.0, |letter| match letter {
+        b'c' => rgb(0xd9cdb2),
+        l => emote_ink(l),
+    });
+    icon(b, &xf.shift(v2(0.0, -0.08)).scale(1.0 / 34.0, 1.0 / 34.0), emote);
+}
+
 /// A small face or symbol, about 40 px wide around the origin of `xf`.
 pub fn icon(b: &mut Brush, xf: &Xf, emote: u8) {
-    let ink = rgb(INK);
-    let curve = |c: Vector2, r: Vector2, from: f32, to: f32| -> Vec<Vector2> {
-        (0..=8)
-            .map(|k| {
-                let d = dir(from + (to - from) * k as f32 / 8.0);
-                xf.p(c + v2(d.x * r.x, d.y * r.y))
-            })
-            .collect()
-    };
-    let face = |b: &mut Brush, c: u32| {
-        b.oval(xf, v2(0.0, 0.0), v2(20.0, 20.0), ink);
-        b.oval(xf, v2(0.0, 0.0), v2(17.0, 17.0), rgb(c));
-    };
-    let eyes = |b: &mut Brush, h: f32| {
-        for x in [-6.5, 6.5] {
-            b.oval(xf, v2(x, -4.0), v2(2.6, h), ink);
-        }
-    };
-    match emote {
-        0 => {
-            face(b, 0xffd23f);
-            for x in [-7.0, 7.0] {
-                b.polyline(&curve(v2(x, -2.0), v2(4.0, 5.0), PI, TAU), 3.0, ink);
-            }
-            b.poly(&curve(v2(0.0, 3.0), v2(10.0, 10.0), 0.0, PI), ink);
-            b.poly(&curve(v2(0.0, 8.5), v2(5.5, 3.5), 0.0, PI), rgb(0xff5a6e));
-        }
-        1 => {
-            for (grow, c) in [(4.0, ink), (0.0, rgb(0xff4f6e))] {
-                for x in [-7.5, 7.5] {
-                    b.oval(xf, v2(x, -5.0), v2(9.0 + grow, 9.0 + grow), c);
-                }
-                let tip = [
-                    v2(-15.5 - grow, -1.0),
-                    v2(0.0, -8.0 - grow),
-                    v2(15.5 + grow, -1.0),
-                    v2(0.0, 17.0 + grow * 1.4),
-                ];
-                b.poly(&xf.all(&tip), c);
-            }
-            b.oval(xf, v2(-8.0, -8.0), v2(3.0, 2.4), fade(Color::WHITE, 0.9));
-        }
-        2 => {
-            face(b, 0xff6b4a);
-            eyes(b, 3.0);
-            for s in [-1.0, 1.0] {
-                b.line(xf.p(v2(s * 11.0, -11.0)), xf.p(v2(s * 3.0, -7.0)), 3.5, ink);
-            }
-            b.polyline(&curve(v2(0.0, 11.0), v2(7.0, 5.0), PI, TAU), 3.0, ink);
-        }
-        3 => {
-            face(b, 0xffd23f);
-            eyes(b, 4.0);
-            b.oval(xf, v2(0.0, 8.0), v2(4.5, 6.0), ink);
-        }
-        4 => {
-            face(b, 0x7fc4ff);
-            eyes(b, 3.0);
-            b.polyline(&curve(v2(0.0, 11.0), v2(6.0, 4.0), PI, TAU), 3.0, ink);
-            for x in [-9.0, 9.0] {
-                b.oval(xf, v2(x, 5.0), v2(3.0, 5.0), Color::WHITE);
-            }
-        }
-        5 => {
-            let hook = curve(v2(0.0, -7.0), v2(8.0, 8.0), -PI, FRAC_PI_2);
-            b.polyline(&hook, 6.0, ink);
-            b.line(xf.p(v2(0.0, 1.0)), xf.p(v2(0.0, 5.0)), 6.0, ink);
-            b.oval(xf, v2(0.0, 14.0), v2(3.8, 3.8), ink);
-        }
-        6 => {
-            let star = |r: f32| xf.all(&star_points(v2(0.0, 1.0), r, r * 0.5, 5, 0.0));
-            b.poly(&star(24.0), ink);
-            b.star(xf.p(v2(0.0, 1.0)), &star(17.5), rgb(0xffe25e), rgb(0xffc02e));
-        }
-        _ => {
-            b.oval(xf, v2(0.0, -3.0), v2(18.0, 16.0), ink);
-            b.poly(&xf.all(&rect_points(v2(0.0, 12.0), v2(10.0, 8.0))), ink);
-            b.oval(xf, v2(0.0, -3.0), v2(15.0, 13.0), rgb(0xf2f0e6));
-            b.poly(&xf.all(&rect_points(v2(0.0, 11.0), v2(7.0, 6.0))), rgb(0xf2f0e6));
-            for x in [-6.0, 6.0] {
-                b.oval(xf, v2(x, -2.0), v2(4.2, 4.8), ink);
-                b.line(xf.p(v2(x * 0.4, 12.0)), xf.p(v2(x * 0.4, 17.0)), 2.0, ink);
-            }
-        }
-    }
+    let art = EMOTE_ART[(emote as usize).min(EMOTE_ART.len() - 1)];
+    b.stamp(&Stencil::of(art), &xf.scale(20.0, 20.0), 20.0, emote_ink);
 }
 
 /// Tells the players on this machine which blob is theirs.
@@ -294,14 +259,17 @@ pub fn paint_status(
         let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
         let k = 1.0 + 0.9 * fresh;
         let y = y.max(top + HUD_HEIGHT + 14.0);
-        let arrow = |grow: f32| {
-            [v2(-10.0 - grow, -9.0 - grow), v2(10.0 + grow, -9.0 - grow), v2(0.0, 6.0 + grow * 1.5)]
-                .map(|p| v2(pos.x, y - 8.0 * fresh) + p * k)
-        };
-        b.poly(&arrow(3.5), rgb(INK));
-        b.poly(&arrow(0.0), color);
+        // A stencilled arrow: ink, paper, and the colour of the player.
+        let at = v2(pos.x, y - 8.0 * fresh);
+        let arrow = [(-11.0, -5.0), (-5.0, -5.0), (-5.0, -14.0), (5.0, -14.0), (5.0, -5.0)];
+        let arrow: Vec<_> = (arrow.into_iter().chain([(11.0, -5.0), (0.0, 7.0)]))
+            .map(|(x, y)| at + v2(x, y) * k)
+            .collect();
+        for (grow, c) in [(5.0, rgb(INK)), (2.8, rgb(colors::PAPER_WHITE)), (0.0, color)] {
+            b.poly(&inset(&arrow, -grow), c);
+        }
         if let Some(seat) = seat {
-            let at = v2(pos.x, y - 8.0 * fresh - 22.0 * k);
+            let at = at - v2(0.0, 27.0 * k);
             text.label(&format!("P{}", seat + 1), at, 0.55 * k, lighter(color, 0.25));
         }
         if fresh > 0.0 {
