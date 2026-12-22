@@ -307,7 +307,9 @@ fn run_on(pen: &mut Pen, def: &CardDef, mid: V2, room: V2, sizes: (f32, f32), co
         let (mut x, mut line) = (0.0, 0);
         for (i, (text, good)) in def.lines.iter().enumerate() {
             let style = body(size, verdict(*good)).left();
-            let comma = if commas && i + 1 < def.lines.len() { "," } else { "" };
+            let next = def.lines.get(i + 1).filter(|_| commas).map(|l| l.0);
+            let sentence = |t: &str| t.starts_with(char::is_uppercase);
+            let comma = next.map_or("", |t| if sentence(t) { "." } else { "," });
             // Keep it in one piece if the next line has room for that.
             let whole = pen.width(text, style);
             if !commas && x > 0.0 && x + whole > room.x && whole <= room.x {
@@ -406,7 +408,7 @@ pub fn tile(pen: &mut Pen, id: CardId, r: Rect2, owned: usize, hot: bool) {
     }
 }
 
-/// Icon and name with what it does in one line below, `r.size` about 280 by 60.
+/// Icon and name with what it does below, `r.size` about 280 to 360 by 76.
 pub fn line(pen: &mut Pen, id: CardId, r: Rect2, hot: bool) {
     slip(pen, id, r, 11.0, hot);
     let icon = (r.size.y - 14.0).min(44.0);
@@ -414,9 +416,11 @@ pub fn line(pen: &mut Pen, id: CardId, r: Rect2, hot: bool) {
     chip(pen, id, v2(r.position.x + 24.0 + icon / 2.0, mid), icon, 1);
     let left = r.position.x + 34.0 + icon;
     let room = r.end().x - left - 10.0;
-    pen.text_fit(&title(id), v2(left, mid - 13.0), room, display(19.0, rgb(INK)).left());
+    let (top, foot) = (r.position.y + 6.0, r.end().y - 6.0);
+    pen.text_fit(&title(id), v2(left, top + 11.0), room, display(19.0, rgb(INK)).left());
     if let Some(def) = cards::get(id) {
-        let size = v2(room, 2.0 * 16.5);
-        run_on(pen, def, v2(left, mid + 12.0), size, (16.0, 11.0), true);
+        let top = top + 21.0;
+        let at = v2(left, (top + foot) / 2.0);
+        run_on(pen, def, at, v2(room, foot - top), (18.0, 12.0), true);
     }
 }

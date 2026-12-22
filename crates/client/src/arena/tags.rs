@@ -7,7 +7,7 @@ use super::stencil::Stencil;
 use super::theme::*;
 use crate::style::colors;
 use crate::style::ink::{gnawed, mark};
-use godot::builtin::{Color, Vector2};
+use godot::builtin::{Color, Rect2, Vector2};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use tumblefire_core::protocol::*;
@@ -34,6 +34,12 @@ struct Bubble {
 pub struct Tags {
     numbers: Vec<Number>,
     emotes: BTreeMap<PlayerId, Bubble>,
+    /// How far names are moved up, to clear those of others.
+    lifts: BTreeMap<PlayerId, f32>,
+    /// How much of the way there they get in the current frame, 0..=1.
+    follow: f32,
+    /// Where names are in the current frame.
+    taken: Vec<Rect2>,
 }
 
 /// Emote numbers wrap at this. In order: laugh, heart, angry, wow, cry, question, star, skull.
@@ -42,6 +48,7 @@ pub const EMOTES: u8 = 8;
 impl Tags {
     pub fn clear(&mut self) {
         self.numbers.clear();
+        self.lifts.clear();
     }
 
     pub fn amount(&mut self, of: PlayerId, pos: Vector2, amount: u32, heal: bool) {
@@ -58,7 +65,28 @@ impl Tags {
         self.emotes.insert(id, Bubble { emote: emote % EMOTES, age: 0.0 });
     }
 
+    /// Finds a place for a name that wants to be at `r` and must stay below `top`. Returns how far
+    /// up that is; gets there within a few frames. Call in the same order each time.
+    fn make_room(&mut self, id: PlayerId, r: Rect2, top: f32) -> f32 {
+        let mut up = 0.0;
+        // Each step clears at least one.
+        for _ in 0..self.taken.len() {
+            let here = Rect2::new(r.position - v2(0.0, up), r.size);
+            let Some(other) = self.taken.iter().find(|t| t.intersects(here)) else { break };
+            up = r.end().y - other.position.y + 1.0;
+        }
+        if r.position.y - up < top {
+            up = 0.0;
+        }
+        self.taken.push(Rect2::new(r.position - v2(0.0, up), r.size));
+        let lift = self.lifts.entry(id).or_insert(up);
+        *lift += (up - *lift) * self.follow;
+        *lift
+    }
+
     pub fn update(&mut self, dt: f32) {
+        self.taken.clear();
+        self.follow = 1.0 - (-18.0 * dt).exp();
         self.numbers.retain_mut(|n| {
             n.age += dt;
             n.vel *= 1.0 - (dt * 3.0).min(1.0);
@@ -177,151 +205,159 @@ pub struct Extra {
     pub king: bool,
 }
 
-/// Name, health and, for local players, ammunition, reload and pulse. `half` is half the size
-/// of the arena.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_status(
-    blob: &Blob,
-    s: &PlayerState,
-    name: &str,
-    marker: Option<Marker>,
-    extra: Extra,
-    half: Vector2,
-    time: f32,
-    b: &mut Brush,
-    text: &mut Text,
-) {
-    let (r, pos, top) = (blob.radius, blob.pos, -half.y);
-    let you = marker.is_some();
-    let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
-    let mut bar = pos - v2(0.0, r + 24.0 + headroom);
-    // Below the blob when there is no room above, but not for one that is out of sight anyway.
-    if bar.y < top + HUD_HEIGHT + 22.0 && pos.y > top {
-        bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
-    }
-    let w: f32 = if you { 40.0 } else { 33.0 };
-    // Stay readable at the edge of the screen. For those beyond it there is an arrow instead.
-    if pos.x.abs() < half.x + r {
-        let room = half.x - 12.0 - w.max(text.width(name, if you { 0.5 } else { 0.44 }) * 0.5);
-        bar.x = bar.x.clamp(-room, room);
-    }
-    let h = if you { 5.5 } else { 4.5 };
-    let block = |b: &mut Brush, from: f32, to: f32, c: Color, grow: f32| {
-        let (x0, x1) = (-w + 2.0 * w * from, -w + 2.0 * w * to);
-        if x1 - x0 > 0.5 {
-            let half = v2((x1 - x0) * 0.5 + grow, h + grow);
-            b.poly(&rect_points(bar + v2((x0 + x1) * 0.5, 0.0), half), c);
+impl Tags {
+    /// Name, health and, for local players, ammunition, reload and pulse. `half` is half the size
+    /// of the arena.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_status(
+        &mut self,
+        blob: &Blob,
+        s: &PlayerState,
+        name: &str,
+        marker: Option<Marker>,
+        extra: Extra,
+        half: Vector2,
+        time: f32,
+        b: &mut Brush,
+        text: &mut Text,
+    ) {
+        let (r, pos, top) = (blob.radius, blob.pos, -half.y);
+        let you = marker.is_some();
+        let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
+        let mut bar = pos - v2(0.0, r + 24.0 + headroom);
+        // Below the blob when there is no room above, but not for one that is out of sight anyway.
+        if bar.y < top + HUD_HEIGHT + 22.0 && pos.y > top {
+            bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
         }
-    };
-    block(b, 0.0, 1.0, fade(rgb(INK), 0.9), 3.0);
-    block(b, 0.0, 1.0, rgb(colors::NIGHT), 0.0);
-    block(b, 0.0, blob.hp_trail, Color::WHITE, 0.0);
-    let good = mix(rgb(0xff4b3e), rgb(0xffc93c), blob.hp * 2.0);
-    let color = mix(good, rgb(0x74e35c), blob.hp * 2.0 - 1.0);
-    let color = if blob.hp < 0.3 { lighter(color, 0.3 + 0.3 * (time * 9.0).sin()) } else { color };
-    block(b, 0.0, blob.hp, color, 0.0);
-    // Quarters, to read it at a glance.
-    for k in 1..4 {
-        let x = -w + 2.0 * w * k as f32 / 4.0;
-        b.poly(&rect_points(bar + v2(x, 0.0), v2(1.1, h)), rgb(INK));
-    }
-
-    let name_at = bar - v2(0.0, 13.0);
-    let edge = name_tag(b, text, name, name_at, if you { 0.5 } else { 0.44 }, blob.look, you);
-    if let Some(team) = extra.team {
-        super::hill::paint_badge(b, name_at - v2(edge + 15.0, 7.0), 8.0, team);
-    }
-    if let Some(level) = extra.level {
-        // Dots, one more for each step up.
-        let n = level as i32 + 1;
-        for i in 0..n {
-            let at = name_at + v2(edge + 11.0 + i as f32 * 6.5, -7.0);
-            b.circle(at, 4.2, fade(rgb(INK), 0.8));
-            b.circle(at, 2.5, rgb(crate::ui::rules::level_color(level)));
+        let w: f32 = if you { 40.0 } else { 33.0 };
+        // Stay readable at the edge of the screen. For those beyond it there is an arrow instead.
+        if pos.x.abs() < half.x + r {
+            let room = half.x - 12.0 - w.max(text.width(name, if you { 0.5 } else { 0.44 }) * 0.5);
+            bar.x = bar.x.clamp(-room, room);
         }
-    }
-    let mut name_at = name_at;
-    if let Some((left, of)) = extra.lives {
-        name_at.y -= 27.0;
-        super::hill::paint_lives(b, name_at, left, of);
-        name_at.y += 6.0;
-    }
-    if extra.king {
-        name_at.y -= 30.0;
-        super::hill::paint_crown(b, name_at, 15.0, rgb(0xffd23f), rgb(INK));
-        name_at.y += 6.0;
-    }
-
-    let reloading = !s.reload.is_zero();
-    if let Some(Marker { seat, color }) = marker {
-        // bouncing marker, insistent right after spawning
-        let fresh = (1.0 - (blob.since_spawn - 1.6).max(0.0)).clamp(0.0, 1.0);
-        let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
-        let k = 1.0 + 0.9 * fresh;
-        let y = y.max(top + HUD_HEIGHT + 14.0);
-        // A stencilled arrow: ink, paper, and the colour of the player.
-        let at = v2(pos.x, y - 8.0 * fresh);
-        let arrow = [(-11.0, -5.0), (-5.0, -5.0), (-5.0, -14.0), (5.0, -14.0), (5.0, -5.0)];
-        let arrow: Vec<_> = (arrow.into_iter().chain([(11.0, -5.0), (0.0, 7.0)]))
-            .map(|(x, y)| at + v2(x, y) * k)
-            .collect();
-        for (grow, c) in [(5.0, rgb(INK)), (2.8, rgb(colors::PAPER_WHITE)), (0.0, color)] {
-            b.poly(&inset(&arrow, -grow), c);
-        }
-        if let Some(seat) = seat {
-            let at = at - v2(0.0, 27.0 * k);
-            text.label(&format!("P{}", seat + 1), at, 0.55 * k, lighter(color, 0.25));
-        }
-        if fresh > 0.0 {
-            let pulse = (time * 1.6).fract();
-            b.ring(
-                pos,
-                r + 14.0 + pulse * 46.0,
-                5.0 * (1.0 - pulse),
-                fade(color, fresh * (1.0 - pulse)),
-            );
+        let size = if you { 0.5 } else { 0.44 };
+        let wide = text.width(name, size) * 0.5 + 24.0;
+        let room = Rect2::new(bar - v2(wide, 34.0), v2(2.0 * wide, 42.0));
+        bar.y -= self.make_room(s.id, room, top + HUD_HEIGHT);
+        let h = if you { 5.5 } else { 4.5 };
+        let block = |b: &mut Brush, from: f32, to: f32, c: Color, grow: f32| {
+            let (x0, x1) = (-w + 2.0 * w * from, -w + 2.0 * w * to);
+            if x1 - x0 > 0.5 {
+                let half = v2((x1 - x0) * 0.5 + grow, h + grow);
+                b.poly(&rect_points(bar + v2((x0 + x1) * 0.5, 0.0), half), c);
+            }
+        };
+        block(b, 0.0, 1.0, fade(rgb(INK), 0.9), 3.0);
+        block(b, 0.0, 1.0, rgb(colors::NIGHT), 0.0);
+        block(b, 0.0, blob.hp_trail, Color::WHITE, 0.0);
+        let good = mix(rgb(0xff4b3e), rgb(0xffc93c), blob.hp * 2.0);
+        let color = mix(good, rgb(0x74e35c), blob.hp * 2.0 - 1.0);
+        let color =
+            if blob.hp < 0.3 { lighter(color, 0.3 + 0.3 * (time * 9.0).sin()) } else { color };
+        block(b, 0.0, blob.hp, color, 0.0);
+        // Quarters, to read it at a glance.
+        for k in 1..4 {
+            let x = -w + 2.0 * w * k as f32 / 4.0;
+            b.poly(&rect_points(bar + v2(x, 0.0), v2(1.1, h)), rgb(INK));
         }
 
-        // ammunition or reload, below the blob
-        let foot = pos + v2(0.0, r + 18.0);
-        if reloading {
-            let done = 1.0 - s.reload.get();
-            let half = 30.0;
-            b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 12.0, fade(rgb(INK), 0.9));
-            b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 6.0, rgb(colors::NIGHT));
-            b.line(
-                foot - v2(half, 0.0),
-                foot + v2(half * (done * 2.0 - 1.0), 0.0),
-                6.0,
-                rgb(colors::YELLOW),
-            );
-        } else {
-            let n = s.max_ammo.clamp(1, 30) as i32;
-            let per_row = 12;
+        let name_at = bar - v2(0.0, 13.0);
+        let edge = name_tag(b, text, name, name_at, size, blob.look, you);
+        if let Some(team) = extra.team {
+            super::hill::paint_badge(b, name_at - v2(edge + 15.0, 7.0), 8.0, team);
+        }
+        if let Some(level) = extra.level {
+            // Dots, one more for each step up.
+            let n = level as i32 + 1;
             for i in 0..n {
-                let (row, col) = (i / per_row, i % per_row);
-                let in_row = (n - row * per_row).min(per_row);
-                let x = (col as f32 - (in_row - 1) as f32 * 0.5) * 9.5;
-                let at = foot + v2(x, row as f32 * 14.0);
-                let full = i < s.ammo as i32;
-                b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 8.5, fade(rgb(INK), 0.85));
-                if full {
-                    b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 4.6, rgb(colors::PAPER));
-                }
+                let at = name_at + v2(edge + 11.0 + i as f32 * 6.5, -7.0);
+                b.circle(at, 4.2, fade(rgb(INK), 0.8));
+                b.circle(at, 2.5, rgb(crate::ui::rules::level_color(level)));
             }
         }
-        // pulse cooldown around the blob
-        if !s.pulse_cooldown.is_zero() {
-            let done = 1.0 - s.pulse_cooldown.get();
-            let ring = r + 9.0;
-            b.ring(pos, ring, 5.0, fade(rgb(INK), 0.35));
-            b.arc(pos, ring, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, fade(rgb(SHIELD), 0.9));
+        let mut name_at = name_at;
+        if let Some((left, of)) = extra.lives {
+            name_at.y -= 27.0;
+            super::hill::paint_lives(b, name_at, left, of);
+            name_at.y += 6.0;
         }
-    } else if reloading {
-        let done = 1.0 - s.reload.get();
-        let at = bar + v2(w + 15.0, 0.0);
-        b.ring(at, 6.0, 7.0, fade(rgb(INK), 0.8));
-        b.arc(at, 6.0, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, rgb(colors::YELLOW));
+        if extra.king {
+            name_at.y -= 30.0;
+            super::hill::paint_crown(b, name_at, 15.0, rgb(0xffd23f), rgb(INK));
+            name_at.y += 6.0;
+        }
+
+        let reloading = !s.reload.is_zero();
+        if let Some(Marker { seat, color }) = marker {
+            // bouncing marker, insistent right after spawning
+            let fresh = (1.0 - (blob.since_spawn - 1.6).max(0.0)).clamp(0.0, 1.0);
+            let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
+            let k = 1.0 + 0.9 * fresh;
+            let y = y.max(top + HUD_HEIGHT + 14.0);
+            // A stencilled arrow: ink, paper, and the colour of the player.
+            let at = v2(pos.x, y - 8.0 * fresh);
+            let arrow = [(-11.0, -5.0), (-5.0, -5.0), (-5.0, -14.0), (5.0, -14.0), (5.0, -5.0)];
+            let arrow: Vec<_> = (arrow.into_iter().chain([(11.0, -5.0), (0.0, 7.0)]))
+                .map(|(x, y)| at + v2(x, y) * k)
+                .collect();
+            for (grow, c) in [(5.0, rgb(INK)), (2.8, rgb(colors::PAPER_WHITE)), (0.0, color)] {
+                b.poly(&inset(&arrow, -grow), c);
+            }
+            if let Some(seat) = seat {
+                let at = at - v2(0.0, 27.0 * k);
+                text.label(&format!("P{}", seat + 1), at, 0.55 * k, lighter(color, 0.25));
+            }
+            if fresh > 0.0 {
+                let pulse = (time * 1.6).fract();
+                b.ring(
+                    pos,
+                    r + 14.0 + pulse * 46.0,
+                    5.0 * (1.0 - pulse),
+                    fade(color, fresh * (1.0 - pulse)),
+                );
+            }
+
+            // ammunition or reload, below the blob
+            let foot = pos + v2(0.0, r + 18.0);
+            if reloading {
+                let done = 1.0 - s.reload.get();
+                let half = 30.0;
+                b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 12.0, fade(rgb(INK), 0.9));
+                b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 6.0, rgb(colors::NIGHT));
+                b.line(
+                    foot - v2(half, 0.0),
+                    foot + v2(half * (done * 2.0 - 1.0), 0.0),
+                    6.0,
+                    rgb(colors::YELLOW),
+                );
+            } else {
+                let n = s.max_ammo.clamp(1, 30) as i32;
+                let per_row = 12;
+                for i in 0..n {
+                    let (row, col) = (i / per_row, i % per_row);
+                    let in_row = (n - row * per_row).min(per_row);
+                    let x = (col as f32 - (in_row - 1) as f32 * 0.5) * 9.5;
+                    let at = foot + v2(x, row as f32 * 14.0);
+                    let full = i < s.ammo as i32;
+                    b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 8.5, fade(rgb(INK), 0.85));
+                    if full {
+                        b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 4.6, rgb(colors::PAPER));
+                    }
+                }
+            }
+            // pulse cooldown around the blob
+            if !s.pulse_cooldown.is_zero() {
+                let done = 1.0 - s.pulse_cooldown.get();
+                let ring = r + 9.0;
+                b.ring(pos, ring, 5.0, fade(rgb(INK), 0.35));
+                b.arc(pos, ring, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, fade(rgb(SHIELD), 0.9));
+            }
+        } else if reloading {
+            let done = 1.0 - s.reload.get();
+            let at = bar + v2(w + 15.0, 0.0);
+            b.ring(at, 6.0, 7.0, fade(rgb(INK), 0.8));
+            b.arc(at, 6.0, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, rgb(colors::YELLOW));
+        }
     }
 }
 

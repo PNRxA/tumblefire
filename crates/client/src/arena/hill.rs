@@ -146,8 +146,10 @@ pub fn paint_hill(
     let goal = view.setup.hold_ticks.max(1) as f32;
     let best = held.iter().max_by_key(|h| h.1).map(|h| h.0);
     let Some(side) = owner.or(best) else {
-        let label = if contested { "CONTESTED" } else { "THE HILL" };
-        text.label(label, tip - v2(0.0, 22.0), 0.7, lighter(shown, 0.3));
+        // That it is contested, the line at the top of the screen says.
+        if !contested {
+            text.label("THE HILL", tip - v2(0.0, 22.0), 0.7, lighter(shown, 0.3));
+        }
         return;
     };
     let ticks = held.iter().find(|h| h.0 == side).map_or(0, |h| h.1) as f32;
@@ -160,11 +162,7 @@ pub fn paint_hill(
     if done > 0.01 {
         over.poly(&rect_points(bar - v2(w * (1.0 - done), 0.0), v2(w * done, 7.5)), c);
     }
-    let label = if contested {
-        "CONTESTED".to_string()
-    } else {
-        format!("{:.1} / {:.0}", ticks / TICK_RATE as f32, goal / TICK_RATE as f32)
-    };
+    let label = format!("{:.1} / {:.0}", ticks / TICK_RATE as f32, goal / TICK_RATE as f32);
     let c = if contested { lighter(rgb(colors::RED), 0.5 * beat) } else { Color::WHITE };
     text.label(&label, bar - v2(0.0, 19.0), 0.62, c);
 }

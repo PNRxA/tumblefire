@@ -105,7 +105,7 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32, echo: bool) {
         Particle::new(Kind::Glow, at)
             .size(r * 3.0, r * 1.6)
             .life(0.32)
-            .color(fade(rgb(0xffb45e), 0.65)),
+            .color(fade(rgb(0xffb45e), 0.4)),
     );
     // fireball: white core, then layered lobes that turn to smoke
     ps.burst(9, |g| {

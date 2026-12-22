@@ -248,7 +248,7 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
             pen.boxed(all, 24.0, Some(fill), Some(border), None);
             let hop = (time() * 3.0 + slot as f32).sin().abs();
             let pose = Pose { squash: 0.94 + 0.08 * hop, ..Default::default() };
-            blob(pen, v2(mid, 66.0 - hop * 5.0), 27.0, profile.look, pose);
+            blob(pen, v2(mid, 61.0 - hop * 5.0), 25.0, profile.look, pose);
             badge(pen, v2(24.0, 20.0), slot, color, 18.0);
             let ink = rgb(if seat.lost.is_some() { RED } else { QUIET });
             device_glyph(pen, v2(tile.size.x - 25.0, 20.0), 9.5, seat.device, ink);

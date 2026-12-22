@@ -494,7 +494,12 @@ impl Arena {
                 elements::paint_tongue(main, owner.pos, px(b.pos), t);
             }
         }
+        let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
+        // Nothing hides a player: of the water, only its dots are in front of them.
+        elements::paint_water(main, wash, glow, &view.map.def, terrain, t);
         self.particles.draw_behind(main);
+        self.particles.draw(main, glow);
+        self.bullets.paint(&frame.bullets, color, true, main, glow);
         for (&id, blob) in alive(false).chain(alive(true)) {
             let own = view.is_local(id);
             if let Some(team) = view.roster.get(&id).and_then(|r| r.team) {
@@ -505,17 +510,17 @@ impl Arena {
         }
         elements::paint_cannon_fronts(main, &view.map.def, &self.elements.cannons, clock);
         elements::paint_beams(main, glow, &view.map.def, clock, t);
-        let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
-        self.bullets.paint(&frame.bullets, color, main, glow);
-        self.particles.draw(main, glow);
-        elements::paint_water(main, wash, glow, &view.map.def, terrain, t);
+        self.bullets.paint(&frame.bullets, color, false, main, glow);
         shadow.append(&cast, brush::Xf::IDENTITY);
 
         if frame.closing > 0.0 {
             let safe = px(view.map.def.safe_half_size(frame.closing));
             zone::paint(over, wash, glow, terrain.half, safe, t);
         }
-        for p in &frame.players {
+        // The people here come first, so that others make room for their names.
+        let mut players: Vec<_> = frame.players.iter().collect();
+        players.sort_by_key(|p| !view.is_local(p.state.id));
+        for p in players {
             let id = p.state.id;
             let (Some(blob), Some(entry)) = (self.blobs.get(&id), view.roster.get(&id)) else {
                 continue;
@@ -537,7 +542,7 @@ impl Arena {
                     king: matches!(&frame.objective, Objective::Hill { owner: Some(o), .. }
                         if *o == entry.side() && view.setup.hill.is_some_and(|h| h.contains(p.pos))),
                 };
-                tags::paint_status(
+                self.tags.paint_status(
                     blob,
                     &p.state,
                     &entry.name,

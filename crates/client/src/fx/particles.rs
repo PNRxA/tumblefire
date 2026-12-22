@@ -354,6 +354,7 @@ impl Particles {
 
     pub fn draw(&self, solid: &mut Brush, glow: &mut Brush) {
         let ink = rgb(INK);
+        let mut lights: Vec<Vector2> = vec![];
         for p in self.pool.iter().filter(|p| p.age >= 0.0 && !p.is_large()) {
             let (t, r, c) = p.now();
             match p.kind {
@@ -402,7 +403,12 @@ impl Particles {
                 }
                 // Always large.
                 Kind::Ring | Kind::GlowRing => {}
-                Kind::Glow => glow.glow(p.pos, r, fade(c, 1.0 - t)),
+                Kind::Glow => {
+                    // Several in one place share the light, or everybody there would be white.
+                    let near = lights.iter().filter(|q| q.distance_to(p.pos) < r * 0.5).count();
+                    lights.push(p.pos);
+                    glow.glow(p.pos, r, fade(c, (1.0 - t) / (1.0 + near as f32)));
+                }
                 Kind::Flame => {
                     let up = p.vel.try_normalized().unwrap_or(v2(0.0, -1.0));
                     // A tongue with a kink in it.

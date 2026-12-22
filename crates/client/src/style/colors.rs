@@ -129,7 +129,7 @@ pub fn site(theme: Theme) -> Site {
     let s = |paper, ink, wall, lamp, spray| Site { paper, ink, wall, lamp, spray };
     match theme {
         Theme::Dusk => s(0x8d7488, 0x35273c, 0x5f5a68, 0xffa64a, 0xe23f8f),
-        Theme::Foundry => s(0xad8267, 0x38231d, 0x66564f, 0xff8a30, 0xf26a1b),
+        Theme::Foundry => s(0x9c8a80, 0x302521, 0x615854, 0xff8a30, 0xf26a1b),
         Theme::Glacier => s(0x74909c, 0x243640, 0x56636b, 0xbfe4ff, 0x2fb7e6),
         Theme::Meadow => s(0x93a072, 0x2a3a2a, 0x5c6257, 0xffd070, 0x8fd62a),
         Theme::Neon => s(0x746c8e, 0x26203a, 0x4e4b60, 0xff5fc0, 0x17d9c4),

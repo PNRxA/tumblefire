@@ -316,10 +316,12 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             None => pen.fill(picture, rgb(INK)),
         }
         let name = map.name.to_uppercase();
-        let at = v2(size.x / 2.0, size.y - 27.0) + by;
-        pen.text_fit(&name, at, size.x - 76.0, stencil(25.0, rgb(INK)));
         let s = c.shared.borrow();
         let tally = s.record().maps.get(&maps::slug(&map.name)).copied().unwrap_or_default();
+        // Next to the trophy, if there is one.
+        let room = size.x - if tally.won > 0 { 62.0 } else { 24.0 };
+        let at = v2(8.0 + room / 2.0, size.y - 27.0) + by;
+        pen.text_fit(&name, at, room - 12.0, stencil(25.0, rgb(INK)));
         if tally.won > 0 {
             pen.stamp("trophy", v2(size.x - 26.0, size.y - 28.0) + by, 13.0, rgb(YELLOW), rgb(INK));
         }

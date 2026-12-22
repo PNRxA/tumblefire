@@ -186,7 +186,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     let x = pos.x + 64.0;
     let tag = r.bot as u8 as f32 * 36.0;
     let name = stencil(23.0, rgb(if you { YELLOW } else { PAPER })).left();
-    pen.text_fit(&r.name, v2(x + 4.0, pos.y + 21.0), size.x - 76.0 - tag, name);
+    pen.text_fit(&r.name, v2(x + 4.0, pos.y + 21.0), size.x - 82.0 - tag, name);
     if r.bot {
         let t = rect(area.end().x - 43.0, pos.y + 12.0, 33.0, 17.0);
         pen.fill(t, rgb(PAPER_EDGE));
@@ -270,7 +270,9 @@ fn come_and_go(age: f32, left: f32, from: f32) -> (f32, f32) {
 }
 
 fn kill_feed(pen: &mut Pen, hud: &HudState) {
-    for (i, k) in hud.feed.iter().rev().enumerate() {
+    // With a couch, votes are below it.
+    let most = if hud.couch() && hud.social.vote.is_some() { 4 } else { usize::MAX };
+    for (i, k) in hud.feed.iter().rev().take(most).enumerate() {
         let (dx, alpha) = come_and_go(k.age as f32, 6.0 - k.age as f32, 120.0);
         let y = 152.0 + i as f32 * 46.0;
         let style = display(21.0, rgb(PAPER)).left();
@@ -676,7 +678,7 @@ fn banner(pen: &mut Pen, hud: &HudState) {
                 let k = 1.0 + 0.03 * (age * 16.0).sin();
                 pen.at(v2(W / 2.0, y - 12.0), -0.025, v2(k, k), |pen| {
                     pen.text("SUDDEN DEATH", V2::ZERO, shout(84.0));
-                    for x in [-370.0, 370.0] {
+                    for x in [-412.0, 412.0] {
                         glyph(pen, "skull", v2(x, 0.0), 44.0, rgb(INK), rgb(INK));
                         glyph(pen, "skull", v2(x, 0.0), 38.0, rgb(PAPER), rgb(INK));
                     }

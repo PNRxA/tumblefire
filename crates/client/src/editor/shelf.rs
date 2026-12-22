@@ -221,8 +221,8 @@ fn empty(desk: &mut Desk, pen: &mut Pen) {
     });
     let look = PlayerLook { color: 2, hat: 4, ..Default::default() };
     let hop = (time() * 3.0).sin().abs() * 16.0;
-    crate::ui::blob::blob(pen, c - v2(0.0, hop), 70.0, look, Default::default());
-    pen.text("NOTHING HERE YET", c + v2(0.0, 134.0), display(62.0, rgb(INK)));
+    crate::ui::blob::blob(pen, c - v2(0.0, 6.0 + hop), 60.0, look, Default::default());
+    pen.text("NOTHING HERE YET", c + v2(0.0, 140.0), display(62.0, rgb(INK)));
     pen.text(
         "Build an arena for your friends to fall out of.",
         c + v2(0.0, 194.0),

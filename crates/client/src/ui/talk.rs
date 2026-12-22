@@ -2,7 +2,7 @@
 
 use super::Shared;
 use super::blob::{Pose, blob, player_color};
-use super::couch::{badge, key_cap, panel_rect};
+use super::couch::{CATCH_UP, badge, key_cap, panel_rect};
 use super::kit::*;
 use super::social::GROUPS;
 use super::state::HudState;
@@ -92,7 +92,9 @@ pub fn log(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if hud.social.menus.keys().any(|&k| !s.couch() || k < 2) {
         return; // In the same place.
     }
-    let (bottom, most) = if s.couch() { (H - 350.0, 3) } else { (H - 134.0, 6) };
+    // Above the cards that somebody may still have to choose from.
+    let couch = panel_rect(0).position.y - CATCH_UP.y - 40.0;
+    let (bottom, most) = if s.couch() { (couch, 3) } else { (H - 134.0, 6) };
     for (i, line) in hud.social.log.iter().rev().take(most).enumerate() {
         let y = bottom - 38.0 * i as f32;
         let alpha = smooth((9.0 - line.age) as f32 / 0.8) * smooth(line.age as f32 / 0.15);
@@ -128,6 +130,8 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let r = match (picking, slim) {
         (_, true) => rect(1290.0, 120.0, 612.0, 92.0),
         (true, _) => rect(1488.0, 128.0, 412.0, 168.0),
+        // On the left is what people say, and cards that somebody still has to choose from.
+        _ if hud.couch() => rect(1488.0, 362.0, 412.0, 168.0 + per_seat),
         _ => rect(20.0, 424.0, 412.0, 168.0 + per_seat),
     };
     let (x, y) = (r.position.x, r.position.y);

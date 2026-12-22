@@ -11,6 +11,8 @@ use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::*;
 
 const TRAIL_SECONDS: f32 = 0.13;
+/// Bullets with a larger radius fly behind players, in pixels.
+const LARGE: f32 = 12.0;
 
 /// The colour that tells bullets apart; plain ones carry their owner's.
 pub fn kind_color(kind: BulletFlags, owner: Color) -> Color {
@@ -153,17 +155,23 @@ impl Bullets {
         }
     }
 
+    /// Either those that could hide a player, or the others.
     pub fn paint(
         &self,
         bullets: &[BulletView],
         owner_color: impl Fn(PlayerId) -> Color,
+        large: bool,
         b: &mut Brush,
         glow: &mut Brush,
     ) {
+        // Many lights in one place would only be white.
+        let shine = (16.0 / bullets.len().max(1) as f32).min(1.0);
         for s in bullets {
             let owner = owner_color(s.state.owner);
             let r = (s.state.radius.get() * PIXELS_PER_METRE).max(3.5);
-            body(b, glow, s.state.kind, px(s.pos), px(s.vel), r, owner, self.time);
+            if (r > LARGE) == large {
+                body(b, glow, s.state.kind, px(s.pos), px(s.vel), r, owner, shine, self.time);
+            }
         }
     }
 }
@@ -177,6 +185,7 @@ fn body(
     vel: Vector2,
     r: f32,
     owner: Color,
+    shine: f32,
     t: f32,
 ) {
     let has = |f| kind.contains(f);
@@ -189,7 +198,7 @@ fn body(
     for (grow, c) in [(18.0, ink), (13.0, rgb(PAPER_WHITE))] {
         b.line(xf.p(-half), xf.p(half), r * 2.0 + grow, c);
     }
-    glow.glow(at, r * 5.0, fade(color, 0.55));
+    glow.glow(at, r * 5.0, fade(color, 0.55 * shine));
 
     if has(BulletFlags::STICKY) {
         // chewed gum with something ticking inside, faster and brighter once stuck

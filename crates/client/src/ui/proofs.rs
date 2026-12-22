@@ -1,9 +1,9 @@
 //! `--proof=<sheet>`: everything of one kind side by side, for whoever draws it. Not reachable
-//! from the menus.
+//! from the menus. `--tab=<n>` turns the pages of those with cards.
 
 use super::Ctx;
 use super::blob::{Pose, blob};
-use super::cards::{self, CARD};
+use super::cards;
 use super::icons::{glyph, glyph_for};
 use super::kit::*;
 use super::wardrobe::{Stage, sample};
@@ -17,9 +17,9 @@ use tumblefire_core::cards::CARDS;
 use tumblefire_core::protocol::PlayerLook;
 
 /// The sheets there are.
-pub const SHEETS: [&str; 15] = [
+pub const SHEETS: [&str; 18] = [
     "brand", "hats", "faces", "moods", "patterns", "small", "crowd", "trails", "pops", "poses",
-    "icons", "chips", "fronts", "emotes", "symbols",
+    "icons", "chips", "fronts", "tiles", "rows", "lines", "emotes", "symbols",
 ];
 
 const SYMBOLS: &[&str] = &[
@@ -83,6 +83,7 @@ const SYMBOLS: &[&str] = &[
 pub fn build(ctx: &Ctx, root: &Gd<Control>, sheet: &str) {
     let sheet = sheet.to_string();
     let mut stages: BTreeMap<u8, Stage> = BTreeMap::new();
+    let page = ctx.shared.borrow().extra.codex;
     sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
         pen.fill(rect(0.0, 0.0, W, H), rgb(0x7d7469));
         pen.fill(rect(W / 2.0, 0.0, W / 2.0, H), rgb(0x4a4650));
@@ -176,14 +177,32 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>, sheet: &str) {
                 }
             }
             "fronts" => {
-                for i in 0..10usize {
-                    let c = &CARDS[(i * 17 + 3) % CARDS.len()];
-                    pen.at(place(i, 5, 2), 0.0, v2(1.0, 1.0), |pen| match i {
-                        9 => cards::back(pen),
-                        _ => cards::front(pen, c.id, 0.0, i % 3),
+                // With the back at the end.
+                for (i, n) in (page * 10..CARDS.len() + 1).take(10).enumerate() {
+                    pen.at(place(i, 5, 2), 0.0, V2::ONE, |pen| match CARDS.get(n) {
+                        Some(c) => cards::front(pen, c.id, 0.0, i % 3),
+                        None => cards::back(pen),
                     });
                 }
-                let _ = CARD;
+            }
+            "tiles" => {
+                for (i, c) in CARDS.iter().skip(page * 20).take(20).enumerate() {
+                    let r = Rect2::new(place(i, 4, 5) - v2(213.0, 101.0), v2(426.0, 202.0));
+                    cards::tile(pen, c.id, r, i % 3, false);
+                }
+            }
+            "rows" => {
+                for (i, c) in CARDS.iter().skip(page * 36).take(36).enumerate() {
+                    let r = Rect2::new(place(i, 4, 9) - v2(225.0, 55.0), v2(450.0, 110.0));
+                    cards::row(pen, c.id, r, 1, 0.0);
+                }
+            }
+            "lines" => {
+                // As narrow as for catching up.
+                for (i, c) in CARDS.iter().skip(page * 78).take(78).enumerate() {
+                    let r = Rect2::new(place(i, 6, 13) - v2(138.0, 38.0), v2(276.0, 76.0));
+                    cards::line(pen, c.id, r, false);
+                }
             }
             "emotes" => {
                 for i in 0..tags::EMOTES {
