@@ -14,6 +14,9 @@ const TOAST_MAX: usize = 5;
 /// is announced.
 const FINALE_SECONDS: f64 = 0.85;
 pub const REVEAL_LIFE: f64 = 2.6;
+/// How long to believe in an offer that time has run out for, or that the server may have
+/// resolved without us noticing.
+const OFFER_PATIENCE: f64 = 2.0;
 /// If the room does not react to a choice within this time, let the player choose again.
 const PICK_PATIENCE: f64 = 3.0;
 
@@ -92,6 +95,8 @@ pub struct Offer {
     pub age: f64,
     /// What you chose, and how long ago.
     pub chosen: Option<(u8, f64)>,
+    /// For how long it may already have been resolved.
+    pub doubt: Option<f64>,
 }
 
 /// Someone who gets a card this time.
@@ -116,8 +121,40 @@ pub struct MatchResult {
     pub age: f64,
 }
 
+/// One of the people on this machine, and what concerns only them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Local {
+    /// Their seat on the couch.
+    pub slot: usize,
+    pub id: PlayerId,
+    pub offer: Option<Offer>,
+    /// Which card they are looking at, if they choose with buttons.
+    pub cursor: Option<usize>,
+    /// Joined mid-round and has not been in the arena yet.
+    never_spawned: bool,
+    /// Catch-up cards still to come, as far as the player has been told.
+    catch_up_known: u8,
+    /// Died in warmup, back soon.
+    respawning: bool,
+}
+
+impl Local {
+    fn new(slot: usize, id: PlayerId) -> Self {
+        Self {
+            slot,
+            id,
+            offer: None,
+            cursor: None,
+            never_spawned: true,
+            catch_up_known: 0,
+            respawning: false,
+        }
+    }
+}
+
 pub struct HudState {
-    pub you: PlayerId,
+    /// In the order of their seats.
+    pub locals: Vec<Local>,
     pub host: Option<PlayerId>,
     pub room: RoomInfo,
     /// Name of the current map.
@@ -134,7 +171,6 @@ pub struct HudState {
     /// Damage dealt this match, as far as we saw it.
     pub damage: BTreeMap<PlayerId, u32>,
     pub pickers: Vec<Picker>,
-    pub offer: Option<Offer>,
     pub reveals: Vec<Reveal>,
     pub result: Option<MatchResult>,
     pub sudden_death: bool,
@@ -142,20 +178,14 @@ pub struct HudState {
     pub round_winner: Option<PlayerId>,
     /// Newest known state per player.
     pub states: BTreeMap<PlayerId, PlayerState>,
-    /// Joined mid-round and has not been in the arena yet.
-    never_spawned: bool,
-    /// Catch-up cards still to come, as far as the player has been told.
-    catch_up_known: u8,
-    /// Died in warmup, back soon.
-    respawning: bool,
     /// For the audio system; taken once per frame.
     pub sounds: Vec<&'static str>,
 }
 
 impl HudState {
-    pub fn new(w: &Welcome) -> Self {
+    pub fn new(slot: usize, w: &Welcome) -> Self {
         let mut s = Self {
-            you: w.you,
+            locals: vec![Local::new(slot, w.you)],
             host: w.host,
             room: w.room.clone(),
             map: w.map.def.name.clone(),
@@ -168,15 +198,11 @@ impl HudState {
             toasts: VecDeque::new(),
             damage: BTreeMap::new(),
             pickers: vec![],
-            offer: None,
             reveals: vec![],
             result: None,
             sudden_death: false,
             round_winner: None,
             states: BTreeMap::new(),
-            never_spawned: true,
-            catch_up_known: 0,
-            respawning: false,
             sounds: vec![],
         };
         if s.phase.phase == Phase::Countdown {
@@ -188,30 +214,59 @@ impl HudState {
     /// The state after a repeated `Welcome` (the server sends one when it had to drop messages for
     /// us). Keeps what a `Welcome` does not tell.
     pub fn resync(&mut self, w: &Welcome) {
-        let mut fresh = Self::new(w);
+        let mut fresh = Self::new(0, w);
+        fresh.locals = std::mem::take(&mut self.locals);
         fresh.damage = std::mem::take(&mut self.damage);
         fresh.toasts = std::mem::take(&mut self.toasts);
         fresh.feed = std::mem::take(&mut self.feed);
         fresh.states = std::mem::take(&mut self.states);
         fresh.gone = std::mem::take(&mut self.gone);
-        fresh.never_spawned = self.never_spawned;
         if fresh.phase.phase == self.phase.phase && fresh.phase.round == self.phase.round {
             fresh.banner = self.banner.take();
             fresh.result = self.result.take();
             fresh.pickers = std::mem::take(&mut self.pickers);
-            fresh.offer = self.offer.take();
+            fresh.doubt(w.you);
+        } else {
+            fresh.locals.iter_mut().for_each(|l| l.offer = None);
         }
         *self = fresh;
     }
 
+    /// The server had to drop messages for somebody. It repeats their offer if that still stands.
+    pub fn doubt(&mut self, id: PlayerId) {
+        let local = self.locals.iter_mut().find(|l| l.id == id);
+        if let Some(o) = local.and_then(|l| l.offer.as_mut()) {
+            o.doubt.get_or_insert(0.0);
+        }
+    }
+
     // ---------------------------------------------------------------- queries
 
-    pub fn me(&self) -> Option<&RosterEntry> {
-        self.roster.get(&self.you)
+    /// Whether several people play on this machine.
+    pub fn couch(&self) -> bool {
+        self.locals.len() > 1
     }
-    /// Whether you may change the settings of the room.
-    pub fn hosting(&self) -> bool {
-        self.host == Some(self.you)
+    pub fn is_local(&self, id: PlayerId) -> bool {
+        self.locals.iter().any(|l| l.id == id)
+    }
+    /// The only local player, if that is so.
+    pub fn is_you(&self, id: PlayerId) -> bool {
+        !self.couch() && self.is_local(id)
+    }
+    pub fn local(&self, slot: usize) -> Option<&Local> {
+        self.locals.iter().find(|l| l.slot == slot)
+    }
+    fn local_mut(&mut self, slot: usize) -> Option<&mut Local> {
+        self.locals.iter_mut().find(|l| l.slot == slot)
+    }
+    /// What the room has about somebody here, or about the first one.
+    pub fn me(&self, slot: Option<usize>) -> Option<&RosterEntry> {
+        let local = slot.and_then(|s| self.local(s)).or(self.locals.first())?;
+        self.roster.get(&local.id)
+    }
+    /// The local player who may change the settings of the room, if it is one.
+    pub fn hosting(&self) -> Option<usize> {
+        self.locals.iter().find(|l| Some(l.id) == self.host).map(|l| l.slot)
     }
     pub fn alive(&self, id: PlayerId) -> bool {
         self.states.get(&id).is_some_and(PlayerState::alive)
@@ -227,26 +282,39 @@ impl HudState {
         all
     }
 
-    /// Whether the offer deserves the whole screen: nobody is fighting.
-    pub fn picking_fullscreen(&self) -> bool {
-        self.offer
-            .as_ref()
-            .is_some_and(|o| !o.offer.catch_up || self.phase.phase == Phase::CardPick)
+    fn is_full(&self, l: &Local) -> bool {
+        let between = self.phase.phase == Phase::CardPick;
+        l.offer.as_ref().is_some_and(|o| !o.offer.catch_up || between)
     }
-    /// Whether to show who is still choosing (you are not).
+    /// Whether somebody's offer deserves the whole screen: nobody is fighting.
+    pub fn picking_fullscreen(&self) -> bool {
+        self.locals.iter().any(|l| self.is_full(l))
+    }
+    /// Whether this player is busy with that.
+    pub fn is_picking(&self, slot: usize) -> bool {
+        self.local(slot).is_some_and(|l| self.is_full(l))
+    }
+    /// Local players who choose a card between rounds, or have just done so.
+    pub fn local_pickers(&self) -> Vec<&Local> {
+        let listed = |l: &&Local| self.pickers.iter().any(|p| p.id == l.id);
+        self.locals.iter().filter(|l| self.is_full(l) || listed(l)).collect()
+    }
+    /// Whether to show who is still choosing (nobody here is).
     pub fn waiting_for_picks(&self) -> bool {
-        self.phase.phase == Phase::CardPick && self.offer.is_none() && !self.pickers.is_empty()
+        self.phase.phase == Phase::CardPick
+            && self.locals.iter().all(|l| l.offer.is_none())
+            && !self.pickers.is_empty()
     }
 
-    /// Why you are not in the arena, if you should be told.
-    pub fn sidelined(&self) -> Option<&'static str> {
+    /// Why somebody is not in the arena, if they should be told.
+    pub fn sidelined(&self, local: &Local) -> Option<&'static str> {
         let fighting = matches!(self.phase.phase, Phase::Playing | Phase::Warmup);
-        if !fighting || self.states.is_empty() || self.alive(self.you) {
+        if !fighting || self.states.is_empty() || self.alive(local.id) {
             return None;
         }
-        Some(if self.never_spawned {
+        Some(if local.never_spawned {
             "You'll drop in next round"
-        } else if self.respawning {
+        } else if local.respawning {
             "Respawning..."
         } else {
             "Out until next round"
@@ -255,17 +323,63 @@ impl HudState {
 
     // ---------------------------------------------------------------- input
 
-    /// The player chose a card. Returns the message to send, if that was a valid choice.
-    pub fn choose(&mut self, index: usize) -> Option<ClientMsg> {
-        let o = self.offer.as_mut()?;
+    /// Who plays here, by seat.
+    pub fn set_locals(&mut self, list: impl Iterator<Item = (usize, PlayerId)>) {
+        let mut before = std::mem::take(&mut self.locals);
+        self.locals = list
+            .map(|(slot, id)| match before.iter().position(|l| l.slot == slot && l.id == id) {
+                Some(i) => before.swap_remove(i),
+                None => Local::new(slot, id),
+            })
+            .collect();
+    }
+
+    /// Looks at the next card, or the one before.
+    pub fn steer(&mut self, slot: usize, by: i32) {
+        let Some(l) = self.local_mut(slot) else { return };
+        let Some(o) = l.offer.as_ref().filter(|o| o.chosen.is_none()) else { return };
+        let n = o.offer.cards.len() as i32;
+        // Nothing is selected at first, so that jumping does not pick a card.
+        let next = l.cursor.map_or(if by < 0 { 0 } else { n - 1 }, |c| c as i32 + by);
+        let next = next.clamp(0, n - 1) as usize;
+        if l.cursor.replace(next) != Some(next) {
+            self.sounds.push("card_hover");
+        }
+    }
+    /// Looks at a certain card.
+    pub fn point_at(&mut self, slot: usize, index: Option<usize>) {
+        if let Some(l) = self.local_mut(slot)
+            && index.is_some()
+            && l.cursor != index
+        {
+            l.cursor = index;
+            self.sounds.push("card_hover");
+        }
+    }
+    /// Takes the one being looked at.
+    pub fn accept(&mut self, slot: usize) -> Option<ClientMsg> {
+        match self.local(slot)?.cursor {
+            Some(i) => self.choose(slot, i),
+            None => {
+                let n = self.local(slot)?.offer.as_ref()?.offer.cards.len();
+                self.point_at(slot, Some(n / 2));
+                None
+            }
+        }
+    }
+
+    /// Somebody chose a card. Returns the message to send, if that was a valid choice.
+    pub fn choose(&mut self, slot: usize, index: usize) -> Option<ClientMsg> {
+        let o = self.local_mut(slot)?.offer.as_mut()?;
         if o.chosen.is_some() || index >= o.offer.cards.len() {
             return None;
         }
         o.chosen = Some((index as u8, 0.0));
+        let msg = ClientMsg::PickCard { offer_id: o.offer.offer_id, index: index as u8 };
         let rare = tumblefire_core::cards::get(o.offer.cards[index])
             .is_some_and(|c| c.rarity == tumblefire_core::cards::Rarity::Rare);
         self.sounds.push(if rare { "card_pick_rare" } else { "card_pick" });
-        Some(ClientMsg::PickCard { offer_id: o.offer.offer_id, index: index as u8 })
+        Some(msg)
     }
 
     /// Passes time.
@@ -278,7 +392,9 @@ impl HudState {
             b.age += dt;
             if waiting && b.age >= 0.0 {
                 match &b.kind {
-                    BannerKind::RoundWon { who, .. } if who.id == self.you => {
+                    BannerKind::RoundWon { who, .. }
+                        if self.locals.iter().any(|l| l.id == who.id) =>
+                    {
                         self.sounds.push("round_win");
                     }
                     BannerKind::RoundWon { .. } | BannerKind::Draw => {
@@ -301,15 +417,25 @@ impl HudState {
         if let Some(r) = &mut self.result {
             r.age += dt;
         }
-        if let Some(o) = &mut self.offer {
+        for o in self.locals.iter_mut().filter_map(|l| l.offer.as_mut()) {
             o.age += dt;
             o.left = (o.left - dt).max(0.0);
+            if o.left == 0.0 {
+                o.doubt.get_or_insert(0.0);
+            }
+            if let Some(age) = &mut o.doubt {
+                *age += dt;
+            }
             if let Some((_, age)) = &mut o.chosen {
                 *age += dt;
                 if *age > PICK_PATIENCE {
                     o.chosen = None;
                 }
             }
+        }
+        for l in &mut self.locals {
+            let gone = |o: &Offer| o.doubt.is_some_and(|age| age > OFFER_PATIENCE);
+            l.offer = l.offer.take().filter(|o| !gone(o));
         }
     }
 
@@ -333,9 +459,10 @@ impl HudState {
     /// Player states at the moment being shown.
     pub fn set_states(&mut self, states: impl Iterator<Item = PlayerState>) {
         self.states = states.map(|p| (p.id, p)).collect();
-        if self.alive(self.you) {
-            self.never_spawned = false;
-            self.respawning = false;
+        for l in &mut self.locals {
+            if self.states.get(&l.id).is_some_and(PlayerState::alive) {
+                (l.never_spawned, l.respawning) = (false, false);
+            }
         }
     }
 
@@ -395,28 +522,6 @@ impl HudState {
                 self.pickers.retain(|p| p.picked.is_some() && !pickers.contains(&p.id));
                 self.pickers.extend(pickers.iter().map(|&id| Picker { id, picked: None }));
             }
-            GameEvent::CardOffered(offer) => {
-                let left = seconds(Some(offer.ticks_left)).expect("given");
-                if let Some(o) = &mut self.offer
-                    && o.offer.offer_id == offer.offer_id
-                {
-                    o.left = left; // a repeat
-                    return;
-                }
-                if offer.catch_up {
-                    // Offers come one by one; one announcement is enough.
-                    let n = offer.more.saturating_add(1);
-                    if n > self.catch_up_known && self.phase.phase != Phase::CardPick {
-                        let s = if n == 1 { "" } else { "s" };
-                        let text = format!("{n} catch-up card{s} for you!");
-                        self.toast(ToastKind::Cards, None, text);
-                    }
-                    self.catch_up_known = offer.more;
-                }
-                self.offer =
-                    Some(Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None });
-                self.sounds.push("card_reveal");
-            }
             GameEvent::CardPicked { id, card, auto } => self.card_picked(*id, *card, *auto),
             GameEvent::SuddenDeath => {
                 self.sudden_death = true;
@@ -432,7 +537,7 @@ impl HudState {
                     }
                 }
                 // No more picks this match. The fanfare is music, see `cues`.
-                self.offer = None;
+                self.locals.iter_mut().for_each(|l| l.offer = None);
             }
             GameEvent::MatchReset => {
                 for r in self.roster.values_mut() {
@@ -440,9 +545,10 @@ impl HudState {
                     r.cards.clear();
                 }
                 self.damage.clear();
-                self.catch_up_known = 0;
                 self.result = None;
-                self.offer = None;
+                for l in &mut self.locals {
+                    (l.offer, l.catch_up_known) = (None, 0);
+                }
                 self.pickers.clear();
                 self.reveals.clear();
             }
@@ -462,13 +568,50 @@ impl HudState {
                     cause: *cause,
                     age: 0.0,
                 });
-                if *id == self.you {
-                    self.never_spawned = false;
-                    self.respawning = respawn_ticks.is_some();
+                if let Some(l) = self.locals.iter_mut().find(|l| l.id == *id) {
+                    (l.never_spawned, l.respawning) = (false, respawn_ticks.is_some());
                 }
             }
             _ => {}
         }
+    }
+
+    /// Something only one of the people here has been told.
+    pub fn apply_private(&mut self, slot: usize, event: &GameEvent) {
+        let GameEvent::CardOffered(offer) = event else { return };
+        let (phase, couch) = (self.phase.phase, self.couch());
+        let left = seconds(Some(offer.ticks_left)).expect("given");
+        let Some(local) = self.local_mut(slot) else { return };
+        if let Some(o) = &mut local.offer
+            && o.offer.offer_id == offer.offer_id
+        {
+            (o.left, o.doubt) = (left, None); // a repeat
+            return;
+        }
+        let mut news = None;
+        if offer.catch_up {
+            // Offers come one by one; one announcement is enough.
+            let n = offer.more.saturating_add(1);
+            if n > local.catch_up_known && phase != Phase::CardPick {
+                let s = if n == 1 { "" } else { "s" };
+                news = Some((local.id, format!("{n} catch-up card{s} for you!")));
+            }
+            local.catch_up_known = offer.more;
+        }
+        let new =
+            Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None, doubt: None };
+        (local.offer, local.cursor) = (Some(new), None);
+        if let Some((id, text)) = news {
+            // They may not have been introduced yet.
+            let who = self.roster.get(&id).map(Who::from).unwrap_or_else(|| Who {
+                id,
+                name: format!("Player {}", slot + 1),
+                look: PlayerLook::default(),
+            });
+            let who = couch.then_some(who);
+            self.toast(ToastKind::Cards, who, text);
+        }
+        self.sounds.push("card_reveal");
     }
 
     fn phase_changed(&mut self, phase: PhaseInfo) {
@@ -486,7 +629,9 @@ impl HudState {
         if matches!(phase.phase, Phase::Countdown | Phase::Playing | Phase::Warmup) {
             // Picks are over, whatever we heard of them. Catch-up offers stay.
             self.pickers.clear();
-            self.offer = self.offer.take().filter(|o| o.offer.catch_up);
+            for l in &mut self.locals {
+                l.offer = l.offer.take().filter(|o| o.offer.catch_up);
+            }
             self.round_winner = None;
         }
         match phase.phase {
@@ -495,6 +640,14 @@ impl HudState {
                 self.show(BannerKind::Round, f64::INFINITY);
             }
             Phase::Playing => self.show(BannerKind::Tumble, 0.9),
+            // Offers that were a small matter so far now get the whole screen, and time to get
+            // used to that.
+            Phase::CardPick => {
+                self.banner = None;
+                for o in self.locals.iter_mut().filter_map(|l| l.offer.as_mut()) {
+                    o.age = 0.0;
+                }
+            }
             // The result may already have arrived, if it came first in the batch.
             Phase::RoundEnd => {}
             _ => self.banner = None,
@@ -528,12 +681,10 @@ impl HudState {
         }
         self.reveals.retain(|r| r.id != id);
         self.reveals.push(Reveal { id, card, age: 0.0 });
-        if id == self.you {
+        if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
             // The next offer may have overtaken this news: only drop an offer it answers.
-            let answered = |o: &Offer| {
-                o.chosen.is_some() || (auto && o.left < 1.0 && o.offer.cards.contains(&card))
-            };
-            self.offer = self.offer.take().filter(|o| !answered(o));
+            let answered = |o: &Offer| o.chosen.is_some() || o.offer.cards.contains(&card);
+            l.offer = l.offer.take().filter(|o| !answered(o));
         } else {
             self.sounds.push("card_hover");
         }
@@ -602,7 +753,7 @@ mod tests {
     }
 
     fn hud(phase: Phase) -> HudState {
-        HudState::new(&welcome(phase))
+        HudState::new(0, &welcome(phase))
     }
 
     fn phase(phase: Phase, round: u16) -> GameEvent {
@@ -641,15 +792,15 @@ mod tests {
                 batch.reverse();
             }
             batch.iter().for_each(|e| h.apply(e));
-            h.apply(&offer(7, false, 0));
+            h.apply_private(0, &offer(7, false, 0));
             assert!(h.picking_fullscreen());
-            assert_eq!(h.choose(3), None);
-            assert_eq!(h.choose(1), Some(ClientMsg::PickCard { offer_id: 7, index: 1 }));
-            assert_eq!(h.choose(0), None, "only once");
+            assert_eq!(h.choose(0, 3), None);
+            assert_eq!(h.choose(0, 1), Some(ClientMsg::PickCard { offer_id: 7, index: 1 }));
+            assert_eq!(h.choose(0, 0), None, "only once");
             h.apply(&GameEvent::CardPicked { id: 1, card: CardId(2), auto: false });
-            assert_eq!(h.offer, None);
+            assert_eq!(h.locals[0].offer, None);
             assert!(h.waiting_for_picks());
-            assert_eq!(h.me().unwrap().cards, vec![CardId(2)]);
+            assert_eq!(h.me(None).unwrap().cards, vec![CardId(2)]);
             assert_eq!(h.pickers.iter().filter(|p| p.picked.is_none()).count(), 1);
             h.apply(&phase(Phase::Countdown, 3));
             assert!(h.pickers.is_empty() && !h.waiting_for_picks());
@@ -659,27 +810,27 @@ mod tests {
     #[test]
     fn timed_out_pick_closes_the_offer() {
         let mut h = hud(Phase::CardPick);
-        h.apply(&offer(1, false, 0));
+        h.apply_private(0, &offer(1, false, 0));
         h.update(9.9);
         h.apply(&GameEvent::CardPicked { id: 1, card: CardId(4), auto: true });
-        assert_eq!(h.offer, None);
+        assert_eq!(h.locals[0].offer, None);
     }
 
     #[test]
     fn catch_up_offers_follow_each_other() {
         let mut h = hud(Phase::Playing);
-        h.apply(&offer(1, true, 1));
-        assert!(h.offer.is_some() && !h.picking_fullscreen());
+        h.apply_private(0, &offer(1, true, 1));
+        assert!(h.locals[0].offer.is_some() && !h.picking_fullscreen());
         assert_eq!(h.toasts.len(), 1);
-        h.choose(0);
-        // The follow-up overtakes the confirmation.
-        h.apply(&offer(2, true, 0));
+        h.choose(0, 0);
+        // Within a tick, the public news come first; see `Session::take_private`.
         h.apply(&GameEvent::CardPicked { id: 1, card: CardId(1), auto: false });
-        assert_eq!(h.offer.as_ref().unwrap().offer.offer_id, 2);
+        h.apply_private(0, &offer(2, true, 0));
+        assert_eq!(h.locals[0].offer.as_ref().unwrap().offer.offer_id, 2);
         assert_eq!(h.toasts.len(), 1, "announced once");
         // It survives the start of the next round.
         h.apply(&phase(Phase::Countdown, 3));
-        assert!(h.offer.is_some());
+        assert!(h.locals[0].offer.is_some());
         // Between rounds there is time to look at it properly.
         h.apply(&phase(Phase::CardPick, 3));
         assert!(h.picking_fullscreen());
@@ -688,10 +839,10 @@ mod tests {
     #[test]
     fn a_lost_pick_can_be_repeated() {
         let mut h = hud(Phase::CardPick);
-        h.apply(&offer(1, false, 0));
-        assert!(h.choose(0).is_some());
+        h.apply_private(0, &offer(1, false, 0));
+        assert!(h.choose(0, 0).is_some());
         h.update(PICK_PATIENCE + 0.1);
-        assert!(h.choose(0).is_some());
+        assert!(h.choose(0, 0).is_some());
     }
 
     #[test]
@@ -735,18 +886,18 @@ mod tests {
     #[test]
     fn sidelined() {
         let mut h = hud(Phase::Playing);
-        assert_eq!(h.sidelined(), None, "nothing known yet");
+        assert_eq!(h.sidelined(&h.locals[0]), None, "nothing known yet");
         h.set_states([state(1, false), state(2, true)].into_iter());
-        assert_eq!(h.sidelined(), Some("You'll drop in next round"));
+        assert_eq!(h.sidelined(&h.locals[0]), Some("You'll drop in next round"));
         h.set_states([state(1, true)].into_iter());
-        assert_eq!(h.sidelined(), None);
+        assert_eq!(h.sidelined(&h.locals[0]), None);
         h.apply(&died(1, Some(2), None));
         h.set_states([state(1, false)].into_iter());
-        assert_eq!(h.sidelined(), Some("Out until next round"));
+        assert_eq!(h.sidelined(&h.locals[0]), Some("Out until next round"));
         h.apply(&died(1, Some(2), Some(120)));
-        assert_eq!(h.sidelined(), Some("Respawning..."));
+        assert_eq!(h.sidelined(&h.locals[0]), Some("Respawning..."));
         h.apply(&phase(Phase::RoundEnd, 2));
-        assert_eq!(h.sidelined(), None);
+        assert_eq!(h.sidelined(&h.locals[0]), None);
     }
 
     #[test]
@@ -795,12 +946,15 @@ mod tests {
     #[test]
     fn offers_end_with_the_match() {
         let mut h = hud(Phase::Playing);
-        h.apply(&offer(1, true, 1));
+        h.apply_private(0, &offer(1, true, 1));
         h.apply(&phase(Phase::RoundEnd, 2));
-        assert!(h.offer.is_some() && !h.picking_fullscreen(), "the result is worth seeing");
+        assert!(
+            h.locals[0].offer.is_some() && !h.picking_fullscreen(),
+            "the result is worth seeing"
+        );
         h.apply(&phase(Phase::MatchEnd, 2));
         h.apply(&match_ended(vec![]));
-        assert_eq!(h.offer, None);
+        assert_eq!(h.locals[0].offer, None);
     }
 
     #[test]
@@ -836,24 +990,112 @@ mod tests {
     #[test]
     fn resync_keeps_what_is_going_on() {
         let mut h = hud(Phase::CardPick);
-        h.apply(&offer(5, false, 0));
+        h.apply_private(0, &offer(5, false, 0));
         h.update(2.0);
         h.toast(ToastKind::Info, None, "x");
         h.resync(&welcome(Phase::CardPick));
-        h.apply(&offer(5, false, 0));
-        assert_eq!((h.offer.as_ref().unwrap().age, h.toasts.len()), (2.0, 1));
+        h.apply_private(0, &offer(5, false, 0));
+        assert_eq!((h.locals[0].offer.as_ref().unwrap().age, h.toasts.len()), (2.0, 1));
         h.resync(&welcome(Phase::Playing));
-        assert_eq!(h.offer, None);
+        assert_eq!(h.locals[0].offer, None);
     }
 
     #[test]
     fn the_room_says_who_hosts() {
         let mut h = hud(Phase::Playing);
-        assert!(h.hosting());
+        assert_eq!(h.hosting(), Some(0));
         h.apply(&GameEvent::PlayerJoined(entry(0, "Low")));
-        assert!(h.hosting());
+        assert_eq!(h.hosting(), Some(0));
         h.apply(&GameEvent::HostChanged { id: 2 });
-        assert!(!h.hosting());
+        assert_eq!(h.hosting(), None);
+    }
+
+    #[test]
+    fn offers_do_not_outlive_the_servers() {
+        // Our clock is late, because the offer was.
+        let mut h = hud(Phase::Playing);
+        h.apply_private(0, &offer(1, true, 0));
+        h.update(5.0);
+        h.apply(&GameEvent::CardPicked { id: 1, card: CardId(2), auto: true });
+        assert_eq!(h.locals[0].offer, None);
+        // We never heard what became of it.
+        h.apply_private(0, &offer(2, true, 0));
+        h.resync(&welcome(Phase::Playing));
+        h.update(1.0);
+        assert!(h.locals[0].offer.is_some());
+        h.update(OFFER_PATIENCE);
+        assert_eq!(h.locals[0].offer, None);
+        h.apply_private(0, &offer(3, true, 0));
+        h.update(10.0);
+        h.update(OFFER_PATIENCE + 0.1);
+        assert_eq!(h.locals[0].offer, None);
+        // Still on: the server says so.
+        h.apply_private(0, &offer(4, true, 0));
+        h.resync(&welcome(Phase::Playing));
+        h.apply_private(0, &offer(4, true, 0));
+        h.update(5.0);
+        assert!(h.locals[0].offer.is_some());
+    }
+
+    /// Cards must not appear under the finger of somebody who is still shooting.
+    #[test]
+    fn a_catch_up_offer_starts_over_on_the_big_screen() {
+        let mut h = hud(Phase::RoundEnd);
+        h.apply_private(0, &offer(1, true, 0));
+        h.update(5.0);
+        h.apply(&phase(Phase::CardPick, 2));
+        assert!(h.picking_fullscreen() && h.locals[0].offer.as_ref().unwrap().age == 0.0);
+    }
+
+    /// Two on the couch: 1 in the first seat, 3 in the third one.
+    fn couch(phase: Phase) -> HudState {
+        let mut h = hud(phase);
+        h.set_locals([(0, 1), (2, 3)].into_iter());
+        h
+    }
+
+    #[test]
+    fn everybody_picks_their_own_card() {
+        let mut h = couch(Phase::RoundEnd);
+        h.apply(&phase(Phase::CardPick, 2));
+        h.apply(&GameEvent::PicksStarted { pickers: vec![1, 3] });
+        h.apply_private(0, &offer(7, false, 0));
+        h.apply_private(2, &offer(8, false, 0));
+        assert_eq!(h.local_pickers().len(), 2);
+        // The first press only shows where one is.
+        assert_eq!(h.accept(2), None);
+        h.steer(2, 1);
+        h.steer(2, 1);
+        assert_eq!(h.accept(2), Some(ClientMsg::PickCard { offer_id: 8, index: 2 }));
+        h.apply(&GameEvent::CardPicked { id: 3, card: CardId(4), auto: false });
+        // Somebody is ready, somebody is not: nothing changes for the latter.
+        assert!(!h.is_picking(2) && h.is_picking(0) && h.picking_fullscreen());
+        assert!(!h.waiting_for_picks() && h.local_pickers().len() == 2);
+        h.steer(0, -1);
+        assert_eq!(h.accept(0), Some(ClientMsg::PickCard { offer_id: 7, index: 0 }));
+        h.apply(&GameEvent::CardPicked { id: 1, card: CardId(1), auto: false });
+        assert!(h.waiting_for_picks());
+    }
+
+    #[test]
+    fn everybody_has_their_own_fate() {
+        let mut h = couch(Phase::Playing);
+        h.set_states([state(1, true), state(2, true), state(3, false)].into_iter());
+        assert_eq!(h.sidelined(&h.locals[0]), None);
+        assert_eq!(h.sidelined(&h.locals[1]), Some("You'll drop in next round"));
+        h.apply_private(2, &offer(1, true, 0));
+        assert!(!h.picking_fullscreen() && h.locals[1].offer.is_some());
+        assert_eq!(h.toasts[0].who.as_ref().unwrap().name, "Bao");
+        // The one who leaves takes everything along; the others keep theirs.
+        h.apply_private(0, &offer(2, true, 0));
+        h.set_locals([(2, 3)].into_iter());
+        assert_eq!(h.locals[0].offer.as_ref().unwrap().offer.offer_id, 1);
+        assert!(h.is_you(3) && !h.is_local(1));
+        h.apply(&phase(Phase::RoundEnd, 2));
+        h.apply(&round_ended(Some(3), vec![(3, 1)]));
+        h.sounds.clear();
+        h.update(FINALE_SECONDS + 0.1);
+        assert_eq!(h.sounds, ["round_win"]);
     }
 
     #[test]

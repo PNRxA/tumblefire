@@ -10,6 +10,7 @@
 //! A bullet that has reached something is not drawn any more. What comes of it follows with the
 //! server's events.
 
+use crate::couch::SEATS;
 use crate::view::{BulletView, Frame, Track, View};
 use tumblefire_core::protocol::*;
 use tumblefire_core::sim::{GRAVITY, Sim};
@@ -25,6 +26,8 @@ const PATIENCE: Tick = 14;
 const FADE: f32 = 18.0;
 /// For bullets without a number of their own yet.
 const FIRST_ID: BulletId = FIRST_CLIENT_BULLET;
+/// How many of them there are for each seat.
+const NUMBERS: BulletId = (BulletId::MAX - FIRST_ID) / SEATS as BulletId;
 
 #[derive(Default)]
 pub struct Shots {
@@ -33,6 +36,8 @@ pub struct Shots {
     seen: Vec<BulletId>,
     newest: Tick,
     count: BulletId,
+    /// Which seat this is for. Bullets of several local players need different numbers.
+    pub seat: usize,
 }
 
 struct Shot {
@@ -55,6 +60,12 @@ struct Pellet {
     offset: Vec2,
     /// Where it was last shown.
     shown: Option<Vec2>,
+    /// The server's bullet has been in the picture.
+    tracked: bool,
+    /// That one is no more.
+    over: bool,
+    /// Age in ticks at which it reached somebody, as far as the picture says.
+    struck: Option<f64>,
 }
 
 impl Shot {
@@ -72,6 +83,7 @@ impl Shots {
         let &GameEvent::ShotFired { id, pos, dir, kind, pellets } = event else { return };
         let Some(stats) = sim.blobs().get(&id).map(|b| b.stats()) else { return };
         let muzzle = pos.get();
+        let first = FIRST_ID + NUMBERS * (self.seat % SEATS) as BulletId;
         let count = &mut self.count;
         let mut pellet = |i: u8| {
             // Like the server does it, but without the randomness.
@@ -82,11 +94,11 @@ impl Shots {
             let ghost = kind.contains(BulletFlags::GHOST);
             let clear =
                 if ghost { 1.0 } else { sim.clear_path(muzzle, vel * time, stats.bullet_radius) };
-            *count = (*count + 1) % 0x1000;
+            *count = (*count + 1) % NUMBERS;
             Pellet {
                 id: None,
                 state: BulletState {
-                    id: FIRST_ID + *count,
+                    id: first + *count,
                     owner: id,
                     kind,
                     pos,
@@ -97,6 +109,9 @@ impl Shots {
                 reach: if clear < 1.0 { time * clear } else { f32::MAX },
                 offset,
                 shown: None,
+                tracked: false,
+                over: false,
+                struck: None,
             }
         };
         self.shots.push(Shot {
@@ -124,7 +139,7 @@ impl Shots {
             let mut best = (ALIKE, None);
             for (i, shot) in self.shots.iter().enumerate().filter(|(_, x)| !x.known) {
                 let Some(at) = shot.confirmed.filter(|&at| at <= s.tick) else { continue };
-                let age = (s.tick + 1 - at) as f64;
+                let age = (s.tick - at) as f64 + 1.0;
                 for (j, p) in shot.pellets.iter().enumerate().filter(|p| p.1.id.is_none()) {
                     let gap = shot.guess(p, age).distance(b.pos.get());
                     if gap < best.0 {
@@ -142,12 +157,13 @@ impl Shots {
         self.seen = s.bullets.iter().filter(own).map(|b| b.id).collect();
     }
 
-    /// Adds these bullets to the picture. Call after everything else is in its place.
-    pub fn show(&mut self, view: &View, frame: &mut Frame, dt: f64) {
+    /// Adds these bullets to the picture. Call after everything else is in its place. `present`
+    /// is the moment the player lives in.
+    pub fn show(&mut self, view: &View, frame: &mut Frame, me: PlayerId, present: f64, dt: f64) {
         let newest = self.newest;
-        self.shots.retain(|s| s.confirmed.is_some() || newest <= s.tick + PATIENCE);
+        self.shots.retain(|s| s.confirmed.is_some() || newest <= s.tick.saturating_add(PATIENCE));
         let fading = (-FADE * dt as f32).exp();
-        let targets = frame.players.iter().filter(|p| p.state.alive() && p.state.id != view.you);
+        let targets = frame.players.iter().filter(|p| p.state.alive() && p.state.id != me);
         let targets: Vec<(Vec2, f32)> = targets.map(|p| (p.pos, p.state.radius.get())).collect();
         let mut bullets = vec![];
         let mut mine = vec![];
@@ -155,12 +171,22 @@ impl Shots {
             // Bullets move in the tick in which they are fired.
             let start = shot.confirmed.unwrap_or(shot.tick) as f64 - 1.0;
             let past = frame.tick - start;
-            let hasty = (frame.present - shot.tick as f64 + 1.0) * HASTE;
+            let hasty = (present - shot.tick as f64 + 1.0) * HASTE;
             let age = past.max(hasty).max(0.0);
             let mut settled = shot.known && past >= hasty;
             for i in 0..shot.pellets.len() {
-                let p = &shot.pellets[i];
+                let p = &mut shot.pellets[i];
                 let track = p.id.map_or(Track::Unknown, |id| view.track(id, start + age));
+                // The view soon forgets about bullets that are gone.
+                p.over |= matches!(track, Track::Ended);
+                p.over |= p.tracked && matches!(track, Track::Unknown);
+                p.tracked |= matches!(track, Track::Flying(_));
+                let track = if p.over { Track::Ended } else { track };
+                // It is past the place where it seemed to hit: it did not, or not only.
+                if matches!(track, Track::Flying(_)) && p.struck.is_some_and(|at| past > at + 2.0) {
+                    p.struck = None;
+                }
+                let p = &shot.pellets[i];
                 let (at, state, vel) = match track {
                     Track::Flying(b) => (Some(b.pos), b.state, b.vel),
                     Track::Ended => (None, p.state, p.vel),
@@ -182,8 +208,10 @@ impl Shots {
                 p.shown = at.map(|at| at + p.offset);
                 settled &= at.is_none() || p.offset.length() < 0.02;
                 let Some(pos) = p.shown else { continue };
-                let hit = |t: &(Vec2, f32)| past < hasty && t.0.distance(pos) < t.1;
-                if !targets.iter().any(hit) {
+                if past < hasty && targets.iter().any(|t| t.0.distance(pos) < t.1) {
+                    p.struck.get_or_insert(age);
+                }
+                if p.struck.is_none() || past >= hasty {
                     bullets.push(BulletView { state, pos, vel });
                 }
             }

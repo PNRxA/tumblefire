@@ -4,18 +4,21 @@
 //! * [`app`] - the state machine: menu, connecting, playing, connection lost.
 //! * [`session`] - one stay in a room, from [`net`] (a server, an in-process room, or a scripted
 //!   demo) to [`view`] (what the client knows, and what to show right now), with [`predict`]
-//!   and [`shots`] showing the local blob and its bullets without delay.
+//!   and [`shots`] showing the local blobs and their bullets without delay.
 //! * [`arena`] - drawing the world and everything that happens in it, with the help of [`fx`]
 //!   (particles, camera shake, stains).
 //! * [`audio`] - playing sounds and music; [`cues`] - which ones, when.
 //! * [`ui`] - menus, HUD and card picks, on top of the arena.
-//! * [`input`] - keyboard, mouse and gamepad.
+//! * [`couch`] - who plays on this machine, with what.
+//! * [`input`] - what is being held on which device; [`controls`] - what that is for.
 //! * [`settings`] / [`args`] - what the player configured / command line options.
 
 mod app;
 mod arena;
 mod args;
 mod audio;
+mod controls;
+mod couch;
 mod cues;
 #[cfg(test)]
 mod feel;

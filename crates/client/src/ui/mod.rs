@@ -3,11 +3,15 @@
 //!
 //! * [`kit`] - drawing helper and custom-drawn controls; [`theme`] - fonts and Godot theme.
 //! * [`state`] - what the HUD shows, as a function of protocol events (no Godot in there).
+//! * [`couch`] - what is different with several people on this machine; [`controls`] - the page
+//!   for changing keys.
 //! * [`pages`] - menu, settings and the like; [`hud`] - in-game overlays; [`pick`] - card picks.
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
 mod blob;
 mod cards;
+pub mod controls;
+pub mod couch;
 mod hud;
 mod icons;
 mod kit;
@@ -17,11 +21,16 @@ pub mod state;
 mod theme;
 
 use crate::app::{Remedy, Stage};
+use crate::controls::{Deed, Kind};
+use crate::couch::{Device, Status};
 use crate::settings::Settings;
+pub use blob::player_color;
+use controls::Capture;
 use godot::classes::{CanvasLayer, Control, Node};
 use godot::prelude::*;
 use kit::Fonts;
 pub use kit::set_nav;
+pub use pages::shuffled as shuffled_look;
 use state::HudState;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,9 +44,12 @@ pub enum Page {
     Customize,
     Join,
     Settings,
+    Controls,
     Connecting,
     Lost,
     Pause,
+    /// A small one for one of several local players, while the others go on.
+    CouchPause,
     /// Only for `--screen`: the scoreboard as if Tab were held.
     Scoreboard,
 }
@@ -49,6 +61,7 @@ impl Page {
             "customize" | "customise" => Self::Customize,
             "join" => Self::Join,
             "settings" => Self::Settings,
+            "controls" => Self::Controls,
             "connecting" => Self::Connecting,
             "disconnected" => Self::Lost,
             "pause" => Self::Pause,
@@ -76,8 +89,17 @@ pub enum Action {
     SettingsChanged,
     /// Name or look changed (in `Shared::settings`).
     ProfileChanged,
-    /// Choose a card of the current offer.
+    /// Choose a card of the current offer (only one person plays here).
     Pick(usize),
+    /// Somebody clicked on this place on the couch.
+    Seat(usize),
+    /// Takes somebody out.
+    DropOut(usize),
+    /// Wait for a key for this binding.
+    Rebind(Kind, Deed, usize),
+    /// Whether to take a key away from what it was for.
+    AnswerRebind(bool),
+    ResetControls(Kind),
     SetBotFill(u8),
     CopyCode,
 }
@@ -102,12 +124,40 @@ pub struct Shared {
     pub offline: bool,
     /// Tab is held.
     pub scoreboard: bool,
-    /// Where to draw a crosshair, when the mouse cursor cannot show it.
-    pub crosshair: Option<Vector2>,
+    /// Where to draw crosshairs that the mouse cursor cannot show, and in which colour.
+    pub reticles: Vec<(Vector2, Option<Color>)>,
     /// A page is open on top of the game.
     pub covered: bool,
-    /// The player aims with a gamepad.
-    pub pad: bool,
+    /// Who plays on this machine.
+    pub seats: Vec<SeatView>,
+    /// Whose name and look the menu is about.
+    pub selected: usize,
+    /// Who opened the page, with several local players.
+    pub owner: Option<usize>,
+    /// There is a gamepad that nobody uses.
+    pub free_pads: bool,
+    pub capture: Option<Capture>,
+}
+
+/// A copy of what is worth knowing about a [`crate::couch::Seat`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeatView {
+    pub slot: usize,
+    pub device: Device,
+    pub status: Status,
+    pub lost: Option<f64>,
+    pub leaving: f64,
+}
+
+impl Shared {
+    /// Which set of controls somebody uses.
+    pub fn kind_of(&self, slot: usize) -> Kind {
+        let seat = self.seats.iter().find(|s| s.slot == slot);
+        seat.map_or(Kind::Keyboard, |s| crate::input::kind(s.device))
+    }
+    pub fn couch(&self) -> bool {
+        self.seats.len() > 1
+    }
 }
 
 #[derive(Clone)]
@@ -137,6 +187,8 @@ pub struct Ui {
     /// Open pages, topmost last. Empty while playing.
     stack: Vec<Page>,
     shown: Option<Page>,
+    /// The profile that the open page is up to date with.
+    selected: usize,
 }
 
 impl Ui {
@@ -157,9 +209,13 @@ impl Ui {
             ping: None,
             offline: true,
             scoreboard: false,
-            crosshair: None,
+            reticles: vec![],
             covered: false,
-            pad: false,
+            seats: vec![],
+            selected: 0,
+            owner: None,
+            free_pads: false,
+            capture: None,
         };
         let ctx = Ctx {
             fonts,
@@ -186,7 +242,17 @@ impl Ui {
         let dim = pages::dim(&ctx, &root);
         let pages = pages::build(&ctx, &root);
         hud::build_crosshair(&ctx, &root);
-        Self { ctx, pages, pick, hud, backdrop, dim, stack: vec![Page::Menu], shown: None }
+        Self {
+            ctx,
+            pages,
+            pick,
+            hud,
+            backdrop,
+            dim,
+            stack: vec![Page::Menu],
+            shown: None,
+            selected: 0,
+        }
     }
 
     // ---------------------------------------------------------------- pages
@@ -213,10 +279,24 @@ impl Ui {
         can
     }
 
-    /// Whether the player's input goes to the interface instead of the blob.
-    pub fn captures_input(&self) -> bool {
+    /// Whether a page covers the game for everybody.
+    pub fn covers(&self) -> bool {
+        self.page().is_some_and(|p| p != Page::CouchPause)
+    }
+
+    /// Whether somebody's input goes to the interface instead of their blob.
+    pub fn captures_input(&self, slot: usize) -> bool {
         let s = self.ctx.shared.borrow();
-        !self.stack.is_empty() || s.hud.as_ref().is_some_and(|h| h.picking_fullscreen())
+        self.covers()
+            || (!self.stack.is_empty() && s.owner.is_none_or(|o| o == slot))
+            || s.hud.as_ref().is_some_and(|h| h.is_picking(slot))
+    }
+
+    /// Brings the open page up to date after settings were changed behind its back.
+    pub fn refresh(&mut self) {
+        if let Some(node) = self.shown.and_then(|p| self.pages.get_mut(&p)) {
+            (node.refresh)();
+        }
     }
 
     /// Whether a card can be chosen now (not in the first moments, while buttons get mashed).
@@ -235,9 +315,10 @@ impl Ui {
         kit::tick(dt);
         let playing = {
             let mut s = self.ctx.shared.borrow_mut();
-            s.covered = !self.stack.is_empty();
+            s.covered = self.covers();
             s.stage == Stage::Playing
         };
+        let selected = self.ctx.shared.borrow().selected;
         let page = self.page();
         if self.shown != page {
             self.shown = page;
@@ -247,11 +328,15 @@ impl Ui {
             if let Some(node) = page.and_then(|p| self.pages.get_mut(&p)) {
                 node.opened();
             }
+        } else if self.selected != selected {
+            self.refresh();
         }
+        self.selected = selected;
         self.backdrop.set_visible(!playing);
-        self.dim.set_visible(playing && page.is_some());
+        let covers = self.covers();
+        self.dim.set_visible(playing && covers);
         self.hud.set_visible(playing);
-        self.pick.update(&self.ctx, playing && page.is_none());
+        self.pick.update(&self.ctx, playing && !covers);
         for control in self.ctx.animated.borrow_mut().iter_mut() {
             if control.is_visible_in_tree() {
                 control.queue_redraw();

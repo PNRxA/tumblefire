@@ -186,7 +186,8 @@ impl Arena {
         view: &View,
         frame: &Frame,
         events: &[GameEvent],
-        local_aim: Option<Vec2>,
+        aims: &[(PlayerId, Vec2)],
+        seats: &[(PlayerId, usize)],
     ) {
         // A long hitch should not fling particles across the screen.
         let dt = (dt as f32).min(0.05);
@@ -201,7 +202,7 @@ impl Arena {
 
         self.terrain.update(view.map.time_at(frame.present), &frame.crumbles, dt);
         self.elements.update(dt);
-        self.update_blobs(view, frame, local_aim, dt);
+        self.update_blobs(view, frame, aims, dt);
         for event in events {
             self.react(view, event);
         }
@@ -212,7 +213,7 @@ impl Arena {
         self.tags.update(dt);
         self.update_particles(view, frame, dt);
         self.place_camera(dt);
-        self.paint(view, frame);
+        self.paint(view, frame, seats);
     }
 
     fn load(&mut self, map: &MapDef) {
@@ -238,17 +239,16 @@ impl Arena {
         self.layers.ground.show(&ground);
     }
 
-    fn update_blobs(&mut self, view: &View, frame: &Frame, local_aim: Option<Vec2>, dt: f32) {
+    fn update_blobs(&mut self, view: &View, frame: &Frame, aims: &[(PlayerId, Vec2)], dt: f32) {
+        let (mut center, mut n) = (v2(0.0, 0.0), 0.0);
         for p in &frame.players {
             let id = p.state.id;
             let Some(entry) = view.roster.get(&id) else { continue };
             let blob = self.blobs.entry(id).or_insert_with(|| Blob::new(id, Look::new(entry)));
             blob.look = Look::new(entry);
             let mut p = p.clone();
-            if id == view.you
-                && let Some(point) = local_aim
-            {
-                p.aim = (point - p.pos).normalize_or(Vec2::from_angle(p.aim)).angle();
+            if let Some((_, point)) = aims.iter().find(|a| a.0 == id) {
+                p.aim = (*point - p.pos).normalize_or(Vec2::from_angle(p.aim)).angle();
             }
             let around =
                 view.map.def.ambience(p.pos, p.state.radius.get(), view.map.time_at(frame.present));
@@ -259,9 +259,12 @@ impl Arena {
             if blob.alive {
                 blob.emit(dt, &mut self.particles);
             }
-            if id == view.you && blob.alive {
-                self.focus += (blob.pos - self.focus) * (dt * 2.5).min(1.0);
+            if view.is_local(id) && blob.alive {
+                (center, n) = (center + blob.pos, n + 1.0);
             }
+        }
+        if n > 0.0 {
+            self.focus += (center / n - self.focus) * (dt * 2.5).min(1.0);
         }
     }
 
@@ -322,7 +325,7 @@ impl Arena {
         self.layers.near.set_transform(shift(0.032));
     }
 
-    fn paint(&mut self, view: &View, frame: &Frame) {
+    fn paint(&mut self, view: &View, frame: &Frame, seats: &[(PlayerId, usize)]) {
         let t = self.time;
         let Brushes { moving, shadow, main, glow, over } = &mut self.brushes;
         for b in [&mut *moving, &mut *shadow, &mut *main, &mut *glow, &mut *over] {
@@ -348,7 +351,7 @@ impl Arena {
         self.bullets.paint_trails(main, glow);
         let alive = |own: bool| {
             let blobs = self.blobs.iter();
-            blobs.filter(move |(id, b)| b.alive && (**id == view.you) == own)
+            blobs.filter(move |(id, b)| b.alive && view.is_local(**id) == own)
         };
         for b in frame.bullets.iter().filter(|b| b.state.kind.contains(BulletFlags::TETHER)) {
             if let Some(owner) = self.blobs.get(&b.state.owner).filter(|o| o.alive) {
@@ -356,7 +359,7 @@ impl Arena {
             }
         }
         for (&id, blob) in alive(false).chain(alive(true)) {
-            let own = id == view.you;
+            let own = view.is_local(id);
             blob.paint(&mut cast, main, glow);
             elements::paint_moons(main, id, blob, if own { frame.own_tick } else { frame.tick });
         }
@@ -376,7 +379,11 @@ impl Arena {
                 continue;
             };
             if blob.alive {
-                let you = id == view.you;
+                let several = view.locals.len() > 1;
+                let you = view.is_local(id).then(|| tags::Marker {
+                    seat: seats.iter().find(|s| s.0 == id).filter(|_| several).map(|s| s.1),
+                    color: if several { blob.look.color } else { brush::rgb(0xffe08a) },
+                });
                 tags::paint_status(
                     blob,
                     &p.state,
