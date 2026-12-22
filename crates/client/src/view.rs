@@ -683,7 +683,12 @@ mod tests {
             tick as f64 - v.render_tick
         };
         let normal = run(&mut v, 120);
-        v.apply(&GameEvent::RoundEnded { winner: None, scores: vec![] });
+        v.apply(&GameEvent::RoundEnded {
+            winner: None,
+            scores: vec![],
+            team: None,
+            team_scores: vec![],
+        });
         let lag = run(&mut v, 30);
         assert!(lag > normal + 15.0, "{lag}");
         assert!((run(&mut v, 200) - normal).abs() < 1.5);

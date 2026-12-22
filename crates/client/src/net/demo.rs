@@ -133,7 +133,7 @@ impl Demo {
         }
         let scores = self.roster.iter().map(|r| (r.id, r.score)).collect();
         self.set_phase(Phase::RoundEnd, Some(4.0));
-        self.events.push(GameEvent::RoundEnded { winner, scores });
+        self.events.push(GameEvent::RoundEnded { winner, scores, team: None, team_scores: vec![] });
     }
 
     fn offer(&mut self, seconds: f32, catch_up: bool, more: u8) {
@@ -222,7 +222,11 @@ impl Demo {
                     })
                     .collect();
                 standings.sort_by_key(|s| (std::cmp::Reverse(s.score), std::cmp::Reverse(s.kills)));
-                self.events.push(GameEvent::MatchEnded { standings });
+                self.events.push(GameEvent::MatchEnded {
+                    standings,
+                    teams: vec![],
+                    cut_short: false,
+                });
             }
             Scenario::SuddenDeath if at(1.0) => {
                 self.sudden_since = Some(self.clock);
@@ -245,16 +249,7 @@ impl Demo {
                 if at(1.2) {
                     let look = PlayerLook { color: 6, face: 3, hat: 2 };
                     let (id, name) = (200, "Mochi".to_string());
-                    let entry = RosterEntry {
-                        id,
-                        name,
-                        look,
-                        bot: false,
-                        score: 0,
-                        kills: 0,
-                        deaths: 0,
-                        cards: vec![],
-                    };
+                    let entry = RosterEntry::new(id, name, look);
                     self.roster.push(entry.clone());
                     self.events.push(GameEvent::PlayerJoined(entry));
                 }
@@ -407,7 +402,7 @@ mod tests {
     fn hello() -> Hello {
         let room = RoomSelector::Quick;
         let (name, look) = ("Ada".into(), PlayerLook::default());
-        Hello { version: PROTOCOL_VERSION, name, look, room, rejoin: None }
+        Hello { version: PROTOCOL_VERSION, name, look, room, rejoin: None, spectate: false }
     }
 
     fn run(demo: &mut Demo, seconds: f32) -> Vec<GameEvent> {

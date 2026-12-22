@@ -26,7 +26,12 @@ impl HeadlessClient {
         rejoin: Option<RejoinToken>,
     ) -> anyhow::Result<Self> {
         let look = PlayerLook::default();
-        let hello = Hello { version: PROTOCOL_VERSION, name: name.into(), look, room, rejoin };
+        let (version, name, spectate) = (PROTOCOL_VERSION, name.into(), false);
+        Self::enter(url, Hello { version, name, look, room, rejoin, spectate }).await
+    }
+
+    /// Connects and says exactly this.
+    pub async fn enter(url: &str, hello: Hello) -> anyhow::Result<Self> {
         let (mut socket, first) = Self::handshake(url, &ClientMsg::Hello(hello)).await?;
         match first {
             ServerMsg::Welcome(welcome) => Ok(Self { socket, welcome: *welcome }),
@@ -34,6 +39,15 @@ impl HeadlessClient {
                 let _ = socket.close(None).await;
                 bail!("expected Welcome, got {other:?}")
             }
+        }
+    }
+
+    /// The public rooms.
+    pub async fn list(url: &str) -> anyhow::Result<Vec<RoomSummary>> {
+        let ask = ClientMsg::ListRooms { version: PROTOCOL_VERSION };
+        match Self::handshake(url, &ask).await?.1 {
+            ServerMsg::RoomList(rooms) => Ok(rooms),
+            other => bail!("expected RoomList, got {other:?}"),
         }
     }
 

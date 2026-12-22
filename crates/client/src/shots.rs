@@ -10,6 +10,7 @@
 //! A bullet that has reached something is not drawn any more. What comes of it follows with the
 //! server's events.
 
+use crate::couch::SEATS;
 use crate::view::{BulletView, Frame, Track, View};
 use tumblefire_core::protocol::*;
 use tumblefire_core::sim::{GRAVITY, Sim};
@@ -23,8 +24,10 @@ const ALIKE: f32 = 4.0;
 const PATIENCE: Tick = 14;
 /// Fading of differences, per second.
 const FADE: f32 = 18.0;
-/// For bullets without a number of their own yet. Bullet ids start at 0, so these are far away.
-const FIRST_ID: BulletId = 0xe000;
+/// For bullets without a number of their own yet.
+const FIRST_ID: BulletId = FIRST_CLIENT_BULLET;
+/// How many of them there are for each seat.
+const NUMBERS: BulletId = (BulletId::MAX - FIRST_ID) / SEATS as BulletId;
 
 #[derive(Default)]
 pub struct Shots {
@@ -33,6 +36,8 @@ pub struct Shots {
     seen: Vec<BulletId>,
     newest: Tick,
     count: BulletId,
+    /// Which seat this is for. Bullets of several local players need different numbers.
+    pub seat: usize,
 }
 
 struct Shot {
@@ -78,6 +83,7 @@ impl Shots {
         let &GameEvent::ShotFired { id, pos, dir, kind, pellets } = event else { return };
         let Some(stats) = sim.blobs().get(&id).map(|b| b.stats()) else { return };
         let muzzle = pos.get();
+        let first = FIRST_ID + NUMBERS * (self.seat % SEATS) as BulletId;
         let count = &mut self.count;
         let mut pellet = |i: u8| {
             // Like the server does it, but without the randomness.
@@ -86,11 +92,11 @@ impl Shots {
             // As far as anybody will want to know.
             let time = 1.0;
             let clear = sim.clear_path(muzzle, vel * time, stats.bullet_radius);
-            *count = (*count + 1) % 0x1000;
+            *count = (*count + 1) % NUMBERS;
             Pellet {
                 id: None,
                 state: BulletState {
-                    id: FIRST_ID + *count,
+                    id: first + *count,
                     owner: id,
                     kind,
                     pos,

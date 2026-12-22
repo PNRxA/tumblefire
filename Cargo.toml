@@ -12,6 +12,7 @@ tumblefire-core = { path = "crates/core" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 rapier2d = "0.36"
+miniz_oxide = "0.8"
 bitflags = { version = "2", features = ["serde"] }
 rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "thread_rng"] }
 godot = { version = "0.5.6", features = ["api-4-7"] }

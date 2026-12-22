@@ -5,6 +5,29 @@
 use crate::Vec2;
 use crate::math::vec2;
 use crate::protocol::*;
+use std::collections::BTreeMap;
+
+/// What a bot needs to know about the rules and the state of the round.
+#[derive(Clone, Debug, Default)]
+pub struct Brief {
+    pub teams: BTreeMap<PlayerId, u8>,
+    pub friendly_fire: bool,
+    /// Bullets only shove.
+    pub harmless: bool,
+    pub hill: Option<HillZone>,
+    /// Who has the bomb.
+    pub bomb: Option<PlayerId>,
+}
+
+impl Brief {
+    pub fn allies(&self, a: PlayerId, b: PlayerId) -> bool {
+        a != b && self.teams.get(&a).is_some_and(|t| self.teams.get(&b) == Some(t))
+    }
+    /// Whether a bullet is no danger to `me` because of who fired it.
+    pub fn trusts(&self, bullet: &BulletState, me: PlayerId) -> bool {
+        self.harmless || (!self.friendly_fire && self.allies(bullet.owner, me))
+    }
+}
 
 /// Everything happening in the arena on one tick.
 pub struct Arena<'a> {
@@ -15,6 +38,7 @@ pub struct Arena<'a> {
     pub bullets: &'a [BulletState],
     pub solids: Vec<Solid<'a>>,
     pub hazards: Vec<Solid<'a>>,
+    pub brief: Brief,
 }
 
 /// A placed shape, drifting at constant velocity (good enough for a second or two).
@@ -162,7 +186,12 @@ impl<'a> Arena<'a> {
             .iter()
             .map(|h| Solid::scripted(&h.shape, h.pos, h.rot, h.motion, t))
             .collect();
-        Self { map, tick, closing, players, bullets, solids, hazards }
+        Self { map, tick, closing, players, bullets, solids, hazards, brief: Brief::default() }
+    }
+
+    pub fn with_brief(mut self, brief: Brief) -> Self {
+        self.brief = brief;
+        self
     }
 
     pub fn player(&self, id: PlayerId) -> Option<&'a PlayerState> {

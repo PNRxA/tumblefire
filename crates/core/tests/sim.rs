@@ -898,3 +898,24 @@ fn absurd_builds_survive() {
         }
     }
 }
+
+/// They could come from a server that is not to be trusted.
+#[test]
+fn degenerate_shapes_are_skipped() {
+    use tumblefire_core::sim::collider;
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    let bad: &[&[(f32, f32)]] = &[
+        &[],
+        &[(1.0, 1.0)],
+        &[(1.0, 1.0); 4],
+        &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)],
+        &[(0.0, 0.0), (1.0, 0.0), (nan, 2.0)],
+        &[(0.0, 0.0), (1.0, 0.0), (inf, 2.0)],
+    ];
+    for points in bad {
+        let points = points.iter().map(|&(x, y)| vec2(x, y)).collect();
+        assert!(collider(&Shape::Poly { points }).is_none());
+    }
+    let points = vec![vec2(0.0, 0.0), vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)];
+    assert!(collider(&Shape::Poly { points }).is_some());
+}

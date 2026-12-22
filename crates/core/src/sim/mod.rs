@@ -90,6 +90,30 @@ mod layer {
     }
 }
 
+/// Limits on what players do to each other. Shoving always works, and so do hazards.
+#[derive(Clone, Debug, Default)]
+pub struct Truce {
+    /// Players with the same number are allies.
+    pub teams: BTreeMap<PlayerId, u8>,
+    /// Allies can hurt each other.
+    pub friendly_fire: bool,
+    /// Nobody can hurt anybody.
+    pub harmless: bool,
+}
+
+impl Truce {
+    pub fn allies(&self, a: PlayerId, b: PlayerId) -> bool {
+        a != b && self.teams.get(&a).is_some_and(|t| self.teams.get(&b) == Some(t))
+    }
+    /// Whether `by` cannot hurt `id` by such means.
+    fn spares(&self, id: PlayerId, by: Option<PlayerId>, kind: DamageKind) -> bool {
+        use DamageKind::*;
+        let Some(by) = by else { return false };
+        matches!(kind, Bullet | Explosion | Pulse | Poison | Fire | Crush)
+            && (self.harmless || (!self.friendly_fire && self.allies(id, by)))
+    }
+}
+
 pub struct Sim {
     pub(crate) world: PhysicsWorld,
     tick: Tick,
@@ -111,6 +135,8 @@ pub struct Sim {
     rng: StdRng,
     /// See [`Sim::for_prediction`].
     predicting: bool,
+    /// Who does not hurt whom, set by the room.
+    pub truce: Truce,
     /// Reported in `Died` events; whoever drives the sim does the actual respawning.
     pub respawn_ticks: Option<u16>,
 }
@@ -133,6 +159,7 @@ impl Sim {
             events: vec![],
             rng: StdRng::seed_from_u64(seed),
             predicting: false,
+            truce: Truce::default(),
             respawn_ticks: None,
         };
         sim.build_level(map);

@@ -433,6 +433,7 @@ impl GameRoot {
                 look: profile.look,
                 room,
                 rejoin: self.flow.rejoin(slot),
+                spectate: false,
             }
         };
         Some(match target {

@@ -21,24 +21,6 @@ const MEMORY: Tick = 2 * TICK_RATE;
 /// Time does not jump further than this; whoever says so is mistaken. Five minutes.
 const LEAP: Tick = 300 * TICK_RATE;
 
-/// Whether the physics can deal with it. Outlines without an area would make them panic.
-fn is_solid(shape: &Shape) -> bool {
-    let Shape::Poly { points } = shape else { return true };
-    let Some(&a) = points.first() else { return false };
-    let far = |p: &Vec2| p.distance(a);
-    let Some(&b) = points.iter().max_by(|p, q| far(p).total_cmp(&far(q))) else { return false };
-    let off =
-        |p: &Vec2| ((p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x)).abs() / a.distance(b);
-    points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
-        && points.iter().any(|p| off(p) > 0.001)
-}
-
-/// Whether everything in there can be simulated.
-fn is_sound(map: &MapDef) -> bool {
-    let props = map.props.iter().map(|p| &p.shape);
-    map.statics.iter().map(|s| &s.shape).chain(props).all(is_solid)
-}
-
 /// One local player's connection.
 pub struct Link {
     /// Their seat; see [`crate::couch`].
@@ -250,21 +232,6 @@ impl Session {
     }
 
     fn hear(&mut self, slot: usize, msg: ServerMsg) -> Option<News> {
-        let sound = match &msg {
-            ServerMsg::Welcome(w) => {
-                is_sound(&w.map.def) && w.extra_props.iter().all(|p| is_solid(&p.1.shape))
-            }
-            ServerMsg::Events(batch) => batch.events.iter().all(|e| match e {
-                GameEvent::MapChanged(map) => is_sound(&map.def),
-                GameEvent::PropSpawned { def, .. } => is_solid(&def.shape),
-                _ => true,
-            }),
-            _ => true,
-        };
-        if !sound {
-            self.remove(slot);
-            return Some(News::Closed("the server sent a broken arena".into()));
-        }
         let feeding = self.feed == Some(slot);
         let link = self.link(slot)?;
         if let Some(pilot) = &mut link.pilot {
@@ -277,7 +244,11 @@ impl Session {
                     Autopilot::new(&welcome, BotLevel::Medium, seed)
                 });
                 let remote = link.net.now().is_none();
-                link.predictor = remote.then(|| Predictor::new(&welcome));
+                link.predictor = remote.then(|| {
+                    let mut predictor = Predictor::new(&welcome);
+                    predictor.shots.seat = slot;
+                    predictor
+                });
                 link.you = Some(welcome.you);
                 link.private.clear();
                 link.recent.clear();
@@ -328,7 +299,7 @@ impl Session {
                     link.recent.push_back(batch);
                 }
             }
-            ServerMsg::Pong { .. } => {}
+            ServerMsg::Pong { .. } | ServerMsg::RoomList(_) => {}
             ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
                 return Some(News::Refused(message));
             }
@@ -616,6 +587,10 @@ mod tests {
             count(&mut deeds, server.tick(), 1);
             session.poll(DT as f64);
             count(&mut deeds, session.advance(DT as f64), -1);
+            // Trails and the like go by the number.
+            let mut ids: Vec<_> = session.frame.bullets.iter().map(|b| b.state.id).collect();
+            ids.sort_unstable();
+            assert!(ids.windows(2).all(|w| w[0] != w[1]), "{ids:?}");
             if tick > 120 {
                 n += session.links.len();
                 let good = |l: &&Link| l.predictor.as_ref().is_some_and(|p| p.trusted());
@@ -630,36 +605,6 @@ mod tests {
         // Nothing is shown twice, or missing (apart from the last moments).
         for (id, missing) in deeds {
             assert!((-3..=6).contains(&missing), "{missing} for {id}");
-        }
-    }
-
-    /// Neither must an arena that the physics choke on.
-    #[test]
-    fn broken_arenas_are_refused() {
-        let at = |points: &[(f32, f32)]| Shape::Poly {
-            points: points.iter().map(|p| Vec2 { x: p.0, y: p.1 }).collect(),
-        };
-        assert!(is_solid(&at(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])));
-        for bad in [
-            at(&[]),
-            at(&[(1.0, 1.0); 3]),
-            at(&[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]),
-            at(&[(0.0, 0.0), (1.0, f32::NAN), (2.0, 0.0)]),
-        ] {
-            assert!(!is_solid(&bad), "{bad:?}");
-            let mut server = Server::new(Timing::default());
-            let mut session = Session::new(0, server.join("0"), true);
-            (0..30).for_each(|_| drop(step(&mut server, &mut session)));
-            let mut map = server.house.borrow().room.sim().map().clone();
-            map.def.statics[0].shape = bad;
-            let map = GameEvent::MapChanged(Box::new(map));
-            let batch = EventBatch { tick: 40, events: vec![map] };
-            server.guests[0].1.borrow_mut().push(NetEvent::Message(ServerMsg::Events(batch)));
-            let news = session.poll(DT as f64);
-            assert!(matches!(news.last(), Some((0, News::Closed(_)))));
-        }
-        for map in &tumblefire_core::maps::all() {
-            assert!(is_sound(map), "{}", map.name);
         }
     }
 

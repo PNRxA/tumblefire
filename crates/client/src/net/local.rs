@@ -137,6 +137,7 @@ mod tests {
             look: PlayerLook::default(),
             room: RoomSelector::Quick,
             rejoin: None,
+            spectate: false,
         }
     }
     fn local() -> Local {

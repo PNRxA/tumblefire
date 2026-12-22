@@ -81,6 +81,16 @@ pub fn collider(shape: &Shape) -> Option<ColliderBuilder> {
         Shape::Ball { radius } => ColliderBuilder::ball(*radius),
         Shape::Box { half } => ColliderBuilder::cuboid(half.x, half.y),
         Shape::Poly { points } => {
+            // The hull panics if there is nothing to work with.
+            let first = *points.first()?;
+            let ahead = |p: &Vec2| p.distance(first);
+            let last = *points.iter().max_by(|a, b| ahead(a).total_cmp(&ahead(b)))?;
+            let (dx, dy) = (last.x - first.x, last.y - first.y);
+            let area = |p: &Vec2| (dx * (p.y - first.y) - dy * (p.x - first.x)).abs();
+            let finite = points.iter().all(|p| p.x.is_finite() && p.y.is_finite());
+            if !finite || !points.iter().any(|p| area(p) > 1e-6) {
+                return None;
+            }
             ColliderBuilder::convex_hull(&points.iter().map(|&p| p.into()).collect::<Vec<_>>())?
         }
     })
