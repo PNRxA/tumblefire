@@ -1,9 +1,10 @@
 use crate::rooms::{Command, Rooms, Seat};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Bytes, Message, protocol::WebSocketConfig};
 use tumblefire_core::protocol::*;
@@ -14,6 +15,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Sustained message rate that counts as flooding. Normal clients send about 60 per second.
 const MAX_MESSAGES_PER_SECOND: u32 = 400;
+/// Everything but input frames has a much smaller allowance; what exceeds it is ignored.
+const OTHER_MESSAGES: Bucket = Bucket { per_second: 10.0, burst: 30.0, level: 30.0, at: None };
 
 type Socket = WebSocketStream<TcpStream>;
 
@@ -57,21 +60,53 @@ async fn greet(first: &[u8], rooms: &Rooms) -> Result<Seat, (ErrorCode, String)>
         let message = match code {
             ErrorCode::RoomNotFound => "no room with that code",
             ErrorCode::RoomFull => "that room is full",
+            ErrorCode::Closed => "the server is shutting down",
             _ => "the server is full",
         };
         (code, message.into())
     })
 }
 
+/// Token bucket.
+struct Bucket {
+    per_second: f32,
+    burst: f32,
+    level: f32,
+    at: Option<Instant>,
+}
+
+impl Bucket {
+    /// Whether one more message is within the allowance.
+    fn take(&mut self, now: Instant) -> bool {
+        let passed = self.at.map_or(0.0, |at| (now - at).as_secs_f32());
+        self.at = Some(now);
+        self.level = (self.level + passed * self.per_second).min(self.burst);
+        let ok = self.level >= 1.0;
+        self.level -= ok as u8 as f32;
+        ok
+    }
+}
+
 /// Relays between socket and room until either side is done.
 async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
-    let mut window = (Instant::now(), 0);
+    let mut all_messages = Bucket {
+        per_second: MAX_MESSAGES_PER_SECOND as f32,
+        burst: MAX_MESSAGES_PER_SECOND as f32,
+        level: MAX_MESSAGES_PER_SECOND as f32,
+        at: None,
+    };
+    let mut other_messages = OTHER_MESSAGES;
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
             // Reliable first: events up to a snapshot's tick must not arrive after it.
             biased;
             message = seat.reliable.recv() => match message {
                 Some(bytes) => send(socket, bytes).await?,
+                None if seat.too_slow.load(Ordering::Relaxed) => {
+                    reject(socket, ErrorCode::Kicked, "your connection is too slow").await?;
+                    return Ok(());
+                }
                 None => {
                     let _ = timeout(SEND_TIMEOUT, socket.close(None)).await;
                     return Ok(());
@@ -81,19 +116,24 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                 let bytes = seat.snapshots.borrow_and_update().clone();
                 send(socket, bytes).await?;
             }
-            incoming = timeout(IDLE_TIMEOUT, next_binary(socket)) => {
-                let Some(bytes) = incoming.context("idle")?? else { return Ok(()) };
+            _ = sleep_until(heard + IDLE_TIMEOUT) => {
+                reject(socket, ErrorCode::Kicked, "no sign of life").await?;
+                bail!("idle");
+            }
+            incoming = next_binary(socket) => {
+                let Some(bytes) = incoming? else { return Ok(()) };
+                heard = Instant::now();
                 let Ok(msg) = decode(&bytes) else {
                     reject(socket, ErrorCode::BadMessage, "undecodable message").await?;
                     bail!("undecodable message");
                 };
-                if window.0.elapsed() > Duration::from_secs(1) {
-                    window = (Instant::now(), 0);
-                }
-                window.1 += 1;
-                if window.1 > MAX_MESSAGES_PER_SECOND {
+                if !all_messages.take(heard) {
                     reject(socket, ErrorCode::Kicked, "too many messages").await?;
                     bail!("flooding");
+                }
+                let limited = !matches!(msg, ClientMsg::Input(_) | ClientMsg::Leave);
+                if limited && !other_messages.take(heard) {
+                    continue;
                 }
                 let command = Command::Message { id: seat.id, msg };
                 seat.room.send(command).await.context("room closed")?;
@@ -125,4 +165,20 @@ async fn reject(socket: &mut Socket, code: ErrorCode, message: &str) -> anyhow::
     send(socket, encode(&error).into()).await?;
     let _ = timeout(SEND_TIMEOUT, socket.close(None)).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_refills() {
+        let mut bucket = Bucket { per_second: 10.0, burst: 5.0, level: 5.0, at: None };
+        let start = Instant::now();
+        assert_eq!((0..20).filter(|_| bucket.take(start)).count(), 5);
+        let later = start + Duration::from_millis(210);
+        assert_eq!((0..20).filter(|_| bucket.take(later)).count(), 2);
+        let much_later = start + Duration::from_secs(60);
+        assert_eq!((0..20).filter(|_| bucket.take(much_later)).count(), 5);
+    }
 }

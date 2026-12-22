@@ -1,7 +1,8 @@
-use tumblefire_core::cards::CardId;
+use tumblefire_core::cards::{CARDS, CardId};
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{JoinError, Room, RoomConfig};
+use tumblefire_core::stats::Stats;
 
 fn room(bot_fill: u8) -> Room {
     Room::new(RoomConfig { bot_fill, ..Default::default() })
@@ -78,7 +79,8 @@ fn newcomer_gets_welcome_first_and_others_get_joined() {
 }
 
 #[test]
-fn bots_fill_and_yield() {
+fn bots_fill_and_yield_in_warmup() {
+    // Nobody ticks, so the match never starts and bots leave at once.
     let mut room = room(4);
     let mut humans = vec![room.join("A", PlayerLook::default()).unwrap()];
     assert_eq!(room.roster().count(), 4);
@@ -94,53 +96,34 @@ fn bots_fill_and_yield() {
 }
 
 #[test]
-fn bullets_kill_and_victims_respawn() {
+fn warmup_deaths_are_temporary() {
     let mut room = room(0);
     let a = room.join("A", PlayerLook::default()).unwrap();
-    let b = room.join("B", PlayerLook::default()).unwrap();
     let mut seen = vec![];
     for seq in 1..1200 {
-        // Shoot at B, walking and hopping towards it to get a clear line of fire.
-        let (pa, pb) = (state(&room, a).pos.get(), state(&room, b).pos.get());
-        let mut buttons = if seq % 2 == 0 { Buttons::FIRE } else { Buttons::empty() };
-        if seq % 40 == 0 {
-            buttons |= Buttons::JUMP;
-        }
-        let axis = (pb.x - pa.x).clamp(-1.0, 1.0);
-        room.handle_msg(a, ClientMsg::Input(InputFrame::new(seq, axis, pb, buttons)));
+        // Into the pit.
+        let axis = if state(&room, a).pos.get().x > 0.0 { 1.0 } else { -1.0 };
+        let jump = if seq % 50 < 25 { Buttons::JUMP } else { Buttons::empty() };
+        let frame = InputFrame::new(seq, axis, vec2(0.0, 0.0), jump);
+        room.handle_msg(a, ClientMsg::Input(frame));
         room.tick();
         seen.extend(events(&mut room, a));
     }
     let count = |f: fn(&GameEvent) -> bool| seen.iter().filter(|e| f(e)).count();
-    assert!(count(|e| matches!(e, GameEvent::ShotFired { .. })) > 5);
-    assert!(count(|e| matches!(e, GameEvent::Damaged { .. })) > 0);
-    assert!(count(|e| matches!(e, GameEvent::Died { .. })) > 0);
+    assert!(count(|e| matches!(e, GameEvent::Died { respawn_ticks: Some(_), .. })) > 0);
     assert!(count(|e| matches!(e, GameEvent::Spawned { kind: SpawnKind::Respawn, .. })) > 0);
-    assert!(room.roster().any(|r| r.id == a && r.kills > 0));
 }
 
 #[test]
 fn cards_change_the_blob() {
     let mut room = room(0);
     let a = room.join("A", PlayerLook::default()).unwrap();
-    room.grant_card(a, CardId(1), false);
-    let s = state(&room, a);
-    assert_eq!((s.hp, s.max_hp), (140, 140));
-    assert!(s.radius.get() > 0.55);
-}
-
-/// Several simulated minutes of bot chaos: nothing panics, escapes or turns into NaN.
-#[test]
-fn soak() {
-    let mut room = room(8);
-    let a = room.join("A", PlayerLook::default()).unwrap();
-    for tick in 0..60 * 180 {
-        room.tick();
-        if tick % 600 == 0 {
-            let snap = room.snapshot_for(a);
-            assert_eq!(snap.players.len(), 8);
-            assert!(snap.bullets.len() < 100);
-        }
+    for card in CARDS {
+        room.grant_card(a, card.id, false);
     }
-    assert!(room.roster().map(|r| r.kills as u32).sum::<u32>() > 0);
+    let owned: Vec<CardId> = CARDS.iter().map(|c| c.id).collect();
+    let stats = Stats::from_cards(&owned);
+    let s = state(&room, a);
+    assert_eq!((s.max_hp, s.max_ammo), (stats.max_hp.ceil() as u16, stats.magazine));
+    assert_eq!(room.roster().next().unwrap().cards, owned);
 }

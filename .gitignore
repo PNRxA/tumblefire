@@ -3,3 +3,4 @@
 /godot/bin/
 *.log
 .DS_Store
+/.claude/worktrees/

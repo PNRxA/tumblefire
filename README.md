@@ -33,6 +33,8 @@ pulses, R reloads, 1-4 emote, Tab shows the scores, Esc pauses. Gamepads work to
 
 `scripts/screenshot.sh out.png [client options]` does this on a virtual display (needs `xvfb`).
 
+Hosting, Docker, TLS: [docs/server.md](docs/server.md).
+
 ## How it fits together
 
 ```

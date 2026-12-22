@@ -5,6 +5,7 @@
 //! * [`stats`] - the per-player numbers that cards modify.
 //! * [`sim`] - the rapier world: blobs, bullets, props. Knows nothing about matches or connections.
 //! * [`room`] - membership, match flow and per-client message outboxes, on top of the sim.
+//! * [`offers`] - which cards a player gets to choose from.
 //! * [`bots`] - AI that turns the sim state into the same input frames humans send.
 //!
 //! Conventions: metres, seconds, radians; **y points down**; the arena is centred on the origin.
@@ -13,6 +14,7 @@ pub mod bots;
 pub mod cards;
 pub mod maps;
 pub mod math;
+pub mod offers;
 pub mod protocol;
 pub mod room;
 pub mod sim;
