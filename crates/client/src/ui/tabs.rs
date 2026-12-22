@@ -63,9 +63,7 @@ pub fn tabs(
         }
         for (x, name) in [(24.0, "LB"), (r.size.x - 24.0, "RB")] {
             let cap = rect(x - 24.0, r.size.y / 2.0 - 16.0, 48.0, 32.0);
-            pen.round(cap, 10.0, rgb(INK));
-            pen.round_line(cap, 10.0, 3.0, rgb(QUIET));
-            pen.text(name, cap.center(), display(18.0, rgb(PAPER)));
+            pen.cap(cap, name, 22.0);
         }
     });
     Tabs { buttons }
@@ -81,10 +79,10 @@ pub fn cycle(
     next: impl FnMut() + 'static,
 ) -> Gd<Button> {
     let c = ctx.clone();
-    button_with(ctx, parent, r, PANEL_HI, next, move |pen, size| {
+    button_with(ctx, parent, r, PLAIN, next, move |pen, size| {
         let value = value(&c.shared.borrow());
-        pen.text(label, v2(18.0, size.y * 0.3), body(size.y * 0.27, rgb(PAPER)).left());
-        let style = stencil(size.y * 0.36, rgb(PAPER)).left();
+        pen.text(label, v2(18.0, size.y * 0.3), body((size.y * 0.3).max(18.0), rgb(PAPER)).left());
+        let style = label_style(size.y * 0.38).left();
         pen.text_fit(&value, v2(18.0, size.y * 0.66), size.x - 32.0, style);
     })
 }

@@ -161,9 +161,11 @@ fn cards_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             g.rewind();
         }
         let size = side.size;
-        pen.round(Rect2::new(V2::ZERO, size), 30.0, rgb(NIGHT));
+        pen.well(Rect2::new(V2::ZERO, size));
         let Some(&id) = l.ids.get(g.current()) else {
-            pen.text("No card like that", size / 2.0, display(30.0, rgb(QUIET)));
+            let text = "Another word, or fewer filters, may find it.";
+            let size = size / 2.0;
+            pen.notice(size, v2(460.0, 330.0), "eye", "No such card", text, rgb(ORANGE));
             return;
         };
         if details.as_ref().is_none_or(|d| d.0 != id) {
@@ -183,27 +185,31 @@ fn card_cell(pen: &mut Pen, s: &Shared, id: CardId, size: V2, look: Look) {
     let hot = look.hot || (look.selected && nav());
     let mid = size.x / 2.0;
     if !visible(s, id) {
-        pen.boxed(all, 22.0, Some(rgb(NIGHT)), Some((3.0, rgb(PANEL_HI))), None);
-        let ink = rgb(if hot { DIM } else { PANEL_HI });
+        // The bill has been torn off; only its print is left on the wall.
+        pen.round(all.grow(-3.0), 0.0, rgb(if hot { PANEL_HI } else { NIGHT }));
+        let ink = rgb(if hot { QUIET } else { GREY });
         glyph(pen, glyph_for(def.icon, def.name), v2(mid, 56.0), 27.0, ink, rgb(NIGHT));
-        pen.text("?", v2(mid, 118.0), display(28.0, ink));
+        pen.text("?", v2(mid, 118.0), stencil(34.0, ink));
         return;
     }
-    let base = if hot { rgb(PANEL_HI) } else { rgb(NIGHT) };
-    pen.boxed(all, 22.0, Some(mix(base, color, 0.08)), Some((3.0, color.darkened(0.25))), None);
-    let k = if hot { 78.0 } else { 70.0 };
-    cards::chip(pen, id, v2(mid, 54.0), k, 1);
-    let style = display(18.0, rgb(PAPER));
-    let lines = pen.wrap(def.name, size.x - 14.0, style);
+    let hold = Hold { hot, ..Default::default() };
+    let by = pen.bill(rect(3.0, 3.0, size.x - 8.0, size.y - 10.0), color, hold);
+    pen.fill(rect(12.0 + by.x, 12.0 + by.y, 18.0, 10.0), rgb(INK));
+    pen.fill(rect(14.0 + by.x, 14.0 + by.y, 14.0, 6.0), color);
+    let mid = mid + by.x;
+    cards::chip(pen, id, v2(mid, 54.0 + by.y), 72.0, 1);
+    let style = stencil(20.0, rgb(INK));
+    let lines = pen.wrap(&def.name.to_uppercase(), size.x - 20.0, style);
     for (i, line) in lines.iter().take(2).enumerate() {
-        let y = 119.0 + (i as f32 - (lines.len().min(2) - 1) as f32 / 2.0) * 20.0;
-        pen.text_fit(line, v2(mid, y), size.x - 12.0, style);
+        let y = 116.0 + by.y + (i as f32 - (lines.len().min(2) - 1) as f32 / 2.0) * 20.0;
+        pen.text_fit(line, v2(mid, y), size.x - 20.0, style);
     }
     let picked = s.record().card(id).picked;
     if picked > 0 {
-        pen.round(rect(size.x - 40.0, 8.0, 32.0, 22.0), 11.0, rgb(INK));
-        let style = display(14.0, rgb(YELLOW));
-        pen.text_fit(&picked.to_string(), v2(size.x - 24.0, 19.0), 28.0, style);
+        let r = rect(size.x - 42.0 + by.x, 9.0 + by.y, 32.0, 24.0);
+        pen.fill(r, rgb(INK));
+        let style = stencil(19.0, rgb(YELLOW));
+        pen.text_fit(&picked.to_string(), r.center(), 28.0, style);
     }
 }
 
@@ -229,14 +235,16 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
     ];
     for (i, (label, n, color)) in numbers.into_iter().enumerate() {
         let r = rect(x, 28.0 + i as f32 * 88.0, size.x - x - 24.0, 76.0);
-        pen.round(r, 18.0, rgb(PANEL));
-        pen.text(&n.to_string(), r.position + v2(18.0, 28.0), display(34.0, rgb(color)).left());
-        pen.text(label, r.position + v2(18.0, 58.0), body(17.0, rgb(QUIET)).left());
+        pen.slip(r);
+        pen.fill(rect(r.position.x + 8.0, r.position.y + 10.0, 7.0, 56.0), rgb(color));
+        let ink = rgb(INK);
+        pen.text(&n.to_string(), r.position + v2(26.0, 28.0), stencil(41.0, ink).left());
+        pen.text(label, r.position + v2(26.0, 58.0), body(20.0, ink).left());
     }
     if !known {
         let text =
             "You have not been offered this one yet. Once you have, everything about it is here.";
-        pen.paragraph(text, v2(size.x / 2.0, 520.0), 440.0, body(26.0, rgb(QUIET)));
+        pen.paragraph(text, v2(size.x / 2.0, 520.0), 440.0, body(28.0, rgb(PAPER)));
         return;
     }
     let y = 300.0;
@@ -249,16 +257,16 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
         &times,
         v2(x + (size.x - x - 24.0) / 2.0, y + 10.0),
         210.0,
-        body(20.0, rgb(PAPER)),
+        body(24.0, rgb(PAPER)),
     );
     let kinds = catalog::kinds(def).iter().map(|k| k.name()).collect::<Vec<_>>().join(", ");
-    let style = body(17.0, rgb(QUIET));
+    let style = body(20.0, rgb(QUIET));
     pen.paragraph(&kinds, v2(x + (size.x - x - 24.0) / 2.0, y + 66.0), 210.0, style);
 
     let top = 424.0;
     let stacks = def.max_stacks > 1;
     let columns: [f32; 3] = [312.0, 424.0, 536.0];
-    let head = body(17.0, rgb(QUIET)).right();
+    let head = body(20.0, rgb(PAPER_EDGE)).right();
     pen.text("WITHOUT", v2(columns[0], top), head);
     pen.text("WITH IT", v2(columns[1], top), head);
     if stacks {
@@ -269,7 +277,7 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
     for (i, c) in changes.iter().enumerate() {
         let y = top + 20.0 + step * (i as f32 + 0.5);
         if i % 2 == 0 {
-            pen.round(rect(16.0, y - step / 2.0, size.x - 32.0, step), 10.0, rgb(PANEL));
+            pen.fill(rect(16.0, y - step / 2.0, size.x - 32.0, step), rgb(PANEL));
         }
         pen.text_fit(c.one.label, v2(28.0, y), 180.0, body(font, rgb(PAPER)).left());
         let style = display(font, rgb(QUIET)).right();
@@ -299,29 +307,21 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let map = &maps[i];
         let hot = look.hot || (look.selected && nav());
         let r = Rect2::new(V2::ZERO, size);
-        let base = if look.selected {
-            rgb(VIOLET)
-        } else if hot {
-            rgb(PANEL_HI)
-        } else {
-            rgb(NIGHT)
-        };
-        pen.round(r, 20.0, base);
-        let picture = rect(7.0, 7.0, size.x - 14.0, size.y - 48.0);
+        let r = rect(2.0, 2.0, r.size.x - 6.0, r.size.y - 8.0);
+        let hold = Hold { lit: look.selected, hot, ..Default::default() };
+        let by = pen.bill(r, rgb(QUIET), hold);
+        let picture = rect(10.0 + by.x, 10.0 + by.y, size.x - 22.0, size.y - 58.0);
         match pictures.borrow().get(&map.name) {
             Some(texture) => pen.texture(texture, picture),
             None => pen.fill(picture, rgb(INK)),
         }
-        pen.text_fit(
-            &map.name,
-            v2(size.x / 2.0, size.y - 21.0),
-            size.x - 70.0,
-            display(23.0, rgb(PAPER)),
-        );
+        let name = map.name.to_uppercase();
+        let at = v2(size.x / 2.0, size.y - 27.0) + by;
+        pen.text_fit(&name, at, size.x - 76.0, stencil(25.0, rgb(INK)));
         let s = c.shared.borrow();
         let tally = s.record().maps.get(&maps::slug(&map.name)).copied().unwrap_or_default();
         if tally.won > 0 {
-            glyph(pen, "trophy", v2(size.x - 24.0, size.y - 21.0), 11.0, rgb(YELLOW), rgb(INK));
+            pen.stamp("trophy", v2(size.x - 26.0, size.y - 28.0) + by, 13.0, rgb(YELLOW), rgb(INK));
         }
     };
     let spec = Spec { columns: 4, height: 188.0, gap: 14.0 };
@@ -335,7 +335,7 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         album.borrow_mut().work(&all);
         let s = c.shared.borrow();
         let size = side.size;
-        pen.round(Rect2::new(V2::ZERO, size), 30.0, rgb(NIGHT));
+        pen.well(Rect2::new(V2::ZERO, size));
         let Some(map) = all.get(g.current()) else { return };
         let mut screen = screen.borrow_mut();
         screen.play(&map.name, Show::Fight(map), s.mirror(), dt());
@@ -344,30 +344,32 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             pen.texture(&texture, picture);
         }
         let top = picture.end().y;
-        pen.text(&map.name, v2(30.0, top + 44.0), display(40.0, rgb(PAPER)).left());
+        let name = map.name.to_uppercase();
+        pen.text_fit(&name, v2(26.0, top + 44.0), 430.0, display(50.0, rgb(PAPER)).left());
         let theme = guide::theme_name(map.theme);
-        pen.text(theme, v2(size.x - 30.0, top + 44.0), body(24.0, rgb(QUIET)).right());
+        pen.text(theme, v2(size.x - 30.0, top + 44.0), body(26.0, rgb(PAPER_EDGE)).right());
         let tally = s.record().maps.get(&maps::slug(&map.name)).copied().unwrap_or_default();
         let line = match tally.played {
             0 => "You have not played here yet.".to_string(),
             1 => format!("1 round played, {} won", tally.won),
             n => format!("{n} rounds played, {} won", tally.won),
         };
-        pen.text(&line, v2(30.0, top + 88.0), body(23.0, rgb(YELLOW)).left());
+        pen.text(&line, v2(28.0, top + 88.0), body(25.0, rgb(YELLOW)).left());
         // What to look out for.
         let mut at = v2(26.0, top + 118.0);
         for entry in guide::found_on(map) {
-            let style = body(20.0, rgb(PAPER)).left();
-            let w = pen.width(entry.name, style) + 58.0;
+            let style = body(23.0, rgb(INK)).left();
+            let w = pen.width(entry.name, style) + 56.0;
             if at.x + w > size.x - 24.0 {
                 at = v2(26.0, at.y + 50.0);
             }
             if at.y + 42.0 > size.y {
                 break;
             }
-            pen.round(Rect2::new(at, v2(w, 42.0)), 21.0, rgb(PANEL));
-            glyph(pen, entry.icon, at + v2(24.0, 21.0), 11.0, rgb(ORANGE), rgb(PANEL));
-            pen.text(entry.name, at + v2(42.0, 21.0), style);
+            pen.fill(Rect2::new(at + v2(3.0, 4.0), v2(w, 40.0)), rgb(INK));
+            pen.fill(Rect2::new(at, v2(w, 40.0)), rgb(PAPER_EDGE));
+            pen.stamp(entry.icon, at + v2(21.0, 20.0), 15.0, rgb(YELLOW), rgb(INK));
+            pen.text(entry.name, at + v2(44.0, 20.0), style);
             at.x += w + 10.0;
         }
     });
@@ -376,19 +378,23 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
 
 // ---------------------------------------------------------------- elements
 
+/// A line of a list to choose from, on paper.
+fn entry_row(pen: &mut Pen, size: V2, hot: bool, chosen: bool) -> V2 {
+    let hold = Hold { lit: chosen, hot, ..Default::default() };
+    pen.bill(rect(2.0, 2.0, size.x - 6.0, size.y - 8.0), rgb(QUIET), hold)
+}
+
 fn elements_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
     let (x, y) = (BODY.position.x, BODY.position.y);
     let cell = |pen: &mut Pen, i: usize, size: V2, look: Look| {
         let e = &ENTRIES[i];
         let hot = look.hot || (look.selected && nav());
-        let base = if look.selected { VIOLET } else { NIGHT };
-        let bg = mix(rgb(base), rgb(PANEL_HI), if hot && !look.selected { 1.0 } else { 0.0 });
-        pen.round(Rect2::new(V2::ZERO, size), 20.0, bg);
-        let at = v2(44.0, size.y / 2.0);
-        pen.circle(at, 26.0, rgb(INK).with_alpha(0.55));
-        glyph(pen, e.icon, at, 15.0, rgb(if look.selected { PAPER } else { ORANGE }), rgb(INK));
-        let style = display(23.0, rgb(PAPER)).left();
-        pen.text_fit(e.name, v2(84.0, size.y / 2.0), size.x - 96.0, style);
+        let by = entry_row(pen, size, hot, look.selected);
+        let mid = size.y / 2.0 - 2.0;
+        let front = rgb(if look.selected { YELLOW } else { PAPER });
+        pen.stamp(e.icon, v2(44.0, mid) + by, 24.0, front, rgb(INK));
+        let style = stencil(27.0, rgb(INK)).left();
+        pen.text_fit(&e.name.to_uppercase(), v2(84.0, mid) + by, size.x - 100.0, style);
     };
     let spec = Spec { columns: 2, height: 78.0, gap: 14.0 };
     let area = rect(x - 10.0, y - 10.0, 740.0, 750.0);
@@ -409,7 +415,7 @@ fn elements_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
     sketch(ctx, root, side, move |pen| {
         let s = c.shared.borrow();
         let size = side.size;
-        pen.round(Rect2::new(V2::ZERO, size), 30.0, rgb(NIGHT));
+        pen.well(Rect2::new(V2::ZERO, size));
         let i = g.current().min(ENTRIES.len() - 1);
         let e = &ENTRIES[i];
         let mut screen = screen.borrow_mut();
@@ -419,10 +425,11 @@ fn elements_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             pen.texture(&texture, picture);
         }
         let top = picture.end().y;
-        pen.text(e.name, v2(34.0, top + 42.0), display(40.0, rgb(PAPER)).left());
-        pen.text_fit(e.text, v2(34.0, top + 94.0), size.x - 68.0, body(26.0, rgb(PAPER)).left());
+        let name = e.name.to_uppercase();
+        pen.text(&name, v2(30.0, top + 42.0), display(50.0, rgb(PAPER)).left());
+        pen.text_fit(e.text, v2(34.0, top + 94.0), size.x - 68.0, body(28.0, rgb(PAPER)).left());
         let line = format!("On: {}", on[i]);
-        let mut style = body(20.0, rgb(QUIET)).left();
+        let mut style = body(22.0, rgb(PAPER_EDGE)).left();
         let mut lines = pen.wrap(&line, size.x - 68.0, style);
         while lines.len() > 2 && style.size > 14.0 {
             style.size -= 1.0;
@@ -452,25 +459,25 @@ fn rules_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             }
         };
         let color = rgb(if mode.is_some() { ORANGE } else { VIOLET });
-        let bg = rgb(if hot { PANEL_HI } else { NIGHT });
-        pen.boxed(Rect2::new(V2::ZERO, size), 24.0, Some(bg), Some((3.0, color)), None);
-        let at = v2(68.0, size.y / 2.0);
-        pen.circle(at + v2(0.0, 4.0), 42.0, color.darkened(0.45));
-        pen.circle(at, 42.0, color);
-        glyph(pen, icon, at, 23.0, rgb(PAPER), color);
+        let hold = Hold { hot, ..Default::default() };
+        let by = pen.bill(rect(2.0, 2.0, size.x - 6.0, size.y - 8.0), color, hold);
+        let ink = rgb(INK);
+        pen.stamp(icon, v2(66.0, size.y / 2.0 - 2.0) + by, 40.0, rgb(PAPER_WHITE), color);
         let kind = if mode.is_some() { "MODE" } else { "MUTATOR" };
-        pen.text(kind, v2(size.x - 20.0, 24.0), body(15.0, rgb(QUIET)).right());
-        pen.text(name, v2(130.0, 42.0), display(28.0, rgb(PAPER)).left());
-        let style = body(21.0, rgb(QUIET)).left();
+        pen.text(kind, v2(size.x - 24.0, 24.0) + by, body(19.0, ink).right());
+        let title = name.to_uppercase();
+        pen.text_fit(&title, v2(124.0, 40.0) + by, 300.0, stencil(33.0, ink).left());
+        let style = body(23.0, ink).left();
         for (j, line) in pen.wrap(about, size.x - 150.0, style).iter().take(3).enumerate() {
-            pen.text(line, v2(130.0, 76.0 + j as f32 * 26.0), style);
+            pen.text(line, v2(124.0, 75.0 + j as f32 * 26.0) + by, style);
         }
         if let Some(mode) = mode {
             let key = crate::progress::mode_key(mode);
             let t = s.record().modes.get(&key).copied().unwrap_or_default();
             if t.played > 0 {
                 let text = format!("{} of {} won", t.won, t.played);
-                pen.text(&text, v2(size.x - 20.0, 48.0), body(17.0, rgb(YELLOW)).right());
+                let style = body(20.0, rgb(GOOD_ON_PAPER)).right();
+                pen.text(&text, v2(size.x - 24.0, 46.0) + by, style);
             }
         }
     };
@@ -485,6 +492,6 @@ fn rules_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         "Set them up in a room of your own."
     );
     let at = rect(W / 2.0, BODY.end().y - 34.0, 1.0, 1.0);
-    sketch(ctx, root, at, move |pen| pen.text(&line, V2::ZERO, body(24.0, rgb(QUIET))));
+    sketch(ctx, root, at, move |pen| pen.text(&line, V2::ZERO, body(25.0, rgb(PAPER_EDGE))));
     grid
 }

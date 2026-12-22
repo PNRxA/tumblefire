@@ -206,14 +206,16 @@ impl Im {
         let shown = self.anim.entry(slot).or_insert((state, 0.0));
         ease_to(&mut shown.0, state, 20.0);
         let k = shown.0;
-        pen.fill(r.grow(2.0), rgb(PAPER_EDGE));
-        pen.fill(r, mix(rgb(NIGHT), rgb(GO), k).lightened(0.15 * act.hover as f64));
-        let half = r.size.x / 2.0;
-        let knob = rect(r.position.x + k * half, r.position.y, half, r.size.y);
-        pen.fill(knob, rgb(INK));
-        pen.fill(knob.grow(-2.0), rgb(PAPER));
-        if on.is_none() {
-            pen.text("–", knob.center(), display(20.0, rgb(INK)));
+        if act.hover > 0.3 {
+            pen.fill(r.grow(5.0), rgb(YELLOW));
+        }
+        if on.is_some() {
+            pen.switch(r, k, false);
+        } else {
+            // Some of them are on, and some are off.
+            pen.fill(r.grow(3.0), rgb(PAPER_EDGE));
+            pen.fill(r, rgb(DIM));
+            pen.text("MIXED", r.center(), stencil(18.0, rgb(PAPER)));
         }
         act.clicked
     }
@@ -227,7 +229,8 @@ impl Im {
         names: &[&str],
         chosen: Option<usize>,
     ) -> Option<usize> {
-        pen.round(r, 13.0, rgb(INK));
+        pen.fill(r.grow(1.0), rgb(PANEL_HI));
+        pen.fill(r.grow(-1.0), rgb(INK));
         let w = r.size.x / names.len() as f32;
         let mut out = None;
         for (i, name) in names.iter().enumerate() {
@@ -238,11 +241,11 @@ impl Im {
             if on {
                 pen.fill(inner, rgb(YELLOW));
             } else if act.hover > 0.02 {
-                pen.round(inner, 10.0, rgb(PANEL_HI).with_alpha(act.hover));
+                pen.fill(inner, rgb(PANEL_HI).with_alpha(act.hover));
             }
-            let color = if on { rgb(INK) } else { rgb(QUIET) };
+            let color = if on { rgb(INK) } else { rgb(PAPER_EDGE) };
             let middle = cell.position + cell.size / 2.0;
-            pen.text_fit(name, middle, w - 10.0, display(19.0, color));
+            pen.text_fit(name, middle, w - 10.0, stencil(21.0, color));
             if act.clicked && !on {
                 out = Some(i);
             }
@@ -270,10 +273,10 @@ impl Im {
         ];
         let whole = self.enabled && r.contains_point(self.mouse) && self.active.is_none();
         let act = self.act(id, r.grow_individual(-arrow, 0.0, -arrow, 0.0));
-        pen.round(r, 12.0, mix(rgb(INK), rgb(NIGHT), act.hover * 0.7));
-        if act.held {
-            pen.round_line(r, 12.0, 3.0, rgb(YELLOW));
-        }
+        // A number on a scrap of paper; what is held is yellow.
+        pen.fill(r, rgb(INK));
+        let paper = mix(rgb(0xd9cfba), rgb(PAPER_WHITE), act.hover);
+        pen.fill(r.grow(-2.0), if act.held { rgb(YELLOW) } else { paper });
         let now = value.unwrap_or(min.max(0.0).min(max));
         if act.pressed {
             self.scrub = Some((self.mouse.x, now, false));
@@ -305,7 +308,7 @@ impl Im {
                 let back = v2(c.x - 4.0 * dir, c.y);
                 pen.poly(
                     &[tip, back + v2(0.0, -7.0), back + v2(0.0, 7.0)],
-                    rgb(YELLOW).with_alpha(alpha),
+                    rgb(INK).with_alpha(alpha),
                 );
             }
             if a.clicked {
@@ -323,8 +326,8 @@ impl Im {
         };
         let middle = r.position + r.size / 2.0;
         let unit = if unit == "°" || value.is_none() { "" } else { unit };
-        let style = display(21.0, if value.is_some() { rgb(PAPER) } else { rgb(GREY) });
-        let small = body(15.0, rgb(GREY));
+        let style = stencil(24.0, rgb(if value.is_some() { INK } else { GREY }));
+        let small = body(18.0, rgb(0x4a4540));
         let gap = if unit.is_empty() { 0.0 } else { 5.0 };
         let (a, b) = (pen.width(&text, style), pen.width(unit, small));
         let k = ((r.size.x - 2.0 * arrow + 6.0) / (a + b + gap)).min(1.0);

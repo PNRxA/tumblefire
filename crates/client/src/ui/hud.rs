@@ -188,16 +188,8 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     }
     let size = v2(size.x - if hud.lives(r.id).is_some() { 80.0 } else { 0.0 }, size.y);
     let step = ((size.x - 80.0) / need as f32).min(20.0);
-    let radius = (step * 0.36).min(7.0);
-    for p in 0..need {
-        let at = v2(x + step * (p as f32 + 0.5) - 2.0, pos.y + 45.0);
-        if p < r.score {
-            pen.circle(at, radius, if match_point { rgb(YELLOW) } else { color });
-        } else {
-            pen.circle(at, radius, rgb(QUIET));
-            pen.circle(at, radius - 2.0, rgb(INK));
-        }
-    }
+    let won = if match_point { rgb(YELLOW) } else { color };
+    pen.tally(v2(x - 2.0, pos.y + 45.0), step, r.score, need, won);
     // Cards
     let size = area.size;
     let owned = stacks(&r.cards);
@@ -237,16 +229,16 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
         let spot = cards_spot(hud, reveal.id);
         let (age, left) = (reveal.age as f32, (REVEAL_LIFE - reveal.age) as f32);
         let grow = back_out(age / 0.3).min(smooth(left / 0.25)).max(0.0);
-        let name = cards::card_name(reveal.card);
-        let style = display(20.0, rgb(PAPER)).left();
-        let w = pen.width(name, style) + 66.0;
+        let name = cards::card_name(reveal.card).to_uppercase();
+        let style = stencil(23.0, rgb(INK)).left();
+        let w = pen.width(&name, style) + 66.0;
         // Narrow entries sit close to the edge of the screen.
         let x = spot.x.clamp(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
         pen.at(v2(x, spot.y + down), 0.0, v2(grow, grow), |pen| {
             let r = rect(-w / 2.0, -22.0, w, 44.0);
-            pen.glass(r, 16.0);
+            pen.note(r, rgb(PAPER));
             cards::chip(pen, reveal.card, v2(-w / 2.0 + 25.0, 0.0), 32.0, 1);
-            pen.text(name, v2(-w / 2.0 + 50.0, 0.0), style);
+            pen.text(&name, v2(-w / 2.0 + 50.0, 0.0), style);
         });
     }
 }
@@ -356,7 +348,7 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pen.text(text, r.center(), display(20.0, rgb(color)));
         if invite {
             let at = v2(W / 2.0, H - 68.0);
-            pen.text("Press A to join", at, display(20.0, rgb(PAPER)).outline(4.0));
+            pen.text("PRESS A TO JOIN", at, display(23.0, rgb(PAPER)).outline(4.0));
         }
         return;
     }
@@ -366,7 +358,7 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let icon = r.position + v2(30.0, 21.0);
         couch::device_glyph(pen, icon, 12.0, crate::couch::Device::Pad(0), rgb(GREEN));
         let at = r.position + v2(54.0, 21.0);
-        pen.text("Press A to join", at, display(20.0, rgb(PAPER)).left());
+        pen.text("PRESS A TO JOIN", at, display(22.0, rgb(PAPER)).left());
     }
     let humans = hud.roster.values().filter(|r| !r.bot).count();
     if s.offline {
@@ -376,13 +368,15 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         return;
     }
     let alone = humans < 2;
-    let (w, h) = (366.0, if alone { 92.0 } else { 58.0 });
+    let (w, h) = (366.0, if alone { 98.0 } else { 58.0 });
     let r = rect(W - 20.0 - w, H - 20.0 - h, w, h);
     pen.glass(r, 18.0);
     let y = r.position.y + 29.0;
     let x = r.position.x + 18.0;
-    pen.text("ROOM", v2(x, y), body(18.0, rgb(QUIET)).left());
-    pen.text(&hud.room.code, v2(x + 58.0, y), display(29.0, rgb(YELLOW)).left());
+    // The code is what people are asked for: a ticket.
+    pen.round(rect(r.position.x - 4.0, r.position.y - 3.0, 168.0, 63.0), 0.0, rgb(PAPER));
+    pen.text("ROOM", v2(x - 6.0, y), body(19.0, rgb(INK)).left());
+    pen.text(&hud.room.code, v2(x + 40.0, y), stencil(37.0, rgb(INK)).left());
     glyph(pen, "people", v2(x + 174.0, y), 11.0, rgb(QUIET), rgb(INK));
     let count = format!("{}/{}", hud.players().count(), hud.room.max_players);
     pen.text(&count, v2(x + 192.0, y), display(21.0, rgb(PAPER)).left());
@@ -405,13 +399,13 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
             let on = i == 0 || (i == 1 && ping < 160) || (i == 2 && ping < 80);
             let h = 7.0 + 5.0 * i as f32;
             let bar = rect(x + 244.0 + i as f32 * 7.0, y + 8.0 - h, 5.0, h);
-            pen.round(bar, 2.0, if on { color } else { rgb(DIM) });
+            pen.fill(bar, if on { color } else { rgb(DIM) });
         }
-        pen.text(&format!("{ping} ms"), v2(r.end().x - 14.0, y), body(18.0, color).right());
+        pen.text(&format!("{ping} ms"), v2(r.end().x - 14.0, y), body(20.0, color).right());
     }
     if alone {
         let hint = "Tell your friends the code: they drop right in";
-        pen.text(hint, v2(r.center().x, y + 36.0), body(16.0, rgb(PAPER)));
+        pen.text(hint, v2(r.center().x, y + 46.0), body(19.0, rgb(PAPER)));
     }
 }
 
@@ -426,13 +420,14 @@ fn spectating(pen: &mut Pen, s: &Shared, hud: &HudState) {
     pen.glass(r, 26.0);
     let y = r.center().y;
     let blink = 0.6 + 0.4 * (time() * 2.5).sin();
-    pen.circle(v2(r.position.x + 40.0, y), 8.0, rgb(RED).with_alpha(blink));
-    glyph(pen, "eye", v2(r.position.x + 78.0, y), 17.0, rgb(QUIET), rgb(INK));
-    pen.text("SPECTATING", v2(r.position.x + 110.0, y), display(33.0, rgb(PAPER)).left());
+    pen.stamp("eye", v2(r.position.x + 46.0, y), 31.0, rgb(INK), rgb(PAPER_EDGE));
+    pen.text("SPECTATING", v2(r.position.x + 96.0, y), stencil(38.0, rgb(PAPER)).left());
+    let dot = v2(r.position.x + 308.0, y);
+    pen.fill(Rect2::new(dot - v2(7.0, 7.0), v2(14.0, 14.0)), rgb(RED).with_alpha(blink));
     let coming = hud.locals.iter().any(|l| l.changing == Some(false));
     let button = join_rect();
     if coming {
-        pen.text("You are in next round", button.center(), body(23.0, rgb(YELLOW)));
+        pen.text("You are in next round", button.center(), body(27.0, rgb(YELLOW)));
         return;
     }
     let hot = button.contains_point(pen.mouse()) && !nav();
@@ -441,7 +436,7 @@ fn spectating(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let cap = button.position + v2(48.0, 27.0);
     couch::key_cap(pen, cap, s, kind, crate::controls::Deed::Jump, 14.0);
     let at = button.position + v2(98.0, 27.0);
-    pen.text_fit("Join the game", at, 180.0, display(25.0, rgb(PAPER)).left());
+    pen.text_fit("JOIN THE GAME", at, 180.0, label_style(28.0).left());
 }
 
 fn status(pen: &mut Pen, hud: &HudState) {
@@ -497,12 +492,7 @@ fn status(pen: &mut Pen, hud: &HudState) {
 fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let below = modes::bar(pen, hud);
     let mut pill = |text: &str, at: V2, icon: &str, color: u32| {
-        let style = display(28.0, rgb(PAPER)).left();
-        let w = pen.width(text, style) + 92.0;
-        pen.glass(rect(at.x - w / 2.0, at.y - 28.0, w, 56.0), 28.0);
-        pen.circle(at + v2(28.0 - w / 2.0, 0.0), 21.0, rgb(color));
-        glyph(pen, icon, at + v2(28.0 - w / 2.0, 0.0), 12.0, rgb(PAPER), rgb(color));
-        pen.text(text, at + v2(62.0 - w / 2.0, 0.0), style);
+        pen.plaque(at, 54.0, icon, &text.to_uppercase(), rgb(color));
     };
     let only = hud.locals.first().filter(|_| !s.couch());
     if s.seats.iter().any(|x| x.lost.is_some()) && !s.couch() {
@@ -510,9 +500,9 @@ fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
     } else if let Some((text, l)) = only.and_then(|l| Some((hud.sidelined(l)?, l))) {
         let soon = l.respawning().map(|s| format!("Back in {s:.1}"));
         let text = soon.as_deref().unwrap_or(text);
-        pill(text, v2(W / 2.0, H - 54.0), "eye", PLAIN);
+        pill(text, v2(W / 2.0, H - 54.0), "eye", PAPER_EDGE);
     } else if let Some(true) = only.and_then(|l| l.changing) {
-        pill("You will watch after this round", v2(W / 2.0, H - 54.0), "eye", PLAIN);
+        pill("You will watch after this round", v2(W / 2.0, H - 54.0), "eye", PAPER_EDGE);
     }
     let top = v2(W / 2.0, below.max(118.0) + 34.0);
     if let Some(names) = hud.on_hold() {
@@ -687,7 +677,7 @@ fn picking_status(pen: &mut Pen, hud: &HudState) {
         let at = v2(left + i as f32 * step, 1006.0);
         pen.glass(rect(at.x - 85.0, at.y - 36.0, 170.0, 72.0), 20.0);
         blob(pen, at - v2(48.0, -4.0), 22.0, r.look, Pose::default());
-        pen.text_fit(&r.name, at + v2(-18.0, -15.0), 92.0, display(19.0, rgb(PAPER)).left());
+        pen.text_fit(&r.name, at + v2(-18.0, -15.0), 92.0, stencil(21.0, rgb(PAPER)).left());
         match p.picked {
             Some((card, ..)) => cards::chip(pen, card, at + v2(0.0, 14.0), 30.0, 1),
             None => thinking(pen, at + v2(6.0, 14.0), 5.0),
@@ -699,7 +689,8 @@ fn thinking(pen: &mut Pen, at: V2, r: f32) {
     for i in 0..3 {
         let k = (time() * 6.0 - i as f32 * 0.9).sin().max(0.0);
         let p = at + v2(i as f32 * r * 3.0, -k * r);
-        pen.circle(p, r * (0.75 + 0.25 * k), mix(rgb(GREY), rgb(PAPER), k));
+        let r = r * (0.75 + 0.25 * k);
+        pen.fill(Rect2::new(p - v2(r, r), v2(r, r) * 2.0), mix(rgb(GREY), rgb(PAPER), k));
     }
 }
 
@@ -726,7 +717,7 @@ fn waiting_view(pen: &mut Pen, hud: &HudState) {
     pen.text(&title, v2(W / 2.0, 206.0), shout(60.0));
     if let Some(t) = hud.phase_left.filter(|_| left > 0) {
         let line = format!("{left} still choosing, {:.0} s left", t.ceil());
-        pen.text(&line, v2(W / 2.0, 268.0), body(28.0, rgb(QUIET)));
+        pen.text(&line, v2(W / 2.0, 268.0), body(30.0, rgb(PAPER)));
     }
     let n = hud.pickers.len();
     let k = (1720.0 / (n as f32 * 290.0)).min(1.0);

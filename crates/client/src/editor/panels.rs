@@ -9,6 +9,7 @@ use super::palette::{self, GROUPS, Make};
 use super::signs::sign;
 use super::studio::Studio;
 use super::tools::{Link, Tool};
+use crate::style::paper::shifted;
 use crate::ui::kit::*;
 use godot::prelude::*;
 use tumblefire_core::protocol::*;
@@ -25,10 +26,7 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
 
 fn panel(pen: &mut Pen, im: &mut Im, r: Rect2) {
     im.block(r.grow(6.0));
-    let low = Rect2::new(r.position + v2(0.0, 6.0), r.size);
-    let shadow = Some((16.0, v2(0.0, 6.0), Color::BLACK.with_alpha(0.3)));
-    pen.boxed(low, 24.0, Some(rgb(INK)), None, shadow);
-    pen.boxed(r, 24.0, Some(rgb(PANEL)), Some((3.0, rgb(PANEL_HI))), None);
+    pen.board(r);
 }
 
 // ---------------------------------------------------------------- tools
@@ -124,7 +122,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
         let me = id(("select", i));
         if desk.im.plate(pen, me, cell, color, true, on, |pen, c| {
             sign(pen, icon, c - v2(44.0, 0.0), 13.0, rgb(PAPER), rgb(color));
-            pen.text("SELECT", c - v2(22.0, 0.0), display(20.0, rgb(PAPER)).left());
+            pen.text("SELECT", c - v2(22.0, 0.0), label_style(22.0).left());
         }) {
             wanted = Some(tool);
         }
@@ -136,7 +134,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     if desk.im.plate(pen, me, cell, if on { ORANGE } else { PLUM }, true, on, |pen, c| {
         let look = PlayerLook { color: 3, ..Default::default() };
         crate::ui::blob::blob(pen, c - v2(44.0, 0.0), 14.0, look, Default::default());
-        pen.text("SPAWN", c - v2(20.0, 0.0), display(20.0, rgb(PAPER)).left());
+        pen.text("SPAWN", c - v2(20.0, 0.0), label_style(22.0).left());
     }) {
         wanted = Some(Tool::Make(Make::Spawn));
     }
@@ -155,10 +153,12 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     let h = (free / rows as f32 - 8.0).clamp(40.0, 68.0);
     let caption = if h > 54.0 { 16.0 } else { 0.0 };
     for (g, (title, makes)) in GROUPS.iter().enumerate() {
-        pen.text(title, v2(x0 + 2.0, y + 9.0), display(16.0, rgb(QUIET)).left());
-        pen.round(rect(r.position.x + r.size.x - 36.0, y, 20.0, 19.0), 6.0, rgb(NIGHT));
+        pen.text(title, v2(x0 + 2.0, y + 9.0), stencil(20.0, rgb(PAPER)).left());
+        let from = x0 + 12.0 + pen.width(title, stencil(20.0, rgb(PAPER)));
+        let end = r.end().x - 44.0;
+        pen.fill(rect(from, y + 9.0, (end - from).max(0.0), 2.0), rgb(GREY));
         let number = (g + 1).to_string();
-        pen.text(&number, v2(r.position.x + r.size.x - 26.0, y + 10.0), display(14.0, rgb(QUIET)));
+        pen.cap(rect(r.end().x - 37.0, y - 1.0, 22.0, 21.0), &number, 17.0);
         y += 26.0;
         let all: Vec<Tool> = makes
             .iter()
@@ -170,15 +170,10 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
             let me = id(("tool", g, i));
             let act = desk.im.act(me, cell);
             let on = desk.ed.tool == tool;
-            let lift = -2.0 * act.hover + 2.0 * act.press;
-            let base = if on { rgb(ORANGE) } else { mix(rgb(PANEL_HI), rgb(PLAIN), act.hover) };
-            pen.round(
-                Rect2::new(cell.position + v2(0.0, 4.0), cell.size),
-                14.0,
-                base.darkened(0.45),
-            );
-            let face = Rect2::new(cell.position + v2(0.0, lift), cell.size);
-            pen.round(face, 14.0, base);
+            let base = if on { rgb(YELLOW) } else { rgb(DIM) };
+            let hold = Hold { lit: on, hot: act.hot, pressed: act.held, off: false };
+            let (ink, lift) = pen.slab(cell, hold);
+            let face = Rect2::new(cell.position + lift, cell.size - v2(3.0, 4.0));
             let photo = Rect2::new(face.position, face.size - v2(0.0, caption));
             let label = match tool {
                 Tool::Make(make) => make.caption(),
@@ -186,8 +181,8 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
                 Tool::Select => "",
             };
             if caption > 0.0 {
-                let at = face.position + v2(w / 2.0, h - 11.0);
-                pen.text_fit(label, at, w - 6.0, body(14.0, rgb(PAPER)));
+                let at = v2(face.center().x, face.end().y - 10.0);
+                pen.text_fit(label, at, w - 9.0, body(17.0, ink));
             }
             let info = match tool {
                 Tool::Make(make) => {
@@ -200,16 +195,13 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
                         link.sign(),
                         photo.position + photo.size / 2.0,
                         15.0,
-                        rgb(YELLOW),
+                        rgb(if on { INK } else { YELLOW }),
                         base,
                     );
                     link.info()
                 }
                 Tool::Select => continue,
             };
-            if on {
-                pen.round_line(face, 14.0, 3.0, rgb(YELLOW));
-            }
             if act.clicked {
                 wanted = Some(tool);
             }
@@ -229,8 +221,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
 fn top(desk: &mut Desk, pen: &mut Pen) {
     let bar = rect(0.0, 0.0, W, TOP);
     desk.im.block(bar);
-    pen.fill(rect(0.0, 0.0, W, TOP - 4.0), rgb(PANEL));
-    pen.fill(rect(0.0, TOP - 4.0, W, 4.0), rgb(INK));
+    pen.header(TOP);
     let (y, h) = (13.0, 52.0);
 
     let me = id("close");
@@ -245,20 +236,22 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let plate = rect(92.0, y, 330.0, h);
     let me = id("name");
     let act = desk.im.act(me, plate);
-    pen.round(plate, 16.0, mix(rgb(INK), rgb(NIGHT), act.hover));
+    pen.round(plate, 0.0, rgb(INK));
+    pen.round(plate.grow(-3.0), 0.0, rgb(if act.hot { PAPER_WHITE } else { PAPER_EDGE }));
     if desk.typing != Some(Typing::Name) {
         let name = desk.ed.map().name.clone();
         let (text, color) = if name.is_empty() {
-            ("Name this map".to_string(), rgb(RED))
+            ("Name this map".to_string(), rgb(BAD_ON_PAPER))
         } else {
-            (name.clone(), rgb(PAPER))
+            (name.clone(), rgb(INK))
         };
         let c = plate.position + v2(18.0, h / 2.0);
-        pen.text_fit(&text, c, 262.0, display(27.0, color).left());
+        pen.text_fit(&text, c, 262.0, stencil(30.0, color).left());
         if desk.dirty() {
-            pen.circle(plate.position + v2(306.0, h / 2.0), 6.0, rgb(YELLOW));
+            pen.fill(rect(plate.position.x + 299.0, y + h / 2.0 - 7.0, 14.0, 14.0), rgb(INK));
+            pen.fill(rect(plate.position.x + 302.0, y + h / 2.0 - 4.0, 8.0, 8.0), rgb(ORANGE));
         } else {
-            sign(pen, "check", plate.position + v2(306.0, h / 2.0), 8.0, rgb(GREEN), rgb(INK));
+            sign(pen, "check", plate.position + v2(306.0, h / 2.0), 9.0, rgb(GOOD_ON_PAPER), rgb(PAPER));
         }
         if act.clicked {
             desk.ask(Typing::Name, plate, name, 32, 26);
@@ -273,7 +266,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
 
     let small = |i: f32, x: f32| rect(x + i * 62.0, y, 54.0, h);
     let mut x = 446.0;
-    let quiet = PANEL_HI;
+    let quiet = PLAIN;
     for (i, name, title, key, able) in [
         (0.0, "undo", "Undo", "Ctrl Z", desk.ed.doc.can_undo()),
         (1.0, "redo", "Redo", "Ctrl Y", desk.ed.doc.can_redo()),
@@ -311,7 +304,8 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         "G",
     );
     let r = rect(x + 60.0, y, 104.0, h);
-    pen.round(r, 14.0, rgb(INK));
+    pen.fill(r.grow(-3.0), rgb(PAPER_EDGE));
+    pen.fill(r.grow(-5.0), rgb(INK));
     for (dir, name, at) in [(-1, "minus", 18.0), (1, "plus", 86.0)] {
         let cell = rect(r.position.x + at - 18.0, y, 36.0, h);
         let me = id(("step", name));
@@ -325,7 +319,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         desk.im.explain(me, cell, title, "", key);
     }
     let step = plain(desk.ed.step).trim_start_matches('0').to_string();
-    pen.text(&step, r.position + r.size / 2.0, display(21.0, rgb(if on { PAPER } else { GREY })));
+    pen.text(&step, r.position + r.size / 2.0, stencil(23.0, rgb(if on { PAPER } else { QUIET })));
     x += 178.0;
 
     let r = rect(x, y, 54.0, h);
@@ -352,9 +346,9 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let me = id("simulate");
     if desk.im.plate(pen, me, r, color, true, on, |pen, c| {
         let (icon, text) = if on { ("stop", "STOP") } else { ("gears", "SIMULATE") };
-        let w = pen.width(text, display(20.0, rgb(PAPER))) + 36.0;
+        let w = pen.width(text, label_style(22.0)) + 36.0;
         sign(pen, icon, c + v2(-w / 2.0 + 12.0, 0.0), 13.0, rgb(PAPER), rgb(color));
-        pen.text(text, c + v2(-w / 2.0 + 36.0, 0.0), display(20.0, rgb(PAPER)).left());
+        pen.text(text, c + v2(-w / 2.0 + 36.0, 0.0), label_style(22.0).left());
     }) {
         desk.simulate();
     }
@@ -374,7 +368,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let color = if playable { PLAY } else { GREY };
     if desk.im.plate(pen, me, r, color, true, false, |pen, c| {
         sign(pen, "play", c - v2(40.0, 0.0), 14.0, rgb(PAPER), rgb(color));
-        pen.text("TEST", c - v2(18.0, 0.0), display(24.0, rgb(PAPER)).left());
+        pen.text("TEST", c - v2(18.0, 0.0), label_style(26.0).left());
     }) {
         desk.test();
     }
@@ -385,7 +379,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let bots = desk.bots;
     if desk.im.plate(pen, me, r, color, true, false, |pen, c| {
         sign(pen, "person", c - v2(0.0, 9.0), 10.0, rgb(PAPER), rgb(color));
-        pen.text(&bots.to_string(), c + v2(0.0, 14.0), display(17.0, rgb(PAPER)));
+        pen.text(&bots.to_string(), c + v2(0.0, 14.0), label_style(19.0));
     }) {
         desk.dialog = Some(Dialog::Bots);
     }
@@ -399,7 +393,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         pen.text(
             if playable { "SAVE" } else { "DRAFT" },
             c - v2(12.0, 0.0),
-            display(21.0, rgb(PAPER)).left(),
+            label_style(23.0).left(),
         );
     }) {
         desk.save();
@@ -460,7 +454,7 @@ fn properties(desk: &mut Desk, pen: &mut Pen) {
         &title.to_uppercase(),
         r.position + v2(20.0, 28.0),
         190.0,
-        display(23.0, rgb(YELLOW)).left(),
+        stencil(27.0, rgb(PAPER)).left(),
     );
     if desk.ed.doc.sel.is_empty() {
         map_settings(desk, pen, r);
@@ -495,15 +489,11 @@ fn actions(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         let act = desk.im.act(me, cell);
         let danger = icon == "bin";
         let hot = rgb(if danger { RED } else { BLUE });
-        pen.round(cell, 11.0, mix(rgb(PANEL_HI), hot, act.hover));
-        sign(
-            pen,
-            icon,
-            cell.position + cell.size / 2.0,
-            10.0 + act.hover,
-            rgb(PAPER),
-            mix(rgb(PANEL_HI), hot, act.hover),
-        );
+        let (ink, by) = pen.slab(cell, Hold { hot: act.hot, pressed: act.held, ..Default::default() });
+        if act.hot {
+            pen.fill(shifted(cell.grow(-4.0), by - v2(1.5, 2.0)), hot);
+        }
+        sign(pen, icon, cell.center() + by - v2(1.5, 2.0), 10.0, ink, rgb(DIM));
         desk.im.explain(me, cell, title, text, key);
         if act.clicked && able {
             match icon {
@@ -540,7 +530,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if all.is_empty() && !desk.ed.doc.sel.iter().all(|i| matches!(i, Item::Spawn(_))) {
         let text = "Different kinds of things. You can still move, turn, copy, flip and delete them together.";
         let at = v2(r.position.x + r.size.x / 2.0, r.position.y + 110.0);
-        pen.paragraph(text, at, r.size.x - 60.0, body(19.0, rgb(QUIET)));
+        pen.paragraph(text, at, r.size.x - 60.0, body(22.0, rgb(PAPER_EDGE)));
     }
     let links = attached(desk);
     let (top, bottom) = (r.position.y + 60.0, r.position.y + r.size.y - 12.0);
@@ -554,7 +544,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if total > room {
         let h = room * room / total;
         let y = top + (room - h) * desk.fields_scroll / (total - room);
-        pen.round(rect(r.position.x + r.size.x - 9.0, y, 5.0, h), 2.5, rgb(GREY));
+        pen.fill(rect(r.position.x + r.size.x - 10.0, y, 6.0, h), rgb(PAPER_EDGE));
     }
     let mut y = top - desk.fields_scroll;
     for (h, row) in rows {
@@ -565,14 +555,14 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                 for (i, f) in row.iter().enumerate() {
                     let half = (w - 12.0) / 2.0;
                     let cell = rect(x + i as f32 * (half + 12.0), y, half, h - 8.0);
-                    pen.text(f.label, cell.position + v2(6.0, 9.0), body(16.0, rgb(QUIET)).left());
+                    pen.text(f.label, cell.position + v2(6.0, 9.0), body(19.0, rgb(PAPER_EDGE)).left());
                     field(desk, pen, f, rect(cell.position.x, y + 20.0, half, 36.0));
                 }
             } else {
                 let f = &row[0];
                 match f.kind {
                     Kind::Choice(names) if names.len() > 3 => {
-                        pen.text(f.label, v2(x + 6.0, y + 12.0), body(18.0, rgb(QUIET)).left());
+                        pen.text(f.label, v2(x + 6.0, y + 12.0), body(21.0, rgb(PAPER_EDGE)).left());
                         let per = 4;
                         for (k, chunk) in names.chunks(per).enumerate() {
                             let cell = rect(
@@ -593,7 +583,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                         }
                     }
                     _ => {
-                        pen.text(f.label, v2(x + 6.0, y + 18.0), body(19.0, rgb(QUIET)).left());
+                        pen.text(f.label, v2(x + 6.0, y + 18.0), body(22.0, rgb(PAPER)).left());
                         let width = match f.kind {
                             Kind::Choice(n) => (n.len() as f32 * 76.0).min(230.0),
                             Kind::Switch => 66.0,
@@ -607,7 +597,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         y += h;
     }
     if !links.is_empty() && y >= top - 1.0 && y + 74.0 <= bottom + 1.0 {
-        pen.text("Held by", v2(r.position.x + 24.0, y + 12.0), body(16.0, rgb(QUIET)).left());
+        pen.text("Held by", v2(r.position.x + 24.0, y + 12.0), body(19.0, rgb(PAPER_EDGE)).left());
         let mut x = r.position.x + 18.0;
         for item in links.into_iter().take(4) {
             let name = fields::title(desk.ed.map(), &[item].into());
@@ -625,7 +615,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
             text,
             v2(r.position.x + r.size.x / 2.0, r.position.y + 180.0),
             r.size.x - 60.0,
-            body(18.0, rgb(QUIET)),
+            body(21.0, rgb(PAPER_EDGE)),
         );
     }
 }
@@ -674,7 +664,7 @@ fn field(desk: &mut Desk, pen: &mut Pen, f: &fields::Field, r: Rect2) {
 fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     let (x, w) = (r.position.x + 18.0, r.size.x - 36.0);
     let mut y = r.position.y + 62.0;
-    pen.text("Theme", v2(x + 6.0, y), body(18.0, rgb(QUIET)).left());
+    pen.text("Theme", v2(x + 6.0, y), body(21.0, rgb(PAPER_EDGE)).left());
     y += 16.0;
     let themes = palette::themes();
     let per = if themes.len() > 8 { 4 } else { 3 };
@@ -688,15 +678,11 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         let act = desk.im.act(me, cell);
         let key = format!("theme:{theme:?}");
         desk.studio.map(&key, || Some(MapDef { theme, ..palette::blank() }));
-        pen.round(
-            cell.grow(3.0),
-            8.0,
-            if now == theme { rgb(YELLOW) } else { mix(rgb(INK), rgb(PAPER), act.hover * 0.8) },
-        );
         match desk.studio.pictures.get(&key) {
             Some(t) => pen.image(t, cell),
             None => pen.fill(cell, rgb(PANEL_HI)),
         }
+        pen.photo(cell, now == theme, act.hot);
         desk.im.explain(me, cell, &format!("{theme:?}"), "", "");
         if act.clicked && theme != now {
             desk.ed.set_map(None, |m| m.theme = theme);
@@ -717,7 +703,7 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     .enumerate()
     {
         let cell = rect(x + i as f32 * (third + 8.0), y + 18.0, third, 36.0);
-        pen.text(label, v2(cell.position.x + 6.0, y + 7.0), body(16.0, rgb(QUIET)).left());
+        pen.text(label, v2(cell.position.x + 6.0, y + 7.0), body(19.0, rgb(PAPER_EDGE)).left());
         let me = id(("size", i));
         if desk.typing != Some(Typing::Size(i)) {
             match desk.im.number(pen, me, cell, Some(v), range, "m") {
@@ -811,9 +797,10 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         (n, _) => ("warn", RED, format!("{n} PROBLEMS")),
     };
     let c = r.position + v2(34.0, 30.0);
-    pen.circle(c, 17.0, rgb(color));
-    sign(pen, icon, c, 9.0, rgb(PAPER), rgb(color));
-    pen.text(&title, c + v2(28.0, 0.0), display(22.0, rgb(PAPER)).left());
+    let square = Rect2::new(c - v2(18.0, 18.0), v2(36.0, 36.0));
+    pen.round(square, 0.0, rgb(color));
+    sign(pen, icon, c, 11.0, rgb(INK), rgb(color));
+    pen.text(&title, c + v2(30.0, 0.0), stencil(26.0, rgb(PAPER)).left());
 
     let shown = 3;
     let notes = desk.report.notes.clone();
@@ -827,10 +814,12 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         let cell = rect(r.position.x + 12.0, y, r.size.x - 24.0, 46.0);
         let me = id(("note", i));
         let act = desk.im.act_if(me, cell, !note.items.is_empty());
-        pen.round(cell, 11.0, mix(rgb(NIGHT), rgb(PANEL_HI), act.hover));
-        let bar = rect(cell.position.x, cell.position.y + 8.0, 5.0, 30.0);
-        pen.round(bar, 2.5, rgb(if note.error { RED } else { YELLOW }));
-        let style = body(16.5, rgb(PAPER)).left();
+        // Slips of paper from whoever inspected the site.
+        pen.fill(shifted(cell, v2(3.0, 3.0)), rgb(INK));
+        pen.fill(cell, mix(rgb(0xe0d6c1), rgb(PAPER_WHITE), act.hover));
+        let bar = rect(cell.position.x, cell.position.y, 8.0, cell.size.y);
+        pen.fill(bar, rgb(if note.error { RED } else { YELLOW }));
+        let style = body(18.0, rgb(INK)).left();
         let mut lines = pen.wrap(&note.text, cell.size.x - 34.0, style);
         if lines.len() > 2 {
             lines.truncate(2);
@@ -848,7 +837,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if notes.len() > shown {
         let text =
             format!("{}–{} of {}", desk.notes_scroll + 1, desk.notes_scroll + shown, notes.len());
-        pen.text(&text, r.position + v2(r.size.x - 20.0, 30.0), body(16.0, rgb(QUIET)).right());
+        pen.text(&text, r.position + v2(r.size.x - 20.0, 30.0), body(20.0, rgb(PAPER_EDGE)).right());
     }
     if notes.is_empty() {
         let text = "Press TEST to try it, or keep building.";
@@ -856,7 +845,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
             text,
             r.position + v2(r.size.x / 2.0, 120.0),
             r.size.x - 60.0,
-            body(19.0, rgb(QUIET)),
+            body(22.0, rgb(PAPER_EDGE)),
         );
     }
 
@@ -875,7 +864,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         } else {
             GREEN
         };
-        pen.text(m.name, p + v2(2.0, 8.0), body(14.0, rgb(QUIET)).left());
+        pen.text(m.name, p + v2(2.0, 8.0), body(18.0, rgb(PAPER_EDGE)).left());
         let text = if m.name == "Size" {
             format!("{}%", (share * 100.0).ceil())
         } else {
@@ -884,12 +873,14 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         pen.text(
             &text,
             p + v2(w - 2.0, 8.0),
-            display(13.0, rgb(if bad { RED } else { PAPER })).right(),
+            stencil(16.0, rgb(if bad { BAD } else { PAPER })).right(),
         );
-        let bar = rect(p.x, p.y + 18.0, w, 6.0);
-        pen.round(bar, 3.0, rgb(INK));
+        let bar = rect(p.x, p.y + 18.0, w, 8.0);
+        pen.fill(bar, rgb(PAPER_EDGE));
+        pen.fill(bar.grow(-1.5), rgb(INK));
         if share > 0.0 {
-            pen.round(rect(p.x, p.y + 18.0, (w * share.min(1.0)).max(6.0), 6.0), 3.0, rgb(color));
+            let w = (w * share.min(1.0)).max(5.0);
+            pen.fill(rect(p.x, p.y + 18.0, w, 8.0), rgb(color));
         }
     }
 }
@@ -924,7 +915,7 @@ fn hint(desk: &mut Desk, pen: &mut Pen) {
             }
         }
     };
-    let style = body(18.0, rgb(PAPER));
+    let style = body(21.0, rgb(PAPER));
     let mid = (LEFT.position.x + LEFT.size.x + RIGHT.position.x) / 2.0;
     let w = pen.width(text, style) + 40.0;
     let r = rect(mid - w / 2.0 - 60.0, H - 50.0, w, 36.0);

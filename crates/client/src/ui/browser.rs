@@ -132,9 +132,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let mode = c.shared.borrow().browser.mode;
         let text = mode.map_or("Any mode", mode_name);
         let icon = mode.map_or("star", mode_icon);
-        glyph(pen, icon, v2(34.0, size.y / 2.0), 14.0, rgb(PAPER), rgb(PLAIN));
-        let style = display(25.0, rgb(PAPER)).left();
-        pen.text_fit(text, v2(62.0, size.y / 2.0), size.x - 76.0, style);
+        glyph(pen, icon, v2(36.0, size.y / 2.0), 14.0, rgb(PAPER), rgb(PLAIN));
+        let style = label_style(27.0).left();
+        pen.text_fit(&text.to_uppercase(), v2(64.0, size.y / 2.0), size.x - 76.0, style);
     });
     let c = ctx.clone();
     let space = |b: &mut Browser| (b.space, b.page) = (!b.space, 0);
@@ -142,12 +142,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     button_with(ctx, &root, r, PLAIN, change(space), move |pen, size| {
         let on = c.shared.borrow().browser.space;
         let at = v2(36.0, size.y / 2.0);
-        pen.round(Rect2::new(at - v2(15.0, 15.0), v2(30.0, 30.0)), 9.0, rgb(INK));
-        if on {
-            glyph(pen, "check", at, 10.0, rgb(YELLOW), rgb(INK));
-        }
-        let style = display(25.0, rgb(PAPER)).left();
-        pen.text_fit("Has space", v2(66.0, size.y / 2.0), size.x - 80.0, style);
+        pen.tick(at, 13.0, on, false);
+        let style = label_style(27.0).left();
+        pen.text_fit("HAS SPACE", v2(66.0, size.y / 2.0), size.x - 80.0, style);
     });
     let c = ctx.clone();
     let r = rect(1470.0, 178.0, 250.0, 60.0);
@@ -157,7 +154,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.at(v2(38.0, size.y / 2.0), turn, V2::ONE, |pen| {
             glyph(pen, "reload", V2::ZERO, 14.0, rgb(PAPER), rgb(BLUE));
         });
-        let style = display(25.0, rgb(PAPER)).left();
+        let style = label_style(27.0).left();
         pen.text("REFRESH", v2(66.0, size.y / 2.0), style);
     });
     let c = ctx.clone();
@@ -170,9 +167,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             (_, 1, _) => "1 room".into(),
             (_, n, _) => format!("{n} rooms"),
         };
-        pen.text(&text, v2(0.0, -11.0), display(23.0, rgb(PAPER)).left());
+        pen.text(&text.to_uppercase(), v2(0.0, -11.0), stencil(27.0, rgb(PAPER)).left());
         let server = format!("on {}", s.server);
-        pen.text_fit(&server, v2(0.0, 15.0), 580.0, body(18.0, rgb(GREY)).left());
+        let low = if text.is_empty() { 0.0 } else { 16.0 };
+        pen.text_fit(&server, v2(0.0, low), 580.0, body(21.0, rgb(PAPER_EDGE)).left());
     });
 
     // The list
@@ -197,7 +195,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let join = button_with(ctx, &root, r, GO, go(false), move |pen, size| {
             let s = c.shared.borrow();
             let full = s.browser.row(i).is_some_and(|r| !has_space(r));
-            let style = display(27.0, rgb(PAPER));
+            let style = label_style(29.0);
             pen.text(if full { "FULL" } else { "JOIN" }, size / 2.0, style);
         });
         shown.push((i, watch, join));
@@ -273,56 +271,52 @@ fn row_y(i: usize) -> f32 {
 
 fn list(pen: &mut Pen, s: &Shared) {
     let b = &s.browser;
-    let mid = v2(FRAME.size.x / 2.0, 400.0);
-    let sign = |pen: &mut Pen, icon, title: &str, text: &str, color| {
-        glyph(pen, icon, mid - v2(0.0, 110.0), 46.0, color, rgb(PANEL));
-        pen.text(title, mid, display(42.0, rgb(PAPER)));
-        pen.paragraph(text, mid + v2(0.0, 64.0), 900.0, body(25.0, rgb(QUIET)));
+    let mid = v2(FRAME.size.x / 2.0, 444.0);
+    let sign = |pen: &mut Pen, icon, title: &str, text: &str, color: u32| {
+        // Where the list was, there are only marks of tape.
+        pen.well(rect(40.0, 150.0, FRAME.size.x - 80.0, 588.0));
+        pen.notice(mid, v2(760.0, 400.0), icon, title, text, rgb(color));
     };
     if let Some(why) = &b.error {
         let why = format!("{}{}. Trying again in a moment.", why[..1].to_uppercase(), &why[1..]);
-        return sign(pen, "cross", "Cannot see the rooms", &why, rgb(RED));
+        return sign(pen, "cross", "Cannot see the rooms", &why, BAD_ON_PAPER);
     }
     if !b.known() {
         let dots = ".".repeat(1 + (time() * 2.5) as usize % 3);
-        pen.text(&format!("Looking around{dots}"), mid, display(42.0, rgb(QUIET)));
-        return;
+        let text = format!("Asking the server what is on tonight{dots}");
+        return sign(pen, "eye", "Looking around", &text, INK);
     }
     if b.total() == 0 {
         let text = "Open one yourself: bots keep you company until somebody comes along.";
-        return sign(pen, "moon", "It is quiet here", text, rgb(PANEL_HI));
+        return sign(pen, "moon", "It is quiet here", text, VIOLET);
     }
     if b.found().is_empty() {
         let text = "There are other rooms, though: change the filters above.";
-        return sign(pen, "target", "Nothing like that", text, rgb(PANEL_HI));
+        return sign(pen, "target", "Nothing like that", text, ORANGE);
     }
     for i in 0..ROWS {
         let Some(room) = b.row(i) else { break };
         let y = row_y(i) - FRAME.position.y;
         let r = rect(40.0, y, FRAME.size.x - 80.0, 88.0);
-        pen.round(r, 22.0, rgb(NIGHT));
-        let cy = r.center().y;
-        pen.circle(v2(92.0, cy), 31.0, rgb(ORANGE));
-        glyph(pen, mode_icon(room.mode), v2(92.0, cy), 19.0, rgb(PAPER), rgb(ORANGE));
+        pen.slip(r);
+        let (cy, ink) = (r.center().y, rgb(INK));
+        let full = !has_space(room);
+        let back = rgb(if full { GREY } else { ORANGE });
+        pen.stamp(mode_icon(room.mode), v2(94.0, cy), 32.0, rgb(PAPER_WHITE), back);
         let teams = if room.teams > 0 { format!(", {} teams", room.teams) } else { String::new() };
-        let title = format!("{}{teams}", mode_name(room.mode));
-        let style = display(29.0, rgb(PAPER)).left();
-        pen.text_fit(&title, v2(142.0, cy - 16.0), 400.0, style);
-        let line = format!("{}   |   {}", room.map, room.code);
-        pen.text_fit(&line, v2(142.0, cy + 18.0), 400.0, body(20.0, rgb(QUIET)).left());
+        let title = format!("{}{teams}", mode_name(room.mode)).to_uppercase();
+        pen.text_fit(&title, v2(146.0, cy - 16.0), 390.0, stencil(33.0, ink).left());
+        let code = body(22.0, rgb(PAPER)).left();
+        let w = pen.width(&room.code, code) + 14.0;
+        pen.fill(rect(146.0, cy + 8.0, w, 25.0), ink);
+        pen.text(&room.code, v2(153.0, cy + 20.0), code);
+        pen.text_fit(&room.map, v2(158.0 + w, cy + 20.0), 390.0 - w, body(23.0, ink).left());
 
         // Who is there: people, bots and free places.
         let (x, n) = (570.0, room.max_players.min(8));
         for k in 0..n {
-            let at = v2(x + 11.0 + k as f32 * 25.0, cy - 15.0);
-            let color = if k < room.humans {
-                rgb(YELLOW)
-            } else if k < room.players {
-                rgb(GREY)
-            } else {
-                rgb(PANEL)
-            };
-            pen.circle(at, 10.0, color);
+            let at = v2(x + 11.0 + k as f32 * 27.0, cy - 16.0);
+            pen.head(at, 10.5, (k < room.players).then_some(k >= room.humans));
         }
         let bots = room.players.saturating_sub(room.humans);
         let mut who = format!("{} of {} playing", room.humans, room.max_players);
@@ -332,16 +326,22 @@ fn list(pen: &mut Pen, s: &Shared) {
         if room.spectators > 0 {
             who += &format!(", {} watching", room.spectators);
         }
-        pen.text_fit(&who, v2(x, cy + 18.0), 300.0, body(19.0, rgb(QUIET)).left());
+        pen.text_fit(&who, v2(x, cy + 20.0), 300.0, body(22.0, ink).left());
 
         // How it stands
         let x = 890.0;
-        pen.text(&state_line(room), v2(x, cy - 16.0), display(24.0, rgb(PAPER)).left());
+        let state = state_line(room).to_uppercase();
+        let style = stencil(27.0, ink).left();
+        pen.text(&state, v2(x, cy - 16.0), style);
+        if room.match_point {
+            let at = v2(x + pen.width(&state, style) + 84.0, cy - 16.0);
+            pen.tag("MATCH POINT", at, 27.0, rgb(YELLOW));
+        }
         if room.teams > 0 {
             for (t, score) in room.scores.iter().enumerate() {
-                let at = v2(x + 12.0 + t as f32 * 62.0, cy + 18.0);
-                emblem(pen, at, 9.0, t as u8);
-                pen.text(&score.to_string(), at + v2(18.0, 0.0), display(22.0, rgb(PAPER)).left());
+                let at = v2(x + 12.0 + t as f32 * 66.0, cy + 19.0);
+                emblem(pen, at, 11.0, t as u8);
+                pen.text(&score.to_string(), at + v2(19.0, 0.0), stencil(25.0, ink).left());
             }
         } else {
             let best: Vec<_> = room.scores.iter().take(4).map(u8::to_string).collect();
@@ -349,11 +349,7 @@ fn list(pen: &mut Pen, s: &Shared) {
                 true => format!("first to {}", room.points_to_win),
                 false => format!("{}  of {}", best.join(" - "), room.points_to_win),
             };
-            pen.text(&text, v2(x, cy + 18.0), body(20.0, rgb(QUIET)).left());
-        }
-        if room.match_point {
-            pen.round(rect(1030.0, cy - 32.0, 150.0, 30.0), 13.0, rgb(YELLOW));
-            pen.text("MATCH POINT", v2(1105.0, cy - 17.0), display(18.0, rgb(INK)));
+            pen.text(&text, v2(x, cy + 20.0), body(22.0, ink).left());
         }
     }
 }

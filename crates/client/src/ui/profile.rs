@@ -10,7 +10,7 @@ use super::kit::*;
 use super::pages::{PageNode, page, pedestal, window};
 use super::rules::{mode_icon, mode_name};
 use super::tabs::tabs;
-use super::wardrobe::{Stage, count, lock, progress_bar, sample};
+use super::wardrobe::{Stage, count, lock, sample};
 use super::{Action, Ctx, Shared};
 use crate::progress::goals::{GOALS, Goal, Item, Slot};
 use crate::progress::{Match, Record, Totals, mode_key};
@@ -18,7 +18,7 @@ use godot::classes::Control;
 use godot::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use tumblefire_core::maps;
 use tumblefire_core::protocol::{Mode, Phase, PlayerLook};
 
@@ -58,11 +58,11 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
     };
     let c = ctx.clone();
-    button_with(ctx, &root, rect(1296.0, 158.0, 244.0, 58.0), PANEL_HI, next, move |pen, size| {
+    button_with(ctx, &root, rect(1296.0, 158.0, 244.0, 58.0), PLAIN, next, move |pen, size| {
         let s = c.shared.borrow();
         let p = &s.settings.profiles[s.selected];
         blob(pen, v2(36.0, size.y / 2.0 + 2.0), 18.0, p.look, Pose::default());
-        let style = display(23.0, rgb(PAPER)).left();
+        let style = label_style(25.0).left();
         pen.text_fit(&p.name, v2(64.0, size.y / 2.0), size.x - 78.0, style);
     });
     let c = ctx.clone();
@@ -95,32 +95,28 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
 // ---------------------------------------------------------------- overview
 
+/// A number to be proud of, on a scrap of paper with a mark in some colour.
 fn tile(pen: &mut Pen, r: Rect2, label: &str, value: &str, color: u32) {
-    pen.round(r, 24.0, rgb(NIGHT));
-    pen.round(rect(r.position.x + 20.0, r.end().y - 14.0, 44.0, 5.0), 2.5, rgb(color));
-    let at = r.position + v2(20.0, 46.0);
-    pen.text_fit(value, at, r.size.x - 36.0, stencil(46.0, rgb(color)).left());
-    pen.text_fit(
-        label,
-        r.position + v2(20.0, 84.0),
-        r.size.x - 34.0,
-        body(20.0, rgb(QUIET)).left(),
-    );
+    pen.slip(r);
+    let p = r.position;
+    pen.fill(rect(p.x + 12.0, p.y + 16.0, 9.0, 52.0), rgb(INK));
+    pen.fill(rect(p.x + 12.0, p.y + 16.0, 6.0, 49.0), rgb(color));
+    pen.text_fit(value, p + v2(32.0, 43.0), r.size.x - 44.0, stencil(56.0, rgb(INK)).left());
+    pen.text_fit(label, p + v2(14.0, 87.0), r.size.x - 28.0, body(23.0, rgb(INK)).left());
 }
 
-/// A share as part of a circle.
-fn dial(pen: &mut Pen, at: V2, r: f32, share: f32, color: Color, label: &str) {
-    pen.ring(at, r, 14.0, rgb(INK));
+/// A share, as a number and as a bar.
+fn share_of(pen: &mut Pen, r: Rect2, share: f32, color: Color, label: &str) {
+    let (x, y) = (r.position.x, r.position.y);
     let share = clamp01(share);
-    if share > 0.005 {
-        pen.arc(at, r, -PI / 2.0, -PI / 2.0 + TAU * share, 14.0, color);
-    }
-    pen.text(&format!("{:.0}%", share * 100.0), at, display(r * 0.52, rgb(PAPER)));
-    pen.text(label, at + v2(0.0, r + 28.0), body(20.0, rgb(QUIET)));
+    let mid = x + r.size.x / 2.0;
+    pen.text(&format!("{:.0}%", share * 100.0), v2(mid, y + 48.0), stencil(58.0, rgb(PAPER)));
+    pen.progress(rect(x, y + 88.0, r.size.x, 22.0), share, color, 4);
+    pen.text(label, v2(mid, y + 134.0), body(23.0, rgb(PAPER_EDGE)));
 }
 
 fn heading(pen: &mut Pen, at: V2, text: &str) {
-    pen.text(text, at, display(23.0, rgb(YELLOW)).left());
+    pen.strip(text, at - v2(10.0, 0.0), 25.0, rgb(PAPER));
 }
 
 fn overview_tab(pen: &mut Pen, s: &Shared) {
@@ -130,13 +126,19 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
 
     // The person themself
     let me = rect(0.0, 0.0, 330.0, 420.0);
-    pen.round(me, 30.0, rgb(NIGHT));
-    pedestal(pen, v2(165.0, 268.0), 82.0, s.settings.profiles[s.selected].look);
+    pen.at(me.center(), -0.012, V2::ONE, |pen| {
+        let color = blob::player_color(s.settings.profiles[s.selected].look);
+        pen.poster(me.size - v2(10.0, 16.0), color);
+        let photo = rect(-140.0, -178.0, 280.0, 254.0);
+        pen.portrait_plate(photo, color);
+        pen.photo(photo, false, true);
+    });
+    pedestal(pen, v2(165.0, 252.0), 74.0, s.settings.profiles[s.selected].look);
     let name = &s.settings.profiles[s.selected].name;
-    pen.text_fit(name, v2(165.0, 350.0), 290.0, display(34.0, rgb(PAPER)));
+    pen.text_fit(name, v2(165.0, 326.0), 270.0, stencil(42.0, rgb(INK)));
     let have = r.unlocked.len();
     let all: usize = GOALS.iter().map(|g| g.gives.len()).sum();
-    pen.text(&format!("{have} of {all} things unlocked"), v2(165.0, 388.0), body(20.0, rgb(QUIET)));
+    pen.text(&format!("{have} of {all} things unlocked"), v2(165.0, 366.0), body(24.0, rgb(INK)));
 
     // Headlines
     let tiles = [
@@ -160,21 +162,21 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
     }
     // Shares
     let box_ = rect(350.0, 252.0, 874.0, 168.0);
-    pen.round(box_, 26.0, rgb(NIGHT));
+    pen.well(box_);
     let dials = [
         ("matches won", ratio(t.wins, t.matches), YELLOW),
         ("rounds won", ratio(t.round_wins, t.rounds), ORANGE),
         ("shots that hit", t.accuracy(), BLUE),
-        ("own goals", ratio(t.blunders, t.deaths), GREY),
+        ("own goals", ratio(t.blunders, t.deaths), QUIET),
     ];
     for (i, (label, share, color)) in dials.into_iter().enumerate() {
-        let at = v2(350.0 + 109.0 + i as f32 * 218.5, 252.0 + 68.0);
-        dial(pen, at, 47.0, share, rgb(color), label);
+        let r = rect(374.0 + i as f32 * 212.0, 254.0, 190.0, 160.0);
+        share_of(pen, r, share, rgb(color), label);
     }
 
     // Favourite card
     let fav = rect(1244.0, 0.0, 456.0, 420.0);
-    pen.round(fav, 30.0, rgb(NIGHT));
+    pen.well(fav);
     heading(pen, fav.position + v2(24.0, 30.0), "FAVOURITE CARD");
     match r.favourite() {
         Some((id, stat)) => {
@@ -191,8 +193,8 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
             .enumerate()
             {
                 let y = 118.0 + i as f32 * 92.0;
-                pen.text(&n.to_string(), v2(x, y), display(42.0, rgb(PAPER)).left());
-                pen.text(label, v2(x, y + 34.0), body(20.0, rgb(QUIET)).left());
+                pen.text(&n.to_string(), v2(x, y), stencil(54.0, rgb(PAPER)).left());
+                pen.text(label, v2(x, y + 38.0), body(23.0, rgb(PAPER_EDGE)).left());
             }
         }
         None => {
@@ -202,55 +204,65 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
 
     // How it has been going: the last matches, oldest first.
     let form = rect(0.0, 440.0, 560.0, 300.0);
-    pen.round(form, 30.0, rgb(NIGHT));
+    pen.well(form);
     heading(pen, form.position + v2(24.0, 30.0), "FORM");
     let recent: Vec<&Match> = r.recent.iter().take(14).collect();
     if recent.is_empty() {
         let text = "Play a match, and it shows up here.";
-        pen.text(text, form.center(), body(23.0, rgb(QUIET)));
+        pen.text(text, form.center(), body(25.0, rgb(PAPER_EDGE)));
     }
     let base = form.end().y - 44.0;
-    pen.round(rect(24.0, base, 512.0, 4.0), 2.0, rgb(PANEL_HI));
+    for k in 1..4 {
+        // Where the third, second and first would be among four.
+        pen.fill(rect(24.0, base - 37.5 * k as f32 - 37.5, 512.0, 2.0), rgb(PANEL_HI));
+    }
+    pen.fill(rect(24.0, base, 512.0, 4.0), rgb(PAPER_EDGE));
     for (i, m) in recent.iter().rev().enumerate() {
         let x = 24.0 + 512.0 * (i as f32 + 0.5) / recent.len().max(8) as f32;
         let share = 1.0 - (m.place.max(1) - 1) as f32 / m.players.max(2) as f32;
         let h = 150.0 * share;
         let won = m.place == 1;
-        let color =
-            rgb(if won { YELLOW } else { PLAIN }).with_alpha(if m.easy { 0.55 } else { 1.0 });
-        pen.round(rect(x - 13.0, base - h, 26.0, h), 9.0, color);
+        let color = rgb(match (won, m.easy) {
+            (true, false) => YELLOW,
+            (true, true) => crate::style::colors::YELLOW_LOW,
+            (_, false) => QUIET,
+            _ => GREY,
+        });
+        // Strips of paper pasted next to each other.
+        pen.fill(rect(x - 11.0, base - h - 2.0, 28.0, h + 2.0), rgb(INK));
+        pen.fill(rect(x - 14.0, base - h, 28.0, h), color);
         if won {
-            glyph(pen, "crown", v2(x, base - h - 16.0), 10.0, rgb(YELLOW), rgb(NIGHT));
+            glyph(pen, "crown", v2(x, base - h - 17.0), 11.0, rgb(YELLOW), rgb(NIGHT));
         }
-        pen.text(&m.place.to_string(), v2(x, base + 20.0), display(17.0, rgb(QUIET)));
+        pen.text(&m.place.to_string(), v2(x, base + 22.0), stencil(20.0, rgb(PAPER)));
     }
 
     // Modes
     let modes = rect(580.0, 440.0, 540.0, 300.0);
-    pen.round(modes, 30.0, rgb(NIGHT));
+    pen.well(modes);
     heading(pen, modes.position + v2(24.0, 30.0), "MATCHES WON BY MODE");
     let step = 232.0 / Mode::ALL.len() as f32;
     for (i, mode) in Mode::ALL.into_iter().enumerate() {
         let y = modes.position.y + 58.0 + step * (i as f32 + 0.5);
         let tally = r.modes.get(&mode_key(mode)).copied().unwrap_or_default();
-        glyph(pen, mode_icon(mode), v2(616.0, y), 13.0, rgb(ORANGE), rgb(NIGHT));
-        pen.text_fit(mode_name(mode), v2(640.0, y), 200.0, body(21.0, rgb(PAPER)).left());
-        let bar = rect(850.0, y - 9.0, 180.0, 18.0);
-        progress_bar(pen, bar, ratio(tally.won, tally.played), rgb(ORANGE));
+        pen.stamp(mode_icon(mode), v2(618.0, y), 19.0, rgb(INK), rgb(PAPER_EDGE));
+        pen.text_fit(mode_name(mode), v2(650.0, y), 190.0, body(24.0, rgb(PAPER)).left());
+        let bar = rect(850.0, y - 11.0, 176.0, 22.0);
+        pen.progress(bar, ratio(tally.won, tally.played), rgb(ORANGE), 1);
         let text = format!("{}/{}", tally.won, tally.played);
-        pen.text(&text, v2(1100.0, y), display(19.0, rgb(QUIET)).right());
+        pen.text(&text, v2(1102.0, y), stencil(23.0, rgb(PAPER)).right());
     }
 
     // What next
     let next = rect(1140.0, 440.0, 560.0, 300.0);
-    pen.round(next, 30.0, rgb(NIGHT));
+    pen.well(next);
     heading(pen, next.position + v2(24.0, 30.0), "WHAT'S NEXT");
     for (i, goal) in r.next_goals().into_iter().take(4).enumerate() {
         let y = next.position.y + 78.0 + i as f32 * 60.0;
         let x = next.position.x + 24.0;
-        pen.text_fit(goal.text, v2(x, y), 370.0, body(21.0, rgb(PAPER)).left());
-        pen.text(&count(goal, r), v2(next.end().x - 24.0, y), body(18.0, rgb(QUIET)).right());
-        progress_bar(pen, rect(x, y + 18.0, 512.0, 11.0), goal.share(r), rgb(YELLOW));
+        pen.text_fit(goal.text, v2(x, y), 390.0, body(24.0, rgb(PAPER)).left());
+        pen.text(&count(goal, r), v2(next.end().x - 24.0, y), stencil(20.0, rgb(PAPER_EDGE)).right());
+        pen.progress(rect(x, y + 17.0, 512.0, 14.0), goal.share(r), rgb(YELLOW), 1);
     }
 }
 
@@ -260,7 +272,8 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
 fn prizes(pen: &mut Pen, goal: &Goal, at: V2, r: f32, look: PlayerLook, stages: &mut Stages) {
     for (i, &item) in goal.gives.iter().enumerate() {
         let c = at + v2(i as f32 * r * 2.5, 0.0);
-        pen.circle(c, r * 1.12, rgb(INK).with_alpha(0.5));
+        let square = v2(r, r) * 1.14;
+        pen.round(Rect2::new(c - square, square * 2.0), 0.0, rgb(PANEL));
         let stage = stages.entry(item).or_default();
         pen.at(c, 0.0, V2::ONE, |pen| {
             let r = if item.0 == Slot::Trail { r * 0.72 } else { r * 0.8 };
@@ -290,25 +303,29 @@ fn goals_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let Some(goal) = sorted.2.get(i) else { return };
         let done = goal.gives.iter().all(|i| r.unlocked.contains(i));
         let hot = look.hot || (look.selected && nav());
-        let bg = if hot { rgb(PANEL_HI) } else { rgb(NIGHT) };
-        let edge = rgb(if done { GO } else { PANEL_HI });
-        pen.boxed(Rect2::new(V2::ZERO, size), 24.0, Some(bg), Some((3.0, edge)), None);
-        let ink = rgb(if done { GREEN } else { YELLOW });
-        pen.text_fit(goal.title, v2(24.0, 32.0), size.x - 200.0, display(26.0, ink).left());
-        pen.text_fit(goal.text, v2(24.0, 66.0), size.x - 48.0, body(20.0, rgb(PAPER)).left());
+        let hold = Hold { hot, ..Default::default() };
+        let all = rect(4.0, 4.0, size.x - 10.0, size.y - 12.0);
+        let size = all.end();
+        let by = pen.bill(all, rgb(if done { GREEN } else { QUIET }), hold);
+        let ink = rgb(INK);
+        let title = goal.title.to_uppercase();
+        pen.text_fit(&title, v2(22.0, 32.0) + by, size.x - 200.0, stencil(30.0, ink).left());
+        pen.text_fit(goal.text, v2(22.0, 64.0) + by, size.x - 44.0, body(23.0, ink).left());
         let look = s.settings.profiles[s.selected].look;
-        prizes(pen, goal, v2(46.0, 122.0), 28.0, look, &mut stages.borrow_mut());
+        prizes(pen, goal, v2(52.0, 116.0) + by, 27.0, look, &mut stages.borrow_mut());
         let names: Vec<_> = goal.gives.iter().map(|i| i.name()).collect();
-        let x = 46.0 + goal.gives.len() as f32 * 70.0 - 24.0;
-        let style = body(17.0, rgb(QUIET)).left();
-        pen.text_fit(&names.join(", "), v2(x, 110.0), size.x - x - 20.0, style);
+        let x = 52.0 + goal.gives.len() as f32 * 67.5 - 24.0;
+        let style = body(20.0, ink).left();
+        let at = v2(x, if done { 116.0 } else { 102.0 }) + by;
+        pen.text_fit(&names.join(", "), at, size.x - x - 20.0, style);
         if done {
-            glyph(pen, "check", v2(size.x - 34.0, 32.0), 13.0, rgb(GREEN), bg);
+            pen.tick(v2(size.x - 34.0, 34.0) + by, 15.0, true, false);
         } else {
-            lock(pen, v2(size.x - 32.0, 30.0), 11.0, rgb(QUIET));
+            lock(pen, v2(size.x - 32.0, 30.0) + by, 11.0, ink);
             let text = count(goal, r);
-            pen.text(&text, v2(size.x - 54.0, 32.0), body(17.0, rgb(QUIET)).right());
-            progress_bar(pen, rect(x, 130.0, size.x - x - 24.0, 12.0), goal.share(r), rgb(YELLOW));
+            pen.text(&text, v2(size.x - 54.0, 32.0) + by, stencil(20.0, ink).right());
+            let bar = rect(x + by.x, 122.0 + by.y, size.x - x - 24.0, 16.0);
+            pen.progress(bar, goal.share(r), rgb(YELLOW), 1);
         }
     };
     let spec = Spec { columns: 3, height: 162.0, gap: 14.0 };
@@ -342,42 +359,43 @@ fn matches_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let Some(m) = s.record().recent.get(i) else { return };
         let won = m.place == 1;
         let hot = look.hot || (look.selected && nav());
-        let bg = rgb(if hot { PANEL_HI } else { NIGHT });
-        pen.round(Rect2::new(V2::ZERO, size), 22.0, bg);
-        let y = size.y / 2.0;
-        let medal = rgb(match m.place {
-            1 => YELLOW,
-            2 => crate::style::colors::STEEL_LIGHT,
-            3 => crate::style::colors::RUST,
-            _ => DIM,
-        });
-        pen.circle(v2(52.0, y + 3.0), 29.0, medal.darkened(0.45));
-        pen.circle(v2(52.0, y), 29.0, medal);
-        pen.text(&m.place.to_string(), v2(52.0, y), display(32.0, rgb(INK)));
+        let ink = rgb(INK);
+        if hot {
+            pen.round(Rect2::new(V2::ZERO, size), 0.0, rgb(YELLOW));
+        }
+        pen.slip(rect(4.0, 4.0, size.x - 12.0, size.y - 12.0));
+        let y = size.y / 2.0 - 2.0;
+        let place = m.place.to_string();
+        if won {
+            pen.burst(&place, v2(54.0, y), 37.0);
+        } else {
+            let color = rgb(match m.place {
+                2 => crate::style::colors::STEEL_LIGHT,
+                3 => 0xd08a5a,
+                _ => PAPER_WHITE,
+            });
+            pen.at(v2(54.0, y), -0.06, V2::ONE, |pen| {
+                pen.note(rect(-26.0, -28.0, 52.0, 54.0), color);
+                pen.text(&place, v2(0.0, -1.0), stencil(38.0, ink));
+            });
+        }
         let mode = Mode::ALL.into_iter().find(|&x| mode_key(x) == m.mode);
         let title =
-            if won { "Won".to_string() } else { format!("Place {} of {}", m.place, m.players) };
-        let style = display(26.0, rgb(if won { YELLOW } else { PAPER })).left();
-        pen.text(&title, v2(104.0, y - 15.0), style);
-        let style = body(19.0, rgb(QUIET)).left();
-        pen.text(&ago(m.when), v2(104.0, y + 17.0), style);
+            if won { "WON".to_string() } else { format!("PLACE {} OF {}", m.place, m.players) };
+        pen.text(&title, v2(108.0, y - 15.0), stencil(30.0, ink).left());
+        let style = body(22.0, ink).left();
+        pen.text(&ago(m.when), v2(108.0, y + 18.0), style);
         if let Some(mode) = mode {
-            glyph(pen, mode_icon(mode), v2(376.0, y), 15.0, rgb(ORANGE), bg);
-            pen.text_fit(
-                mode_name(mode),
-                v2(404.0, y - 15.0),
-                250.0,
-                body(23.0, rgb(PAPER)).left(),
-            );
+            pen.stamp(mode_icon(mode), v2(372.0, y), 24.0, rgb(PAPER_WHITE), rgb(ORANGE));
+            let style = stencil(25.0, ink).left();
+            pen.text_fit(&mode_name(mode).to_uppercase(), v2(410.0, y - 15.0), 250.0, style);
         }
         let map = map_names.get(&m.map).unwrap_or(&m.map);
-        pen.text_fit(map, v2(404.0, y + 17.0), 250.0, style);
-        glyph(pen, "skull", v2(700.0, y), 15.0, rgb(RED), bg);
-        pen.text(&m.kills.to_string(), v2(728.0, y), display(26.0, rgb(PAPER)).left());
+        pen.text_fit(map, v2(410.0, y + 18.0), 250.0, style);
+        glyph(pen, "skull", v2(700.0, y), 17.0, ink, rgb(PAPER_EDGE));
+        pen.text(&m.kills.to_string(), v2(730.0, y), stencil(34.0, ink).left());
         if m.easy {
-            let r = rect(782.0, y - 16.0, 150.0, 32.0);
-            pen.round(r, 16.0, rgb(PANEL));
-            pen.text("just for fun", r.center(), body(16.0, rgb(QUIET)));
+            pen.stamped("JUST FOR FUN", v2(860.0, y), 17.0, rgb(0x746d62), -0.06);
         }
         let owned = super::state::stacks(&m.cards);
         let room = 13;
@@ -386,23 +404,15 @@ fn matches_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         }
         if owned.len() > room {
             let at = v2(985.0 + room as f32 * 50.0, y);
-            pen.text(&format!("+{}", owned.len() - room), at, display(20.0, rgb(QUIET)));
+            pen.text(&format!("+{}", owned.len() - room), at, stencil(24.0, ink));
         }
     };
     let c = ctx.clone();
     sketch(ctx, root, BODY, move |pen| {
         if c.shared.borrow().record().recent.is_empty() {
             let mid = BODY.size / 2.0;
-            blob(
-                pen,
-                mid - v2(0.0, 90.0),
-                70.0,
-                c.shared.borrow().mirror(),
-                Pose { look: v2(0.0, 0.4), ..Default::default() },
-            );
-            pen.text("No matches yet", mid + v2(0.0, 30.0), display(40.0, rgb(QUIET)));
-            let hint = "Finish one, and it will be remembered here.";
-            pen.text(hint, mid + v2(0.0, 76.0), body(25.0, rgb(GREY)));
+            let text = "Finish one, and it will be remembered here.";
+            pen.notice(mid, v2(700.0, 380.0), "cards", "No matches yet", text, rgb(VIOLET));
         }
     });
     let spec = Spec { columns: 1, height: 94.0, gap: 12.0 };
@@ -429,16 +439,19 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
             let look = s.settings.profiles[*seat].look;
             let p = r.position;
             let title = if list.len() > 1 {
-                s.settings.profiles[*seat].name.as_str()
+                &s.settings.profiles[*seat].name
             } else {
                 "YOUR MATCH"
             };
-            let color = if list.len() > 1 { blob::player_color(look) } else { rgb(YELLOW) };
+            let color = if list.len() > 1 { blob::player_color(look) } else { rgb(PAPER) };
             let place = format!("{} of {}", m.entry.place, m.entry.players);
             let style = display(25.0, rgb(if m.entry.place == 1 { YELLOW } else { PAPER }));
             let room = w - 64.0 - pen.width(&place, style);
             pen.text(&place, p + v2(w - 24.0, 32.0), style.right());
-            pen.text_fit(title, p + v2(24.0, 32.0), room, display(25.0, color).left());
+            let title_w = pen.width(title, stencil(25.0, color)) + 28.0;
+            pen.at(p + v2(14.0, 30.0), 0.0, v2((room / title_w).min(1.0), 1.0), |pen| {
+                pen.strip(title, V2::ZERO, 25.0, color);
+            });
             let Totals { damage, rounds, round_wins, .. } = m.sums;
             let accuracy = format!("{:.0}%", m.sums.accuracy() * 100.0);
             let facts = [
@@ -452,8 +465,8 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
             for (k, (label, value)) in facts.iter().take(shown).enumerate() {
                 let (col, row) = if list.len() > 1 { (k % 2, k / 2) } else { (k, 0) };
                 let at = p + v2(20.0 + step * (col as f32 + 0.5), 74.0 + row as f32 * 62.0);
-                pen.text(value, at, display(32.0, rgb(PAPER)));
-                pen.text_fit(label, at + v2(0.0, 28.0), step - 6.0, body(17.0, rgb(QUIET)));
+                pen.text(value, at, stencil(38.0, rgb(PAPER)));
+                pen.text_fit(label, at + v2(0.0, 30.0), step - 6.0, body(20.0, rgb(PAPER_EDGE)));
             }
             // The best news, one after the other.
             let mut news: Vec<(String, u32)> = vec![];
@@ -475,8 +488,8 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
             }
             let (text, color) = &news[(age / 2.6) as usize % news.len()];
             let line = rect(p.x + 14.0, r.end().y - 46.0, w - 28.0, 34.0);
-            pen.round(line, 14.0, rgb(NIGHT));
-            pen.text_fit(text, line.center(), w - 50.0, body(20.0, rgb(*color)));
+            pen.round(line, 0.0, rgb(*color));
+            pen.text_fit(text, line.center(), w - 50.0, body(22.0, rgb(INK)));
         });
     }
 }
@@ -486,9 +499,40 @@ pub fn celebrate(pen: &mut Pen, s: &Shared, stages: &mut Stages) {
     let Some((seat, goal, age)) = s.extra.unlocks.front() else { return };
     let come = back_out(age / 0.4).min(smooth((PARTY - age) / 0.3)).max(0.0);
     let look = s.settings.profiles[*seat].look;
-    let w = 620.0;
+    let title = if s.couch() {
+        format!("{} UNLOCKED", s.settings.profiles[*seat].name.to_uppercase())
+    } else {
+        "UNLOCKED!".into()
+    };
+    let mut show = look;
+    for item in goal.gives {
+        // All of it at once, where that is possible.
+        if !matches!(item.0, Slot::Trail | Slot::Pop | Slot::Pose) {
+            item.0.set(&mut show, item.1);
+        }
+    }
+    let names: Vec<_> = goal.gives.iter().map(|i| i.name()).collect();
+    let names = names.join(" + ").to_uppercase();
+    let (ink, n) = (rgb(INK), goal.gives.len() as f32);
     // Below the podium, next to the table of results.
     let over = s.hud.as_ref().is_some_and(|h| h.phase.phase == Phase::MatchEnd);
+    if s.covered && !over {
+        // Pages have their buttons down there: a thin strip below their windows is all there is.
+        let style = stencil(26.0, ink).left();
+        let title_w = pen.width(&title, style) + 36.0;
+        let from = title_w + 12.0 + n * 56.0;
+        let w = (from + pen.width(&names, style) + 28.0).min(1500.0);
+        let at = v2((W - w) / 2.0, STRIP_TOP + 100.0 * (1.0 - come));
+        pen.at(at, 0.0, V2::ONE, |pen| {
+            pen.note(rect(0.0, 0.0, w, STRIP), rgb(PAPER));
+            pen.round(rect(-4.0, -3.0, title_w, STRIP + 6.0), 0.0, rgb(YELLOW));
+            pen.text(&title, v2(14.0, STRIP / 2.0), style);
+            prizes(pen, goal, v2(title_w + 34.0, STRIP / 2.0), 22.0, show, stages);
+            pen.text_fit(&names, v2(from, STRIP / 2.0), w - from - 16.0, style);
+        });
+        return;
+    }
+    let w = 620.0;
     let at = if over { v2(520.0, H - 72.0) } else { v2(W / 2.0, H - 150.0) };
     pen.at(at + v2(0.0, 260.0 * (1.0 - come)), 0.0, V2::ONE, |pen| {
         for i in 0..18u32 {
@@ -496,43 +540,25 @@ pub fn celebrate(pen: &mut Pen, s: &Shared, stages: &mut Stages) {
             let far = 60.0 + 300.0 * smooth(age / 0.7) * (0.7 + 0.3 * hash(i));
             let at = V2::from_angle(a) * v2(far * 1.25, far * 0.42);
             let fade = 1.0 - smooth((age - 0.5) / 1.2);
-            super::icons::star(
-                pen,
-                at,
-                13.0,
-                rgb([YELLOW, ORANGE, BLUE][i as usize % 3]).with_alpha(fade),
-            );
+            let color = rgb([YELLOW, ORANGE, BLUE][i as usize % 3]).with_alpha(fade);
+            super::icons::star(pen, at, 13.0, color);
         }
-        let r = rect(-w / 2.0, -66.0, w, 132.0);
-        pen.panel(r, 30.0);
-        pen.round_line(r.grow(3.0), 33.0, 5.0, rgb(YELLOW));
-        pen.at(v2(0.0, -68.0), -0.012, V2::ONE, |pen| {
-            let title = if s.couch() {
-                format!("{} UNLOCKED", s.settings.profiles[*seat].name.to_uppercase())
-            } else {
-                "UNLOCKED!".into()
-            };
-            let style = display(25.0, rgb(INK));
-            let w = pen.width(&title, style) + 50.0;
-            pen.round(rect(-w / 2.0, -20.0, w, 40.0), 20.0, rgb(YELLOW));
-            pen.text(&title, V2::ZERO, style);
+        // A bill, fresh from the press.
+        pen.at(V2::ZERO, -0.012, V2::ONE, |pen| {
+            pen.round(rect(-w / 2.0, -66.0, w, 132.0).grow(8.0), 0.0, rgb(YELLOW));
+            pen.poster(v2(w, 132.0), rgb(YELLOW));
+            pen.strip(&title, v2(-w / 2.0 + 40.0, -64.0), 27.0, rgb(YELLOW));
         });
-        let n = goal.gives.len() as f32;
-        let mut show = look;
-        for item in goal.gives {
-            // All of it at once, where that is possible.
-            if !matches!(item.0, Slot::Trail | Slot::Pop | Slot::Pose) {
-                item.0.set(&mut show, item.1);
-            }
-        }
-        prizes(pen, goal, v2(-w / 2.0 + 62.0, 4.0), 37.0, show, stages);
+        prizes(pen, goal, v2(-w / 2.0 + 62.0, 8.0), 37.0, show, stages);
         let x = -w / 2.0 + 30.0 + n * 92.0;
-        let names: Vec<_> = goal.gives.iter().map(|i| i.name()).collect();
         let room = w / 2.0 - x - 24.0;
-        pen.text_fit(&names.join(" + "), v2(x, -14.0), room, display(28.0, rgb(PAPER)).left());
-        pen.text_fit(goal.text, v2(x, 24.0), room, body(21.0, rgb(QUIET)).left());
+        pen.text_fit(&names, v2(x, -8.0), room, stencil(34.0, ink).left());
+        pen.text_fit(goal.text, v2(x, 30.0), room, body(24.0, ink).left());
     });
 }
+/// Between the windows of all pages and the lower edge of the screen.
+const STRIP: f32 = 48.0;
+const STRIP_TOP: f32 = 1022.0;
 /// Seconds that takes.
 pub const PARTY: f32 = 5.0;
 

@@ -205,7 +205,7 @@ impl Grid {
                     cell(pen, i, size, look);
                     if look.selected && focus {
                         let ring = Rect2::new(V2::ZERO, size).grow(5.0);
-                        pen.round_line(ring, 24.0, 5.0, rgb(YELLOW));
+                        pen.focus_ring(ring.grow(-4.0));
                     }
                 });
             }
@@ -214,8 +214,8 @@ impl Grid {
                 let track = r.size.y - 12.0;
                 let y = 6.0 + track * scroll / height;
                 let x = r.size.x - 13.0;
-                pen.round(rect(x, 6.0, 8.0, track), 4.0, rgb(INK).with_alpha(0.5));
-                pen.round(rect(x, y, 8.0, track * share), 4.0, rgb(QUIET));
+                pen.fill(rect(x, 6.0, 10.0, track), rgb(INK));
+                pen.fill(rect(x + 1.0, y, 8.0, track * share), rgb(PAPER_EDGE));
             }
         });
         Self { node, state }

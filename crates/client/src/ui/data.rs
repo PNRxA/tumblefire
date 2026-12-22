@@ -32,9 +32,7 @@ fn careful(
     };
     button_with(ctx, root, r, color, press, move |pen, size| {
         let text = if time() - asked.get() < SURE { "PRESS AGAIN TO DO IT" } else { label };
-        let style = display(size.y * 0.4, rgb(PAPER)).outline(3.0);
-        let style = style.outline_color(rgb(INK).with_alpha(0.35));
-        pen.text_fit(text, size / 2.0, size.x - 30.0, style);
+        pen.text_fit(text, size / 2.0, size.x - 30.0, label_style(size.y * 0.4));
     });
 }
 
@@ -46,29 +44,30 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(x, 220.0, w, 620.0), move |pen| {
         let s = c.shared.borrow();
-        let style = body(24.0, rgb(QUIET)).left();
-        pen.text(
-            "Show cards in the codex that you have not been offered yet",
-            v2(0.0, 50.0),
-            body(26.0, rgb(PAPER)).left(),
-        );
+        // Three lines of a form: what is shown, what is kept, and what can be thrown away.
+        for (y, h) in [(18.0, 64.0), (102.0, 196.0), (330.0, 180.0)] {
+            pen.slip(rect(-24.0, y, w + 48.0, h));
+        }
+        let style = body(25.0, rgb(INK)).left();
+        let text = "Show cards in the codex that you have not been offered yet";
+        pen.text(text, v2(0.0, 49.0), body(28.0, rgb(INK)).left());
         for (y, text) in [
-            (126.0, "Everybody on this couch has stats and unlocks of their own. They are kept"),
+            (128.0, "Everybody on this couch has stats and unlocks of their own. They are kept"),
             (158.0, "on this machine and nowhere else."),
         ] {
             pen.text(text, v2(0.0, y), style);
         }
         let who = &s.settings.profiles[s.selected].name;
         let text = format!("Starting over concerns {who} only. What has been unlocked stays.");
-        pen.text_fit(&text, v2(0.0, 390.0), w, style);
+        pen.text_fit(&text, v2(0.0, 366.0), w, style);
         if !s.extra.notice.is_empty() {
-            pen.round(rect(0.0, 510.0, w, 76.0), 20.0, rgb(NIGHT));
-            pen.paragraph(&s.extra.notice, v2(w / 2.0, 548.0), w - 40.0, body(21.0, rgb(YELLOW)));
+            let words = body(23.0, rgb(YELLOW));
+            pen.paragraph(&s.extra.notice, v2(w / 2.0, 558.0), w - 40.0, words);
         }
     });
     let on = ctx.shared.borrow().settings.reveal_cards;
     let c = ctx.clone();
-    let first = toggle(ctx, &root, rect(x + w - 104.0, 248.0, 104.0, 44.0), on, move |v| {
+    let first = toggle(ctx, &root, rect(x + w - 104.0, 247.0, 104.0, 44.0), on, move |v| {
         c.shared.borrow_mut().settings.reveal_cards = v;
         c.act(Action::SettingsChanged);
     });
@@ -79,7 +78,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
     let r = rect(x + half + 24.0, 420.0, half, 76.0);
     careful(ctx, &root, r, "LOAD THAT COPY", BLUE, Action::ImportStats);
-    careful(ctx, &root, rect(x, 634.0, w, 76.0), "START OVER", RED, Action::ResetStats);
+    careful(ctx, &root, rect(x, 616.0, w, 76.0), "START OVER", RED, Action::ResetStats);
     let c = ctx.clone();
     button(ctx, &root, rect(x + half / 2.0, 822.0, half + 24.0, 72.0), "DONE", GO, move || {
         c.act(Action::Back)

@@ -23,7 +23,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 mod sheets;
-pub use sheets::Touch;
+pub use sheets::{Hold, Touch};
 
 pub type V2 = Vector2;
 pub const fn v2(x: f32, y: f32) -> V2 {
@@ -45,6 +45,7 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 pub use crate::style::colors::{
+    BAD_ON_PAPER, GOOD_ON_PAPER,
     BAD, BLUE, GOOD, GREEN, GREY, INK, NIGHT, ORANGE, PANEL, PAPER, PAPER_EDGE, PAPER_WHITE, QUIET,
     RED, YELLOW,
 };
@@ -690,19 +691,10 @@ pub fn toggle(
         let all = Rect2::new(V2::ZERO, size);
         if focused(&me) {
             pen.focus_ring(all.grow(4.0));
+        } else if me.is_hovered() {
+            pen.fill(all.grow(6.0), rgb(YELLOW));
         }
-        pen.fill(all.grow(3.0), rgb(PAPER_EDGE));
-        pen.fill(all, mix(rgb(NIGHT), rgb(GO), shown));
-        let half = size.x / 2.0;
-        let (label, lx) = if state.get() { ("ON", half * 0.5) } else { ("OFF", half * 1.5) };
-        pen.text(label, v2(lx, size.y / 2.0), display(size.y * 0.46, rgb(PAPER)));
-        let knob = rect(shown * half, 0.0, half, size.y);
-        pen.fill(knob, rgb(INK));
-        pen.fill(knob.grow(-3.0), rgb(PAPER));
-        for dx in [-5.0, 0.0, 5.0] {
-            let x = knob.center().x + dx;
-            pen.fill(rect(x - 1.0, size.y * 0.28, 2.0, size.y * 0.44), rgb(INK));
-        }
+        pen.switch(all, shown, me.is_disabled());
     });
     b
 }

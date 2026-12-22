@@ -65,7 +65,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
     let label = |y: f32, text: &'static str| {
         sketch(ctx, &root, rect(x + 4.0, y, 1.0, 1.0), move |pen| {
-            pen.text(text, V2::ZERO, display(24.0, rgb(YELLOW)).left());
+            pen.strip(text, v2(-10.0, 0.0), 23.0, rgb(YELLOW));
         });
     };
     // Where
@@ -90,8 +90,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let now = s.extra.range.as_ref().map(|r| r.map.as_str()).unwrap_or_default();
         let name = names.iter().find(|n| n.0 == now).map_or(now, |n| n.1.as_str());
         let r = Rect2::new(V2::ZERO, v2(w - 160.0, 62.0));
-        pen.round(r, 18.0, rgb(NIGHT));
-        pen.text_fit(name, r.center(), r.size.x - 24.0, display(28.0, rgb(PAPER)));
+        pen.slip(r);
+        pen.text_fit(&name.to_uppercase(), r.center(), r.size.x - 24.0, stencil(32.0, rgb(INK)));
     });
 
     // Who
@@ -126,7 +126,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         let (Some(range), Some(hud)) = (&s.extra.range, &s.hud) else { return };
         if range.targets.is_empty() {
-            pen.text("Nobody to shoot at", v2(w / 2.0, 26.0), body(21.0, rgb(QUIET)));
+            pen.text("Nobody to shoot at", v2(w / 2.0, 26.0), body(24.0, rgb(PAPER_EDGE)));
         }
         for (i, (id, habit, _)) in range.targets.iter().enumerate() {
             let at = v2(28.0 + i as f32 * 62.0, 26.0);
@@ -137,8 +137,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 Habit::Moving => "right",
                 Habit::Fighting => "target",
             };
-            pen.circle(at + v2(17.0, 14.0), 10.0, rgb(INK));
-            glyph(pen, icon, at + v2(17.0, 14.0), 6.0, rgb(YELLOW), rgb(INK));
+            pen.stamp(icon, at + v2(17.0, 14.0), 10.0, rgb(INK), rgb(YELLOW));
         }
     });
 
@@ -164,14 +163,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let s = c.shared.borrow();
             ease_to(&mut on, s.extra.range.as_ref().is_some_and(get) as u8 as f32, 18.0);
             let hot = node.is_hovered() || focused(&node);
-            pen.round(rect(0.0, 0.0, w, 52.0), 18.0, rgb(if hot { PANEL_HI } else { NIGHT }));
+            let all = rect(0.0, 0.0, w, 52.0);
+            pen.round(all, 0.0, rgb(if hot { PANEL_HI } else { NIGHT }));
             if focused(&node) {
-                pen.round_line(rect(-5.0, -5.0, w + 10.0, 62.0), 22.0, 4.0, rgb(YELLOW));
+                pen.focus_ring(all);
             }
-            pen.text(name, v2(20.0, 26.0), body(25.0, rgb(PAPER)).left());
-            let r = rect(w - 88.0, 9.0, 74.0, 34.0);
-            pen.round(r, 17.0, mix(rgb(INK), rgb(GREEN), on));
-            pen.circle(v2(r.position.x + 17.0 + 40.0 * on, 26.0), 13.0, rgb(PAPER));
+            pen.text(name, v2(18.0, 26.0), body(27.0, rgb(PAPER)).left());
+            pen.switch(rect(w - 100.0, 9.0, 84.0, 34.0), on, false);
         });
     }
     let settings = act(Action::Open(Page::Settings));
@@ -199,21 +197,21 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let have = me(&s).map_or(0, |r| r.cards.iter().filter(|c| **c == card.id).count());
         let hot = look.hot || (look.selected && nav());
         let color = cards::rarity(card.rarity).1;
-        let bg = match () {
-            _ if have > 0 => rgb(VIOLET),
-            _ if hot => rgb(PANEL_HI),
-            _ => rgb(NIGHT),
-        };
-        let edge = if have > 0 { (4.0, rgb(YELLOW)) } else { (2.0, color.darkened(0.4)) };
-        pen.boxed(Rect2::new(V2::ZERO, size), 18.0, Some(bg), Some(edge), None);
-        cards::chip(pen, card.id, v2(size.x / 2.0, 42.0), if hot { 60.0 } else { 54.0 }, 1);
-        let at = v2(size.x / 2.0, 88.0);
-        pen.text_fit(card.name, at, size.x - 10.0, display(15.0, rgb(PAPER)));
+        let hold = Hold { lit: have > 0, hot, ..Default::default() };
+        let by = pen.bill(rect(2.0, 2.0, size.x - 6.0, size.y - 8.0), color, hold);
+        let mid = size.x / 2.0 - 1.0;
+        cards::chip(pen, card.id, v2(mid, 42.0) + by, 56.0, 1);
+        let (at, ink) = (v2(mid, 85.0) + by, rgb(INK));
+        pen.text_fit(&card.name.to_uppercase(), at, size.x - 18.0, stencil(18.0, ink));
         // One dot for each copy there can be.
         let n = card.max_stacks as usize;
         for k in 0..n {
-            let at = v2(size.x / 2.0 + (k as f32 - (n - 1) as f32 / 2.0) * 13.0, 107.0);
-            pen.circle(at, 4.5, rgb(if k < have { YELLOW } else { DIM }));
+            let at = v2(mid + (k as f32 - (n - 1) as f32 / 2.0) * 14.0, 102.0) + by;
+            pen.fill(Rect2::new(at - v2(5.0, 5.0), v2(10.0, 10.0)), ink);
+            if k >= have {
+                let hole = rgb(if have > 0 { YELLOW } else { PAPER_EDGE });
+                pen.fill(Rect2::new(at - v2(3.0, 3.0), v2(6.0, 6.0)), hole);
+            }
         }
     };
     let spec = Spec { columns: 9, height: 120.0, gap: 9.0 };
@@ -224,9 +222,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, info, move |pen| {
         let card = &CARDS[grid.current().min(CARDS.len() - 1)];
-        pen.round(Rect2::new(V2::ZERO, info.size), 24.0, rgb(NIGHT));
+        pen.well(Rect2::new(V2::ZERO, info.size));
         cards::row(pen, card.id, rect(14.0, 14.0, 620.0, 120.0), 1, 0.0);
-        let style = body(19.0, rgb(QUIET)).left();
+        let style = body(22.0, rgb(PAPER_EDGE)).left();
         pen.text_fit(card.description, v2(20.0, 162.0), 610.0, style);
         let s = c.shared.borrow();
         let Some(me) = me(&s) else { return };
@@ -240,8 +238,8 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         ];
         for (i, (label, value)) in facts.into_iter().enumerate() {
             let at = v2(708.0 + (i % 4) as f32 * 104.0, 40.0);
-            pen.text(&value, at, display(30.0, rgb(PAPER)));
-            pen.text(label, at + v2(0.0, 28.0), body(15.0, rgb(QUIET)));
+            pen.text(&value, at, stencil(38.0, rgb(PAPER)));
+            pen.text(label, at + v2(0.0, 30.0), body(19.0, rgb(PAPER_EDGE)));
         }
     });
     let c = ctx.clone();
@@ -260,12 +258,12 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
     };
     let c = ctx.clone();
-    button_with(ctx, &root, rect(1580.0, 874.0, 206.0, 70.0), PANEL_HI, on, move |pen, size| {
+    button_with(ctx, &root, rect(1580.0, 874.0, 206.0, 70.0), PLAIN, on, move |pen, size| {
         let s = c.shared.borrow();
         let Some(me) = me(&s) else { return };
         blob(pen, v2(36.0, size.y / 2.0), 18.0, me.look, Pose::default());
-        pen.text("for", v2(62.0, 20.0), body(15.0, rgb(QUIET)).left());
-        let style = display(21.0, rgb(PAPER)).left();
+        pen.text("for", v2(62.0, 20.0), body(19.0, rgb(PAPER)).left());
+        let style = label_style(23.0).left();
         pen.text_fit(&me.name, v2(62.0, 42.0), size.x - 74.0, style);
     });
     PageNode::new(root, &first)
@@ -283,18 +281,18 @@ pub fn readout(pen: &mut Pen, s: &Shared, range: &Setup) {
         let r = rect(20.0, 160.0 + i as f32 * 142.0, w, 130.0);
         pen.glass(r, 22.0);
         let p = r.position;
-        let color = if n > 1 { blob::player_color(entry.look) } else { rgb(YELLOW) };
-        pen.text(&format!("{:.0}", m.per_second), p + v2(20.0, 42.0), display(50.0, color).left());
-        let w1 = pen.width(&format!("{:.0}", m.per_second), display(50.0, color));
-        pen.text("damage a second", p + v2(30.0 + w1, 50.0), body(19.0, rgb(QUIET)).left());
+        let color = if n > 1 { blob::player_color(entry.look) } else { rgb(PAPER) };
+        pen.text(&format!("{:.0}", m.per_second), p + v2(20.0, 42.0), stencil(56.0, color).left());
+        let w1 = pen.width(&format!("{:.0}", m.per_second), stencil(56.0, color));
+        pen.text("damage a second", p + v2(30.0 + w1, 50.0), body(22.0, rgb(PAPER_EDGE)).left());
         for (k, (label, value)) in
             [("in all", m.total), ("hits", m.hits), ("best hit", m.best_hit as u32)]
                 .into_iter()
                 .enumerate()
         {
             let at = p + v2(20.0 + k as f32 * 102.0, 88.0);
-            pen.text(&value.to_string(), at, display(26.0, rgb(PAPER)).left());
-            pen.text(label, at + v2(0.0, 24.0), body(16.0, rgb(QUIET)).left());
+            pen.text(&value.to_string(), at, stencil(29.0, rgb(PAPER)).left());
+            pen.text(label, at + v2(0.0, 24.0), body(19.0, rgb(PAPER_EDGE)).left());
         }
     }
     // The same place says that one is about to be back.
@@ -302,7 +300,7 @@ pub fn readout(pen: &mut Pen, s: &Shared, range: &Setup) {
         return;
     }
     let text = "cards, targets, maps";
-    let style = body(21.0, rgb(PAPER)).left();
+    let style = body(24.0, rgb(PAPER)).left();
     let tw = pen.width(text, style);
     let r = rect(W / 2.0 - (tw + 100.0) / 2.0, H - 58.0, tw + 100.0, 44.0);
     pen.glass(r, 18.0);

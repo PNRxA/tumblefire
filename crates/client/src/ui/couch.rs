@@ -38,9 +38,9 @@ fn see_through(hud: &HudState, r: Rect2) -> f32 {
 /// `P1`, on the player's colour.
 pub fn badge(pen: &mut Pen, at: V2, slot: usize, color: Color, size: f32) {
     let r = Rect2::new(at - v2(size * 0.85, size * 0.6), v2(size * 1.7, size * 1.2));
-    pen.round(r.grow(2.5), size * 0.45, rgb(INK));
-    pen.round(r, size * 0.4, color);
-    pen.text(&format!("P{}", slot + 1), at, display(size, rgb(INK)));
+    pen.fill(r.grow(2.5), rgb(INK));
+    pen.fill(r, color);
+    pen.text(&format!("P{}", slot + 1), at, stencil(size * 1.1, rgb(INK)));
 }
 
 pub fn device_glyph(pen: &mut Pen, at: V2, size: f32, device: Device, color: Color) {
@@ -88,14 +88,13 @@ pub fn key_cap(pen: &mut Pen, at: V2, s: &Shared, kind: Kind, deed: Deed, size: 
         _ => None,
     };
     let text = source.map_or("?".into(), Source::label);
-    let style = display(size * 1.2, rgb(INK));
+    let style = stencil(size * 1.3, rgb(INK));
     let w = if turn.is_some() { 0.0 } else { pen.width(&text, style) + size * 0.7 };
     let w = w.max(size * 2.0);
     let r = rect(at.x - w / 2.0, at.y - size, w, size * 2.0);
-    pen.round(Rect2::new(r.position + v2(0.0, size * 0.22), r.size), size * 0.5, rgb(INK));
-    pen.round(Rect2::new(r.position, r.size - v2(0.0, 2.0)), size * 0.5, rgb(PAPER));
+    pen.cap(r, if turn.is_some() { "" } else { &text }, style.size);
     match turn {
-        None => pen.text(&text, at - v2(0.0, 1.0), style),
+        None => {}
         Some(turn) => pen.at(at - v2(0.0, 1.0), turn * TAU, V2::ONE, |pen| {
             let k = size * 0.6;
             pen.poly(&[v2(0.0, -k), v2(k, k * 0.7), v2(-k, k * 0.7)], rgb(INK));
@@ -127,8 +126,8 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             let room = r.end().x - left - 14.0;
             let line = |pen: &mut Pen, top: &str, below: &str, color: u32| {
                 let dy = if below.is_empty() { 0.0 } else { 12.0 };
-                pen.text_fit(top, v2(left, mid - dy), room, display(21.0, rgb(color)).left());
-                pen.text_fit(below, v2(left, mid + 14.0), room, body(16.0, rgb(QUIET)).left());
+                pen.text_fit(top, v2(left, mid - dy), room, stencil(24.0, rgb(color)).left());
+                pen.text_fit(below, v2(left, mid + 14.0), room, body(19.0, rgb(PAPER_EDGE)).left());
             };
             if let Some((top, below, color)) = &trouble {
                 line(pen, top, below, *color);
@@ -158,11 +157,9 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             if seat.leaving > 0.0 {
                 pen.glass(r, 20.0);
                 let text = if seat.leaving < 1.0 { "Keep holding to drop out" } else { "Bye!" };
-                pen.text(text, r.center() - v2(0.0, 10.0), display(20.0, rgb(PAPER)));
-                let bar = rect(r.position.x + 24.0, mid + 12.0, 252.0, 10.0);
-                pen.round(bar, 5.0, rgb(PANEL_HI));
-                let w = (252.0 * seat.leaving as f32).max(10.0);
-                pen.round(Rect2::new(bar.position, v2(w, 10.0)), 5.0, rgb(RED));
+                pen.text(text, r.center() - v2(0.0, 10.0), stencil(22.0, rgb(PAPER)));
+                let bar = rect(r.position.x + 24.0, mid + 9.0, 252.0, 14.0);
+                pen.progress(bar, seat.leaving as f32, rgb(RED), 1);
             }
         });
         if let Some(local) = local
@@ -240,11 +237,11 @@ fn catch_up(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, o: &Offer, col
         pen.at(v2(0.0, (1.0 - arrive) * 80.0), 0.0, V2::ONE, |pen| {
             pen.glass_rim(r, color, 4.0);
             let (x, y) = (r.position.x, r.position.y);
-            pen.text("CATCH-UP PICK", v2(x + 16.0, y + 20.0), display(18.0, rgb(PAPER)).left());
+            pen.text("CATCH-UP PICK", v2(x + 16.0, y + 20.0), stencil(21.0, rgb(PAPER)).left());
             if o.offer.more > 0 {
                 let more = format!("{} more", o.offer.more);
                 let at = v2(r.end().x - 14.0, y + 20.0);
-                pen.text(&more, at, body(16.0, rgb(YELLOW)).right());
+                pen.text(&more, at, body(19.0, rgb(YELLOW)).right());
             }
             let n = o.offer.cards.len().max(1) as f32;
             let h = (r.size.y - 52.0) / n;
@@ -262,7 +259,7 @@ fn catch_up(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, o: &Offer, col
             }
             let share = clamp01((o.left / o.total.max(0.1)) as f32);
             let bar = rect(x + 14.0, r.end().y - 13.0, (r.size.x - 28.0) * share, 5.0);
-            pen.round(bar, 2.0, rgb(if o.left < 4.0 { RED } else { ORANGE }));
+            pen.fill(bar, rgb(if o.left < 4.0 { RED } else { ORANGE }));
         });
     });
 }
@@ -395,10 +392,10 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
     } else {
         "D-pad and A".into()
     };
-    let style = body(20.0, rgb(QUIET)).right();
+    let style = body(22.0, rgb(PAPER_EDGE)).right();
     let hint_w = pen.width(&hint, style);
     let room = area.size.x - 150.0 - hint_w - 34.0;
-    pen.text_fit(&entry.name, v2(x + 138.0, y), room, display(29.0, rgb(PAPER)).left());
+    pen.text_fit(&entry.name, v2(x + 138.0, y), room, stencil(34.0, rgb(PAPER)).left());
     pen.text(&hint, v2(area.end().x - 20.0, y), style);
 
     let owned = |id: CardId| entry.cards.iter().filter(|&&c| c == id).count();
@@ -442,7 +439,7 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
         }
         if offer.offer.more > 0 {
             let more = format!("{} more after this", offer.offer.more);
-            let style = display(20.0, rgb(INK));
+            let style = stencil(22.0, rgb(INK));
             let size = v2(pen.width(&more, style) + 32.0, 34.0);
             let at = v2(area.center().x, area.end().y);
             pen.round(Rect2::new(at - size / 2.0, size), 17.0, color);
