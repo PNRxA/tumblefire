@@ -20,6 +20,11 @@ const REVIVE_HEALTH: f32 = 0.35;
 const REVIVE_SHIELD: u32 = crate::ticks(1.0);
 /// Delay between an explosion and the ones it sets off.
 const CHAIN_TICKS: u32 = 7;
+/// Of a prop that was shot by somebody with the right card.
+const FUSE_TICKS: u32 = crate::ticks(0.8);
+const FUSE_RADIUS: f32 = 2.8;
+/// Between two treatments.
+const TREAT_INTERVAL: u32 = crate::ticks(1.0);
 const BARREL_RADIUS: f32 = 3.2;
 const BARREL_DAMAGE: f32 = 55.0;
 const BARREL_FORCE: f32 = 17.0;
@@ -211,6 +216,13 @@ impl Sim {
         }
     }
 
+    /// Puts out fires.
+    pub(super) fn douse(&mut self, id: PlayerId) {
+        if let Some(blob) = self.blobs.get_mut(&id) {
+            blob.effects.burn = Dot::default();
+        }
+    }
+
     pub(super) fn heal_blob(&mut self, id: PlayerId, amount: f32) {
         let Some(blob) = self.blobs.get_mut(&id).filter(|b| b.alive()) else { return };
         let healed = amount.min(blob.stats.max_hp - blob.hp);
@@ -285,6 +297,55 @@ impl Sim {
                 let by = by.filter(|by| self.blobs.contains_key(by));
                 self.damage_blob(id, damage, by, kind, up);
             }
+        }
+    }
+
+    /// Pads and portals are good for some.
+    pub(super) fn treat(&mut self, id: PlayerId) {
+        let tick = self.tick;
+        let Some(blob) = self.blobs.get_mut(&id) else { return };
+        if blob.stats.travel_heal > 0.0 && tick >= blob.treat_from {
+            blob.treat_from = tick + TREAT_INTERVAL;
+            let heal = blob.stats.travel_heal;
+            self.heal_blob(id, heal);
+        }
+    }
+
+    /// Turns a prop into a bomb. The ones that cannot be destroyed go off as well, but stay.
+    pub(super) fn prime_prop(&mut self, id: PropId, damage: f32, by: PlayerId) {
+        let Some(prop) = self.props.get_mut(&id).filter(|p| p.fuse.is_none()) else { return };
+        prop.fuse = Some((FUSE_TICKS, damage, by));
+        self.events.push(GameEvent::PropPrimed { id, ticks: FUSE_TICKS as u8 });
+    }
+
+    pub(super) fn burn_fuses(&mut self) {
+        let mut due = vec![];
+        for (&id, prop) in &mut self.props {
+            let Some((ticks, damage, by)) = &mut prop.fuse else { continue };
+            *ticks -= 1;
+            if *ticks == 0 {
+                due.push((id, *damage, *by));
+            }
+        }
+        for (id, damage, by) in due {
+            let Some(pos) = self.prop_pos(id) else { continue };
+            let by = Some(by).filter(|by| self.blobs.contains_key(by));
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.fuse = None;
+            }
+            self.damage_prop(id, f32::MAX, by);
+            self.queue_explosion(
+                0,
+                Explosion {
+                    pos,
+                    radius: FUSE_RADIUS,
+                    damage,
+                    force: 14.0,
+                    owner: by,
+                    spare: None,
+                    afflictions: Afflictions::default(),
+                },
+            );
         }
     }
 
@@ -436,7 +497,7 @@ impl Sim {
             let push = away.normalize_or(Vec2 { x: 0.0, y: -1.0 }) * (e.force * strength);
             match tag {
                 Tag::Blob(id) if e.spare != Some(id) => {
-                    self.shove(id, push * BASE_MASS);
+                    self.push(id, push * BASE_MASS);
                     self.damage_blob(id, e.damage * strength, e.owner, DamageKind::Explosion, away);
                     self.afflict(id, e.afflictions.scaled(strength), e.owner);
                 }

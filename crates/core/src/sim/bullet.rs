@@ -19,6 +19,12 @@ const MAX_DISTANCE_BONUS: f32 = 1.5;
 const MAX_BULLET_DAMAGE: f32 = 600.0;
 /// Bounces off rubber are free, up to a point.
 const RUBBER_BOUNCES: u8 = 8;
+/// Largest that bullets grow on their way, as a multiple and in metres.
+const MAX_SWELL: (f32, f32) = (3.0, 0.6);
+/// Bodies further away are nothing to turn to after a bounce, m.
+const SEEK_RANGE: f32 = 14.0;
+const WELL_RADIUS: f32 = 3.4;
+const SWAP_INTERVAL: u32 = crate::ticks(0.8);
 /// Direct hits, blasts and wall bounces one bullet can go through in one step.
 const MAX_HITS_PER_STEP: u32 = 5;
 
@@ -29,6 +35,8 @@ pub struct Bullet {
     pub owner: PlayerId,
     pub kind: BulletFlags,
     pub radius: f32,
+    /// When it was fired.
+    base_radius: f32,
     /// Of the shooter, at the time of the shot.
     stats: Arc<Stats>,
     damage: f32,
@@ -92,7 +100,7 @@ impl Sim {
         let radius = (stats.bullet_radius * shot.size).min(stats.radius * 0.8);
         let reach = Vec2::from_angle(aim) * (stats.radius + radius + 0.05);
         // Do not reach through walls.
-        let muzzle = match self.sweep(pos, reach, 1.0, radius, &[Tag::Blob(owner)]) {
+        let muzzle = match self.sweep(pos, reach, 1.0, radius, &[Tag::Blob(owner)], stats.ghost) {
             Some((_, t, _)) => pos + reach * (t - 0.05).max(0.0),
             None => pos + reach,
         };
@@ -113,6 +121,7 @@ impl Sim {
                 owner,
                 kind,
                 radius,
+                base_radius: radius,
                 damage: stats.damage * shot.damage,
                 bounces: stats.bounces,
                 rubber_bounces: RUBBER_BOUNCES,
@@ -177,7 +186,8 @@ impl Sim {
         self.events.push(GameEvent::BulletDeflected { bullet: id, by, pos: bullet.pos.into() });
     }
 
-    /// First thing a ball hits on its way: what, when, and the surface normal.
+    /// First thing a ball hits on its way: what, when, and the surface normal. A `ghost` passes
+    /// through the level.
     pub(super) fn sweep(
         &self,
         pos: Vec2,
@@ -185,6 +195,7 @@ impl Sim {
         time: f32,
         radius: f32,
         ignore: &[Tag],
+        ghost: bool,
     ) -> Option<(ColliderHandle, f32, Vec2)> {
         let options = ShapeCastOptions {
             max_time_of_impact: time,
@@ -195,7 +206,7 @@ impl Sim {
         let bodies = &self.world.bodies;
         let allowed = |_: ColliderHandle, c: &Collider| {
             let tag = c.parent().and_then(|b| Tag::unpack(bodies[b].user_data));
-            tag.is_some_and(|t| !ignore.contains(&t))
+            tag.is_some_and(|t| !(ignore.contains(&t) || ghost && matches!(t, Tag::Static(_))))
         };
         let filter = QueryFilter::new().groups(layer::bullet()).predicate(&allowed);
         let (collider, hit) = self.world.cast_shape(
@@ -243,14 +254,37 @@ impl Sim {
             return false;
         }
 
-        let mut time = DT;
+        let mut time = DT * self.bullet_pace(b);
         for _ in 0..MAX_HITS_PER_STEP {
             let ignore: Vec<Tag> = b.ignore.iter().filter(|i| i.1 > b.age).map(|i| i.0).collect();
-            let hit = self.sweep(b.pos, b.vel, time, b.radius, &ignore);
-            let flown = hit.map_or(time, |h| h.1.clamp(0.0, time));
+            let mut hit = self.sweep(b.pos, b.vel, time, b.radius, &ignore, b.stats.ghost);
+            let reached = hit.map_or(time, |h| h.1.clamp(0.0, time));
+            // Things that rapier knows nothing about.
+            let passage = self.passage(b.pos, b.vel, b.radius, reached, 0.0);
+            let reached = passage.as_ref().map_or(reached, |p| p.0);
+            if let Some((flown, decoy)) = self.intercept(b, reached) {
+                b.pos += b.vel * flown;
+                self.stopped(id, b, decoy);
+                return false;
+            }
+            if passage.is_some() {
+                hit = None;
+            }
+            let flown = reached;
             b.pos += b.vel * flown;
             b.travelled += b.vel.length() * flown;
             time -= flown;
+            if b.stats.swell > 0.0 {
+                let size = (1.0 + b.stats.swell * b.travelled).min(MAX_SWELL.0);
+                b.radius = (b.base_radius * size).min(MAX_SWELL.1.max(b.base_radius));
+            }
+            if let Some((_, p)) = passage {
+                let from = (b.pos + b.vel * flown).into();
+                (b.pos, b.vel) = (p.pos, p.vel);
+                b.arm();
+                self.events.push(GameEvent::BulletTeleported { bullet: id, from, to: b.pos.into() });
+                continue;
+            }
             let Some((collider, _, normal)) = hit else { break };
             match self.bullet_hit(id, b, collider, normal) {
                 Fate::Gone => return false,
@@ -281,7 +315,8 @@ impl Sim {
                 return;
             }
         }
-        b.vel.y += GRAVITY * b.stats.bullet_gravity * DT;
+        let gravity = self.steer_by_zones(b);
+        b.vel.y += GRAVITY * gravity * b.stats.bullet_gravity * DT;
         b.vel = b.vel * (1.0 - b.stats.bullet_drag * DT);
         if b.stats.homing <= 0.0 {
             return;
@@ -310,6 +345,23 @@ impl Sim {
 
     fn expire(&mut self, id: BulletId, b: &Bullet) {
         self.events.push(GameEvent::BulletExpired { bullet: id, pos: b.pos.into() });
+    }
+
+    /// Swallowed by a decoy or a moon.
+    fn stopped(&mut self, id: BulletId, b: &Bullet, decoy: Option<u16>) {
+        self.events.push(GameEvent::BulletHit {
+            bullet: id,
+            pos: b.pos.into(),
+            normal: (-b.vel).angle().into(),
+            target: HitTarget::World,
+            consumed: true,
+        });
+        if b.stats.explosive_radius > 0.0 {
+            self.blast(b, None);
+        }
+        if let Some(decoy) = decoy {
+            self.end_gadget(decoy, true);
+        }
     }
 
     fn advance_stuck(&mut self, id: BulletId, b: &mut Bullet) -> bool {
@@ -377,6 +429,7 @@ impl Sim {
             Tag::Static(i) => {
                 let rubber = self.map.def.statics.get(i as usize).map(|s| s.surface)
                     == Some(Surface::Rubber);
+                self.disturb(i);
                 if self.bounce_or_not(id, b, normal, rubber) {
                     return Fate::Flying;
                 }
@@ -406,11 +459,18 @@ impl Sim {
         match target {
             HitTarget::Player(p) => {
                 spare = Some(p);
-                self.shove(p, dir * b.stats.knockback);
+                // A tether pulls instead.
+                let way = if b.stats.tether > 0.0 { -dir } else { dir };
+                self.push(p, way * b.stats.knockback);
                 self.damage_blob(p, damage, Some(b.owner), DamageKind::Bullet, dir);
                 self.afflict(p, Afflictions::new(&b.stats, damage), Some(b.owner));
             }
-            HitTarget::Prop(p) => self.damage_prop(p, damage, Some(b.owner)),
+            HitTarget::Prop(p) => {
+                self.damage_prop(p, damage, Some(b.owner));
+                if b.stats.prop_fuse > 0.0 {
+                    self.prime_prop(p, b.stats.prop_fuse, b.owner);
+                }
+            }
             HitTarget::World | HitTarget::Bullet(_) => {}
         }
         if b.stats.explosive_radius > 0.0 {
@@ -419,6 +479,16 @@ impl Sim {
         if b.split > 0 {
             let out = if target == HitTarget::World { reflect(dir, normal) } else { dir };
             self.split_bullet(b, out, tag);
+        }
+        if b.stats.well > 0.0 && !pierces {
+            let life = crate::ticks(b.stats.well);
+            self.place_gadget(GadgetKind::Well, b.owner, b.pos, WELL_RADIUS, life, 0.0);
+        }
+        if b.stats.tether > 0.0 {
+            self.yank(b.owner, b.pos, b.stats.tether);
+        }
+        if let (HitTarget::Player(p), true) = (target, b.stats.swap) {
+            self.swap(b.owner, p);
         }
         if pierces {
             b.pierce -= 1;
@@ -455,12 +525,74 @@ impl Sim {
         b.vel = reflect(b.vel, normal);
         b.pos += normal * 0.01;
         b.arm();
+        if b.stats.seeking {
+            self.seek(b, normal);
+        }
         self.events.push(GameEvent::BulletBounced {
             bullet: id,
             pos: b.pos.into(),
             normal: normal.angle().into(),
         });
         true
+    }
+
+    /// After a bounce: straight at whoever is closest, unless there is a wall in the way.
+    fn seek(&self, b: &mut Bullet, normal: Vec2) {
+        let speed = b.vel.length();
+        let target = self
+            .blobs
+            .iter()
+            .filter(|&(&id, blob)| id != b.owner && blob.alive() && blob.shield_ticks == 0)
+            .filter_map(|(&id, _)| self.blob_pos(id))
+            .map(|p| p - b.pos)
+            .filter(|d| d.length() < SEEK_RANGE && d.dot(normal) > 0.0)
+            .filter(|&d| {
+                let ray = Ray::new(b.pos.into(), d.into());
+                let filter = QueryFilter::exclude_dynamic().groups(layer::bullet());
+                self.world.cast_ray(&ray, 1.0, false, filter).is_none()
+            })
+            .min_by(|x, y| x.length().total_cmp(&y.length()));
+        if let Some(to) = target {
+            b.vel = to.normalize_or(normal) * speed;
+        }
+    }
+
+    /// Pulls the owner of a tether towards what it hit.
+    fn yank(&mut self, id: PlayerId, to: Vec2, speed: f32) {
+        let Some(blob) = self.blobs.get(&id) else { return };
+        let (Some(body), Some(pos)) = (blob.body, self.blob_pos(id)) else { return };
+        let way = to - pos;
+        let dir = way.normalize_or(Vec2 { x: 0.0, y: -1.0 });
+        let body = &mut self.world.bodies[body];
+        // Swing rather than add up; weaker when almost there.
+        let pull = dir * (speed * (way.length() / 3.0).min(1.0));
+        body.set_linvel((Vec2::from(body.linvel()) * 0.45 + pull).into(), true);
+        self.events.push(GameEvent::Yanked { id, to: to.into() });
+    }
+
+    /// Two players trade places, and momentum.
+    fn swap(&mut self, a: PlayerId, b: PlayerId) {
+        let tick = self.tick;
+        let ready = self.blobs.get(&a).is_some_and(|x| x.alive() && tick >= x.swap_from);
+        let (Some(from_a), Some(from_b)) = (self.blob_pos(a), self.blob_pos(b)) else { return };
+        let bodies = [a, b].map(|id| self.blobs.get(&id).and_then(|x| x.body));
+        let [Some(body_a), Some(body_b)] = bodies else { return };
+        if !ready || a == b || self.blobs[&b].shield_ticks > 0 {
+            return;
+        }
+        for (body, to) in [(body_a, from_b), (body_b, from_a)] {
+            self.world.bodies[body].set_translation(to.into(), true);
+        }
+        let vels = [body_a, body_b].map(|b| self.world.bodies[b].linvel());
+        self.world.bodies[body_a].set_linvel(vels[1], true);
+        self.world.bodies[body_b].set_linvel(vels[0], true);
+        self.blobs.get_mut(&a).expect("just seen").swap_from = tick + SWAP_INTERVAL;
+        self.events.push(GameEvent::Swapped {
+            a,
+            from_a: from_a.into(),
+            b,
+            from_b: from_b.into(),
+        });
     }
 
     /// Releases smaller copies in a fan around `dir`. The original must not split again.
@@ -484,6 +616,7 @@ impl Sim {
                 owner: b.owner,
                 kind: b.kind,
                 radius: b.radius * 0.7,
+                base_radius: b.base_radius * 0.7,
                 damage: b.damage * 0.5,
                 bounces: b.bounces,
                 rubber_bounces: b.rubber_bounces,

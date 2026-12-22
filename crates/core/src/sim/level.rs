@@ -16,6 +16,8 @@ pub struct Prop {
     pub(super) vel: (Vec2, f32),
     /// Tick from which the next impact may be reported.
     pub(super) quiet_until: Tick,
+    /// Turned into a bomb: ticks left, damage and who did it.
+    pub(super) fuse: Option<(u32, f32, PlayerId)>,
 }
 
 /// Runtime-spawned props alive at once; the oldest makes room for the next.
@@ -36,10 +38,24 @@ pub(super) fn material(m: Material) -> (f32, f32, f32, f32) {
     }
 }
 
-/// Lets blobs and props collide with one-way platforms only while they are above them.
-pub(super) struct OneWayHook;
+/// Lets blobs and props collide with one-way platforms only while they are above them, and makes
+/// the surface of conveyor belts run.
+pub(super) struct SurfaceHook;
 
-impl PhysicsHooks for OneWayHook {
+impl PhysicsHooks for SurfaceHook {
+    fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
+        // Belts have their speed in the collider's user data, everything else has zero there.
+        let speed = |c: ColliderHandle| f32::from_bits(ctx.colliders[c].user_data as u32);
+        let (first, second) = (speed(ctx.collider1), speed(ctx.collider2));
+        let Some(contact) = ctx.rigid_mut() else { return };
+        // The normal points from the first to the second; clockwise is to its left, y being down.
+        let n = Vec2::from(*contact.normal);
+        let vel = Vec2 { x: -n.y, y: n.x } * (first + second);
+        for c in contact.solver_contacts.iter_mut() {
+            c.tangent_velocity = vel.into();
+        }
+    }
+
     fn filter_contact_pair(&self, ctx: &PairFilterContext) -> Option<SolverFlags> {
         let is_platform = |c: ColliderHandle| {
             ctx.colliders[c].collision_groups().memberships.contains(layer::ONE_WAY)
@@ -93,6 +109,8 @@ impl Sim {
         self.props.clear();
         self.bullets.clear();
         self.explosions.clear();
+        self.gadgets.clear();
+        self.crumbles.clear();
         self.closing = 0.0;
         for blob in self.blobs.values_mut() {
             blob.body = None;
@@ -112,21 +130,25 @@ impl Sim {
                 Some(_) => RigidBodyBuilder::kinematic_position_based(),
             };
             let (pos, rot) = s.motion.map_or((s.pos, s.rot), |m| m.pose(s.pos, s.rot, 0.0));
+            let mut hooks = ActiveHooks::empty();
+            hooks.set(ActiveHooks::FILTER_CONTACT_PAIRS, s.one_way);
+            hooks.set(ActiveHooks::MODIFY_SOLVER_CONTACTS, s.belt != 0.0);
+            let layers = if s.one_way { layer::one_way() } else { layer::solid() };
             let (handle, _) = self.world.insert(
                 body.translation(pos.into()).rotation(rot).user_data(Tag::Static(i as u16).pack()),
-                if s.one_way {
-                    shape
-                        .collision_groups(layer::one_way())
-                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
-                } else {
-                    shape.collision_groups(layer::solid())
-                }
-                .friction(friction)
+                shape
+                    .collision_groups(layers)
+                    .active_hooks(hooks)
+                    .user_data(s.belt.to_bits() as u128)
+                    .friction(friction)
                 .restitution(restitution)
                 .restitution_combine_rule(CoefficientCombineRule::Max),
             );
             if s.motion.is_some() {
                 self.movers.push((i, handle));
+            }
+            if let Some(crumble) = s.crumble {
+                self.add_crumble(i, handle, crumble);
             }
         }
 
@@ -246,6 +268,7 @@ impl Sim {
             jointed: false,
             vel: (Vec2::ZERO, 0.0),
             quiet_until: 0,
+            fuse: None,
         };
         self.props.insert(id, prop);
     }

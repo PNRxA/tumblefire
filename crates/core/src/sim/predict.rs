@@ -107,6 +107,7 @@ impl Sim {
             frenzy: short(blob.effects.frenzy_ticks),
             slow_ticks: short(blob.effects.slow_ticks),
             slow: blob.effects.slow.into(),
+            spare_pulse: blob.spare_pulse.min(u16::MAX as u32) as u16,
         })
     }
 
@@ -137,7 +138,9 @@ impl Sim {
     /// The share of a straight way that a bullet can go without hitting anything but blobs.
     pub fn clear_path(&self, from: Vec2, way: Vec2, radius: f32) -> f32 {
         let blobs: Vec<Tag> = self.blobs.keys().map(|&id| Tag::Blob(id)).collect();
-        self.sweep(from, way, 1.0, radius, &blobs).map_or(1.0, |hit| hit.1.clamp(0.0, 1.0))
+        let hit = self.sweep(from, way, 1.0, radius, &blobs, false);
+        let clear = hit.map_or(1.0, |hit| hit.1.clamp(0.0, 1.0));
+        self.passage(from, way, radius, clear, 0.0).map_or(clear, |p| p.0)
     }
 
     /// Where something that is at `at` at time `from` (on the map's clock) is at time `to`, if it
@@ -181,6 +184,8 @@ impl Sim {
         let past = past.filter(|m| m.tick == snapshot.tick);
         self.tick = snapshot.tick;
         self.rewind_statics();
+        self.rewind_crumbles(&snapshot.crumbles);
+        self.rewind_gadgets(&snapshot.gadgets);
         self.rewind_props(snapshot, past, before);
         for p in snapshot.players.iter().filter(|p| p.id != me) {
             self.rewind_other(p);
@@ -190,6 +195,8 @@ impl Sim {
         gone.into_iter().for_each(|id| self.remove_blob(id));
 
         let body = self.embody(me);
+        let radius = self.blobs[&me].stats.radius;
+        let down = if self.ambience(state.pos.get(), radius).gravity < 0.0 { -1.0 } else { 1.0 };
         let body = &mut self.world.bodies[body];
         let mine = past.map(|p| &p.blob);
         let pos = settle_vec(past.map(|p| p.pos()), state.pos.get(), POS_SLACK);
@@ -235,7 +242,7 @@ impl Sim {
         let away = if own.flags.contains(OwnFlags::WALL_LEFT) { 1.0 } else { -1.0 };
         blob.wall = state.flags.contains(PlayerFlags::ON_WALL).then_some(away);
         blob.slamming = own.flags.contains(OwnFlags::SLAMMING);
-        blob.fall_speed = settle(mine.map(|b| b.fall_speed), vel.y, 0.3);
+        blob.fall_speed = settle(mine.map(|b| b.fall_speed), vel.y * down, 0.3);
         blob.drop_ticks = own.drop as u32;
         blob.stagger = own.stagger as u32;
         blob.airborne = own.airborne as u32;
@@ -247,6 +254,7 @@ impl Sim {
         blob.effects.frenzy_ticks = own.frenzy as u32;
         blob.effects.slow_ticks = own.slow_ticks as u32;
         blob.effects.slow = own.slow.get();
+        blob.spare_pulse = own.spare_pulse as u32;
         true
     }
 

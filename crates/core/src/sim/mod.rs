@@ -7,16 +7,21 @@
 //!   through the world by themselves, which makes piercing, bouncing and sticking exact.
 //! * `damage` is health, status effects, death and explosions.
 //! * `predict` lets clients carry on from a snapshot by themselves.
+//! * `element` is what makes some maps odd: zones, portals, belts, crumbling platforms.
+//! * `gadget` is what cards leave lying around.
 //! * `hazard` is everything the arena itself does: hazards, pads, collisions, sudden death.
 
 mod blob;
 mod bullet;
 mod damage;
+mod element;
+mod gadget;
 mod hazard;
 mod level;
 mod predict;
 
 pub use blob::Blob;
+pub use gadget::{Gadget, MOON_RADIUS, moon};
 pub use bullet::Bullet;
 pub use level::{Prop, collider};
 pub use predict::Moment;
@@ -105,6 +110,9 @@ pub struct Sim {
     blobs: BTreeMap<PlayerId, Blob>,
     bullets: BTreeMap<BulletId, Bullet>,
     next_bullet: BulletId,
+    gadgets: BTreeMap<u16, Gadget>,
+    next_gadget: u16,
+    crumbles: Vec<element::Crumble>,
     /// Explosions waiting for their fuse, with the ticks left.
     explosions: Vec<(u32, Explosion)>,
     events: Vec<GameEvent>,
@@ -129,6 +137,9 @@ impl Sim {
             blobs: BTreeMap::new(),
             bullets: BTreeMap::new(),
             next_bullet: 0,
+            gadgets: BTreeMap::new(),
+            next_gadget: 0,
+            crumbles: vec![],
             explosions: vec![],
             events: vec![],
             rng: StdRng::seed_from_u64(seed),
@@ -175,18 +186,23 @@ impl Sim {
     pub fn step(&mut self) {
         self.tick += 1;
         self.move_statics();
+        self.step_crumbles();
         let ids: Vec<PlayerId> = self.blobs.keys().copied().collect();
         for &id in &ids {
             self.control_blob(id);
         }
+        self.move_props();
+        self.use_portals(&ids);
 
         self.remember_velocities();
         let contacts = Contacts::default();
-        self.world.step_with_events(&level::OneWayHook, &contacts);
+        self.world.step_with_events(&level::SurfaceHook, &contacts);
         if !self.predicting {
             self.resolve_impacts(contacts.take());
         }
         self.advance_bullets();
+        self.step_gadgets();
+        self.burn_fuses();
 
         for &id in &ids {
             self.sense_blob(id);
@@ -268,6 +284,7 @@ impl Sim {
         self.blobs.insert(id, Blob::new(stats));
     }
     pub fn remove_blob(&mut self, id: PlayerId) {
+        self.gadgets.retain(|_, g| g.owner != id);
         if let Some(body) = self.blobs.remove(&id).and_then(|b| b.body) {
             self.world.remove_body(body);
         }

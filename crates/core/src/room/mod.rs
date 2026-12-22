@@ -198,6 +198,8 @@ impl Room {
             bullets: self.sim.bullet_states(),
             props: self.sim.prop_states(),
             own: self.sim.own_state(id),
+            gadgets: self.sim.gadget_states(),
+            crumbles: self.sim.crumble_states(),
         }
     }
 

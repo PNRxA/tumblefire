@@ -19,6 +19,8 @@ pub struct MapDef {
     pub hazards: Vec<HazardDef>,
     /// At least one; ideally [`crate::MAX_PLAYERS`].
     pub spawns: Vec<Vec2>,
+    pub zones: Vec<ZoneDef>,
+    pub portals: Vec<PortalDef>,
 }
 
 /// Palette/background hint.
@@ -31,6 +33,10 @@ pub enum Theme {
     Meadow,
     Neon,
     Desert,
+    /// A sunken harbour at night.
+    Lagoon,
+    /// High above the clouds.
+    Orbit,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +74,20 @@ pub struct StaticDef {
     /// Can be jumped through from below and dropped through with [`Buttons::DOWN`].
     pub one_way: bool,
     pub motion: Option<MotionDef>,
+    /// Conveyor belt: speed of the surface, m/s, clockwise around the shape (so to the right along
+    /// the top when positive). 0 = not a belt.
+    pub belt: f32,
+    /// Falls apart after being stood on or shot, and comes back later.
+    pub crumble: Option<CrumbleDef>,
+}
+
+/// See [`StaticDef::crumble`]. What state such platforms are in comes in [`Snapshot::crumbles`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CrumbleDef {
+    /// Seconds from the first touch until it gives way.
+    pub delay: f32,
+    /// Seconds until it is back. It waits for blobs to get out of the way first.
+    pub gone: f32,
 }
 
 /// Movement that is a pure function of time since [`MapInstance::started`], so it needs no
@@ -173,6 +193,48 @@ pub struct BouncePadDef {
     pub launch: Vec2,
 }
 
+/// Box in which physics is a little different, for blobs, bullets and loose props alike. Axis
+/// aligned and immaterial; zones may overlap, in which case their effects add up.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ZoneDef {
+    pub kind: ZoneKind,
+    pub pos: Vec2,
+    pub half: Vec2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ZoneKind {
+    /// Pushes with a constant acceleration, m/s^2. For comparison: gravity is 28.
+    Wind {
+        push: Vec2,
+        /// Seconds of a full cycle of blowing and calm, see [`ZoneDef::wind_at`]; 0 = always on.
+        gust: f32,
+    },
+    /// Multiplies gravity. Below zero things fall up, and blobs walk and jump on the ceiling.
+    Gravity { scale: f32 },
+    /// Light things float, everything is slowed down, and blobs can swim: jump at any time. The
+    /// upper edge is the surface.
+    Water,
+}
+
+/// Two openings that lead into each other, keeping momentum. Whatever touches one from the front
+/// comes out of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortalDef {
+    pub ends: [PortalEnd; 2],
+    /// Half the width of both openings, m.
+    pub half: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortalEnd {
+    /// Middle of the opening. Put it flush with a wall or floor, or in mid-air: it can be passed
+    /// from behind without anything happening.
+    pub pos: Vec2,
+    /// Direction it faces, i.e. in which things come out, radians.
+    pub facing: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HazardKind {
     Lava,
@@ -229,9 +291,71 @@ impl MapDef {
     }
 }
 
+impl ZoneDef {
+    pub fn contains(&self, p: Vec2) -> bool {
+        (p.x - self.pos.x).abs() <= self.half.x && (p.y - self.pos.y).abs() <= self.half.y
+    }
+    /// Acceleration by wind `t` seconds after the map started. Gusts swell and die down, and leave
+    /// about two fifths of the cycle calm.
+    pub fn wind_at(&self, t: f32) -> Vec2 {
+        let ZoneKind::Wind { push, gust } = self.kind else { return Vec2::ZERO };
+        if gust <= 0.0 {
+            return push;
+        }
+        push * ((t / gust * TAU).sin() * 2.0 + 0.6).clamp(0.0, 1.0)
+    }
+}
+
+/// What the zones at some place add up to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ambience {
+    /// Acceleration by wind.
+    pub push: Vec2,
+    /// Factor on gravity.
+    pub gravity: f32,
+    /// Share of the asker that is under water.
+    pub water: f32,
+}
+
+impl MapDef {
+    /// The effect of all zones on something of a certain size, `t` seconds after the map started.
+    pub fn ambience(&self, p: Vec2, radius: f32, t: f32) -> Ambience {
+        let mut out = Ambience { push: Vec2::ZERO, gravity: 1.0, water: 0.0 };
+        for z in &self.zones {
+            match z.kind {
+                ZoneKind::Wind { .. } if z.contains(p) => out.push += z.wind_at(t),
+                ZoneKind::Gravity { scale } if z.contains(p) => out.gravity *= scale,
+                ZoneKind::Water if (p.x - z.pos.x).abs() <= z.half.x => {
+                    let (top, bottom) = (z.pos.y - z.half.y, z.pos.y + z.half.y);
+                    if p.y - radius < bottom {
+                        let deep = (p.y + radius - top) / (2.0 * radius).max(0.01);
+                        out.water = out.water.max(deep.clamp(0.0, 1.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+impl PortalDef {
+    /// Vector in space -> the same as seen after passing from `end` to the other one.
+    pub fn turn(&self, end: usize, v: Vec2) -> Vec2 {
+        let angle = self.ends[1 - end].facing - self.ends[end].facing + std::f32::consts::PI;
+        let (sin, cos) = angle.sin_cos();
+        Vec2 { x: v.x * cos - v.y * sin, y: v.x * sin + v.y * cos }
+    }
+}
+
 impl StaticDef {
     pub fn new(shape: Shape, pos: Vec2) -> Self {
-        Self { shape, pos, rot: 0.0, surface: Surface::Normal, one_way: false, motion: None }
+        Self { shape, pos, rot: 0.0, surface: Surface::Normal,
+            one_way: false,
+            motion: None,
+            belt: 0.0,
+            crumble: None,
+        }
     }
     /// Axis-aligned box from its centre and full size.
     pub fn block(x: f32, y: f32, w: f32, h: f32) -> Self {
@@ -251,6 +375,14 @@ impl StaticDef {
     }
     pub fn one_way(mut self) -> Self {
         self.one_way = true;
+        self
+    }
+    pub fn belt(mut self, speed: f32) -> Self {
+        self.belt = speed;
+        self
+    }
+    pub fn crumbling(mut self, delay: f32, gone: f32) -> Self {
+        self.crumble = Some(CrumbleDef { delay, gone });
         self
     }
 }
