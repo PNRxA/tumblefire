@@ -57,7 +57,8 @@ impl Demo {
             .find(|m| has(&m.name.to_lowercase().replace(' ', "-")));
         let calm = has("calm") || real.is_some();
         let level = real.unwrap_or_else(|| map(theme));
-        let config = RoomConfig { bot_fill: 6, maps: vec![level], seed: 5, ..Default::default() };
+        let bot_fill = if has("absurd") { 8 } else { 6 };
+        let config = RoomConfig { bot_fill, maps: vec![level], seed: 5, ..Default::default() };
         let mut room = Room::new(config);
         let look = PlayerLook { color: 0, face: 0, hat: 2 };
         let me = room.join("Ada", look).expect("a new room has space");
