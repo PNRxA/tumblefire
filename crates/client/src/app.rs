@@ -3,7 +3,7 @@
 
 use crate::net::Scenario;
 use std::collections::BTreeMap;
-use tumblefire_core::protocol::{ErrorCode, RejoinToken, RoomSelector};
+use tumblefire_core::protocol::{BotLevel, ErrorCode, MapDef, RejoinToken, RoomSelector};
 
 /// Somewhere to play.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +15,14 @@ pub enum Target {
         room: RoomSelector,
     },
     Demo(Scenario),
+    /// In-process, on a map from the workshop. When testing, there is no pause menu: Escape leads
+    /// straight back to the editor.
+    Map {
+        map: Box<MapDef>,
+        bots: u8,
+        level: Option<BotLevel>,
+        test: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +78,10 @@ pub struct Flow {
 impl Flow {
     pub fn stage(&self) -> Stage {
         self.stage
+    }
+    /// Whether somebody is trying out the map that they are editing.
+    pub fn testing(&self) -> bool {
+        matches!(self.target, Some(Target::Map { test: true, .. }))
     }
     pub fn offline(&self) -> bool {
         !matches!(self.target, Some(Target::Server { .. }))

@@ -11,18 +11,18 @@
 //!   ([`social`]).
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
-mod blob;
+pub mod blob;
 pub mod browser;
 mod cards;
 pub mod controls;
 pub mod couch;
 mod custom;
 pub mod hud;
-mod icons;
-mod kit;
+pub mod icons;
+pub mod kit;
 pub mod lobby;
 mod modes;
-mod pages;
+pub mod pages;
 mod pick;
 pub mod rules;
 pub mod social;
@@ -67,6 +67,8 @@ pub enum Page {
     Pause,
     /// A small one for one of several local players, while the others go on.
     CouchPause,
+    /// The map editor, which has a node of its own.
+    Workshop,
     /// Only for `--screen`: the scoreboard as if Tab were held.
     Scoreboard,
 }
@@ -84,6 +86,7 @@ impl Page {
             "connecting" => Self::Connecting,
             "disconnected" => Self::Lost,
             "pause" => Self::Pause,
+            "editor" => Self::Workshop,
             "scoreboard" => Self::Scoreboard,
             _ => return None,
         })
@@ -198,6 +201,8 @@ impl Shared {
 #[derive(Clone)]
 pub struct Ctx {
     pub fonts: Fonts,
+    /// For Godot's own controls.
+    pub theme: Gd<godot::classes::Theme>,
     pub shared: Rc<RefCell<Shared>>,
     actions: Rc<RefCell<Vec<Action>>>,
     /// Controls with custom drawing.
@@ -259,6 +264,7 @@ impl Ui {
         };
         let ctx = Ctx {
             fonts,
+            theme: theme.clone(),
             shared: Rc::new(RefCell::new(shared)),
             actions: Rc::default(),
             animated: Rc::default(),
@@ -373,7 +379,7 @@ impl Ui {
             self.refresh();
         }
         self.selected = selected;
-        self.backdrop.set_visible(!playing);
+        self.backdrop.set_visible(!playing && page != Some(Page::Workshop));
         let covers = self.covers();
         self.dim.set_visible(playing && covers);
         self.hud.set_visible(playing);

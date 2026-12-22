@@ -116,7 +116,7 @@ pub fn backdrop(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
 
 const FLOOR: f32 = 1000.0;
 
-fn scenery(pen: &mut Pen) {
+pub fn scenery(pen: &mut Pen) {
     let t = time();
     pen.fill(rect(0.0, 0.0, W, H), rgb(0x33285a));
     let hub = v2(W / 2.0, 330.0);
@@ -287,24 +287,26 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let (x, w) = (230.0, 640.0);
     let quick = Action::PlayOnline(RoomSelector::Quick);
     let private = Action::Setup(Purpose::Create { public: false });
-    let play = icon_button(rect(x, 440.0, w, 124.0), "bolt", "QUICK PLAY", ORANGE, quick);
+    let play = icon_button(rect(x, 432.0, w, 118.0), "bolt", "QUICK PLAY", ORANGE, quick);
     let half = (w - 24.0) / 2.0;
     let next = x + half + 24.0;
     let browse = Action::Open(Page::Browser);
-    icon_button(rect(x, 596.0, half, 88.0), "eye", "FIND A ROOM", BLUE, browse);
-    let r = rect(next, 596.0, half, 88.0);
+    icon_button(rect(x, 572.0, half, 82.0), "eye", "FIND A ROOM", BLUE, browse);
+    let r = rect(next, 572.0, half, 82.0);
     icon_button(r, "people", "JOIN CODE", BLUE, Action::Open(Page::Join));
-    icon_button(rect(x, 716.0, half, 88.0), "crown", "NEW ROOM", BLUE, private);
-    let r = rect(next, 716.0, half, 88.0);
+    icon_button(rect(x, 672.0, half, 82.0), "crown", "NEW ROOM", BLUE, private);
+    let r = rect(next, 672.0, half, 82.0);
     icon_button(r, "gun", "PLAY OFFLINE", 0x3fa655, Action::Setup(Purpose::Offline));
+    let workshop = Action::Open(Page::Workshop);
+    icon_button(rect(x, 772.0, w, 74.0), "crate", "MAP WORKSHOP", 0x9a5fe0, workshop);
     icon_button(
-        rect(x, 836.0, half, 72.0),
+        rect(x, 864.0, half, 70.0),
         "saw",
         "SETTINGS",
         0x6a5aa8,
         Action::Open(Page::Settings),
     );
-    icon_button(rect(next, 836.0, half, 72.0), "cross", "QUIT", 0x6a5aa8, Action::Quit);
+    icon_button(rect(next, 864.0, half, 70.0), "cross", "QUIT", 0x6a5aa8, Action::Quit);
 
     // Whoever is selected below
     let card = rect(1090.0, 430.0, 620.0, 310.0);

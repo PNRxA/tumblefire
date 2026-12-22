@@ -1,5 +1,6 @@
 //! Maps that people have built themselves, for the lobby to choose from.
 
+use crate::editor::library::{self, State};
 use tumblefire_core::protocol::{MAX_CUSTOM_MAPS, MapDef};
 
 /// One that can be played.
@@ -8,10 +9,10 @@ pub struct Custom {
     pub map: MapDef,
 }
 
-/// HOOK for the map editor: everything in its library that is ready to be played
-/// (`editor::library::list()`, those with `State::Ready`, through `load(id)`).
+/// Everything in the workshop's library that is ready to be played.
 pub fn library() -> Vec<Custom> {
-    vec![]
+    let ready = library::list().into_iter().filter(|e| e.state == State::Ready);
+    ready.filter_map(|e| library::load(&e.id).ok()).map(|map| Custom { map }).collect()
 }
 
 /// What the lobby offers: those already chosen (which may be somebody else's) and the rest of

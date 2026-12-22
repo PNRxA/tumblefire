@@ -48,8 +48,10 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
 | `--local` | straight into an offline game |
 | `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause` or `scoreboard` |
-| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; `pad1:` and so on say which (pretended) gamepad: `3:pad1:join,4:+pad1:stick@80x-60,9:pad1:unplug`; everything it can do: `Press::parse` in `input.rs` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `editor` (the map workshop) or `scoreboard` |
+| `--editor-map=<map>` | open the map editor with a copy of a built-in map (`old-mill`, `blank`, ...), a map from the library, a file, or a share code; with `--connect`, that server is only where HOST ONLINE goes |
+| `--maps-dir=<path>` | the library of the map editor; default `user://maps`, or an empty one for scripted runs |
+| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; `pad1:` and so on say which (pretended) gamepad: `3:pad1:join,4:+pad1:stick@80x-60,9:pad1:unplug`; `drag@10x20>300x400@shift`, `key@ctrl+z` and `clip@text` are for the editor, `@/path/to/file` reads a script from a file; everything it can do: `Press::parse` in `input.rs` |
 | `--couch=3` | that many players on this screen from the start, on pretended gamepads; bots with `--autoplay` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |

@@ -19,6 +19,7 @@ pub mod blob;
 pub mod brush;
 mod bullets;
 pub mod demo;
+pub mod edit;
 mod elements;
 mod hill;
 pub mod layers;

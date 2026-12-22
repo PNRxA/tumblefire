@@ -6,7 +6,8 @@ use super::{Action, Ctx};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::text_server::JustificationFlag;
 use godot::classes::{
-    Button, CanvasItem, Control, Font, HSlider, LineEdit, Node, StyleBoxFlat, base_button,
+    Button, CanvasItem, Control, Font, HSlider, ImageTexture, LineEdit, Node, StyleBoxFlat,
+    base_button,
 };
 use godot::global::HorizontalAlignment;
 use godot::prelude::*;
@@ -360,6 +361,11 @@ impl Pen {
         for (i, line) in lines.iter().enumerate() {
             self.text(line, v2(at.x, top + step * i as f32), style);
         }
+    }
+
+    pub fn image(&mut self, texture: &Gd<ImageTexture>, r: Rect2) {
+        let c = self.a(Color::WHITE);
+        self.canvas.draw_texture_rect_ex(texture, r, false).modulate(c).done();
     }
 
     /// The standard dark panel: `r` is the face, with a darker lip below.

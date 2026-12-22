@@ -12,6 +12,7 @@ use crate::audio::{Audio, Bus, Music};
 use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::{self, Change, Couch, Device, Outcome, Place, Status};
 use crate::cues::Cues;
+use crate::editor::{self, Order, Workshop};
 use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, RoomLister, Scenario};
 use crate::session::{News, Session};
@@ -75,6 +76,12 @@ pub struct GameRoot {
     ui: Option<Ui>,
     audio: Option<Audio>,
     arena: Option<Arena>,
+    /// Exists from when it is first opened.
+    workshop: Option<Workshop>,
+    /// Leaving a room leads there.
+    from_workshop: bool,
+    /// A map to put into the room on the server that we are about to open.
+    hosting: Option<Box<MapDef>>,
     cues: Cues,
     /// Seconds until changed settings are written.
     save_in: Option<f64>,
@@ -112,6 +119,9 @@ impl INode2D for GameRoot {
             ui: None,
             audio: None,
             arena: None,
+            workshop: None,
+            from_workshop: false,
+            hosting: None,
             cues: Cues::default(),
             save_in: None,
             screen: None,
@@ -143,7 +153,8 @@ impl INode2D for GameRoot {
             let ctx = self.ui().ctx.clone();
             window.signals().close_requested().connect(move || ctx.act(Action::Quit));
         }
-        self.screen = args.screen;
+        self.screen = args.screen.or(args.editor_map.is_some().then_some(Page::Workshop));
+        editor::library::init(&maps_dir(&args));
         for n in 0..args.couch.map_or(0, |n| n as i32) {
             self.couch.claim();
             if n > 0 {
@@ -176,6 +187,12 @@ impl INode2D for GameRoot {
         let start = match &self.args.connect {
             _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
             _ if self.args.local => Some(Target::Offline),
+            // For when the map is to be played online.
+            Some(url) if self.screen == Some(Page::Workshop) => {
+                let url = url.clone();
+                self.ui().ctx.shared.borrow_mut().settings.server = url;
+                None
+            }
             Some(url) => Some(Target::Server { url: url.clone(), room }),
             None if in_game => Some(Target::Demo(Scenario::Round)),
             None => None,
@@ -259,7 +276,14 @@ impl INode2D for GameRoot {
 
     /// Sees everything before the interface does, and decides whether that gets it.
     fn input(&mut self, event: Gd<InputEvent>) {
-        if self.ui.is_none() || !self.hear(&event) {
+        if self.ui.is_none() {
+            return;
+        }
+        let taken = match &mut self.workshop {
+            Some(w) if w.is_open() => w.input(&event),
+            _ => self.hear(&event),
+        };
+        if !taken {
             return;
         }
         if let Some(mut viewport) = self.base().get_viewport() {
@@ -280,6 +304,9 @@ impl INode2D for GameRoot {
         self.ui = None;
         self.audio = None;
         self.arena = None;
+        if let Some(mut workshop) = self.workshop.take() {
+            workshop.shut_down();
+        }
         self.net_debug = None;
     }
 }
@@ -436,7 +463,12 @@ impl GameRoot {
         };
         let seed = godot::classes::Time::singleton().get_ticks_usec();
         let mut config = RoomConfig { seed, ..Default::default() };
-        if let Some((settings, bots)) = self.rules.clone() {
+        if let Target::Map { map, bots, level, .. } = &target {
+            config.maps = vec![(**map).clone()];
+            // That counts everybody.
+            config.bot_fill = if *bots == 0 { 0 } else { bots + self.couch.seats().count() as u8 };
+            config.bot_level = *level;
+        } else if let Some((settings, bots)) = self.rules.clone() {
             (config.settings, config.bots) = (Some(Box::new(settings)), bots);
         }
         self.room = Some(LocalRoom::new(config));
@@ -468,7 +500,9 @@ impl GameRoot {
         };
         Some(match target {
             Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => Box::new(demo),
-            Target::Offline => Box::new(self.room.as_ref()?.join(hello(RoomSelector::Quick))?),
+            Target::Offline | Target::Map { .. } => {
+                Box::new(self.room.as_ref()?.join(hello(RoomSelector::Quick))?)
+            }
             Target::Demo(scenario) => Box::new(Demo::new(hello(RoomSelector::Quick), *scenario)),
             Target::Server { url, room } => {
                 let remote = Box::new(Remote::connect(url.clone(), hello(room.clone())));
@@ -550,6 +584,9 @@ impl GameRoot {
                         self.enter_arena();
                     }
                     self.update_locals();
+                    if fresh {
+                        self.prepare_room(slot, &welcome);
+                    }
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
                         hud.doubt(welcome.you);
                     }
@@ -779,6 +816,9 @@ impl GameRoot {
     }
 
     fn open_pause(&mut self, slot: Option<usize>) {
+        if self.flow.testing() {
+            return self.perform(Action::Leave);
+        }
         self.audio().play_ui("ui_click");
         let couch = !self.couch.solo();
         self.ui().ctx.shared.borrow_mut().owner = slot.filter(|_| couch);
@@ -860,6 +900,10 @@ impl GameRoot {
                 self.close_session();
                 self.flow.leave();
                 self.ui().reset(Some(Page::Menu));
+                self.hosting = None;
+                if std::mem::take(&mut self.from_workshop) {
+                    self.ui().open(Page::Workshop);
+                }
                 self.update_music();
             }
             Action::Quit => self.quit(),
@@ -1256,6 +1300,7 @@ impl GameRoot {
             self.flow.leave(); // by way of the "join" page
         }
         self.update_forms(dt);
+        self.update_workshop(dt);
         let playing = self.flow.stage() == Stage::Playing;
         // Let something happen first, so that there is something behind the page.
         if playing && self.session.as_ref().is_some_and(|s| s.age > 1.0) {
@@ -1373,6 +1418,75 @@ impl GameRoot {
         self.ui().update(dt);
     }
 
+    // ------------------------------------------------------------ the workshop
+
+    fn update_workshop(&mut self, dt: f64) {
+        let wanted = self.ui().page() == Some(Page::Workshop);
+        if wanted && self.workshop.is_none() {
+            let me: Gd<Node> = self.to_gd().upcast();
+            let mut workshop = Workshop::new(&me, &self.ui().ctx);
+            if let Some(map) = self.args.editor_map.take() {
+                workshop.open_map(&map);
+            }
+            self.workshop = Some(workshop);
+        }
+        let Some(workshop) = &mut self.workshop else { return };
+        if workshop.is_open() != wanted {
+            if wanted {
+                workshop.show()
+            } else {
+                workshop.hide()
+            }
+            // Whatever is being held was not meant for what comes now.
+            self.input.let_go();
+        }
+        if !wanted {
+            return;
+        }
+        self.input.touched = Touched::Mouse;
+        let (orders, sounds) = workshop.update(dt);
+        for id in sounds {
+            self.audio().play_ui(id);
+        }
+        for order in orders {
+            match order {
+                Order::Leave => {
+                    self.ui().back();
+                }
+                Order::Play { map, bots, level, test } => {
+                    self.from_workshop = true;
+                    self.start(Target::Map { map, bots, level, test });
+                }
+                Order::Host(map) => {
+                    self.from_workshop = true;
+                    self.hosting = Some(map);
+                    let room = RoomSelector::Create { private: true };
+                    self.perform(Action::PlayOnline(room));
+                }
+                // It does these itself.
+                Order::OpenFile | Order::SaveFile { .. } => {}
+            }
+        }
+    }
+
+    /// We are in a room that was opened from the workshop.
+    fn prepare_room(&mut self, slot: usize, welcome: &Welcome) {
+        if self.flow.testing()
+            && let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud
+        {
+            hud.toast(ToastKind::Info, None, "Test play: Escape goes back to the editor");
+        }
+        if let Some(map) = &self.hosting
+            && welcome.host == Some(welcome.you)
+            && !welcome.settings.custom_maps.contains(map)
+        {
+            let mut settings = welcome.settings.clone();
+            settings.custom_maps = vec![(**map).clone()];
+            settings.maps.clear();
+            self.send(slot, Some(ClientMsg::SetSettings(settings)));
+        }
+    }
+
     /// `--screen`
     fn open_requested_page(&mut self) {
         match self.screen.take() {
@@ -1451,6 +1565,20 @@ impl GameRoot {
         match image.map(|i| i.save_png(path)) {
             Some(Error::OK) => godot_print!("screenshot saved to {path}"),
             other => godot_error!("screenshot failed: {other:?}"),
+        }
+    }
+}
+
+/// Where the maps of the player are.
+fn maps_dir(args: &Args) -> std::path::PathBuf {
+    match &args.maps_dir {
+        Some(dir) => dir.into(),
+        None if args.automated() => {
+            std::env::temp_dir().join(format!("tumblefire-maps-{}", std::process::id()))
+        }
+        None => {
+            let dir = ProjectSettings::singleton().globalize_path("user://maps");
+            dir.to_string().into()
         }
     }
 }
