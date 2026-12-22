@@ -5,9 +5,12 @@ use crate::arena::terrain::Piece;
 use godot::builtin::{Color, Vector2};
 
 const CAPACITY: usize = 70;
+/// Soot is translucent and adds up, so a piece only carries this much of it.
+const SOOT_PER_PIECE: usize = 3;
 
 struct Stain {
     piece: usize,
+    soot: bool,
     /// In the piece's local pixels, so that it moves along.
     mesh: Brush,
 }
@@ -49,7 +52,7 @@ impl Stains {
             }
         }
         let dark = darker(color, 0.5);
-        self.add(pieces, piece, |out| {
+        self.add(pieces, piece, false, |out| {
             for (a, z, r) in &parts {
                 out.push((capsule(*a, *z, r + 2.6), dark));
             }
@@ -62,7 +65,7 @@ impl Stains {
     pub fn soot(&mut self, pieces: &[Piece], at: Vector2, radius: f32) {
         let c = Color::from_rgba(0.03, 0.02, 0.05, 0.22);
         for i in 0..pieces.len() {
-            self.add(pieces, i, |out| {
+            self.add(pieces, i, true, |out| {
                 out.extend([1.0, 0.74, 0.45].map(|k| (circle_points(at, radius * k), c)));
             });
         }
@@ -73,6 +76,7 @@ impl Stains {
         &mut self,
         pieces: &[Piece],
         piece: usize,
+        soot: bool,
         shapes: impl Fn(&mut Vec<(Vec<Vector2>, Color)>),
     ) {
         let Some(p) = pieces.get(piece) else { return };
@@ -88,10 +92,15 @@ impl Stains {
         if mesh.indices.is_empty() {
             return;
         }
+        let mut old = (0..self.stains.len())
+            .filter(|&i| self.stains[i].soot && self.stains[i].piece == piece);
+        if soot && let (Some(first), true) = (old.next(), old.count() + 1 >= SOOT_PER_PIECE) {
+            self.stains.remove(first);
+        }
         if self.stains.len() >= CAPACITY {
             self.stains.remove(0);
         }
-        self.stains.push(Stain { piece, mesh });
+        self.stains.push(Stain { piece, soot, mesh });
     }
 
     pub fn paint(&self, pieces: &[Piece], b: &mut Brush) {
@@ -122,5 +131,15 @@ mod tests {
         stains.paint(&terrain.pieces, &mut b);
         assert!(!b.points.is_empty());
         assert!(b.points.iter().all(|p| p.x > 3.0 && p.x < 117.0 && p.y > -27.0 && p.y < 27.0));
+    }
+
+    #[test]
+    fn soot_does_not_pile_up() {
+        let map =
+            MapDef { statics: vec![StaticDef::block(0.0, 0.0, 2.0, 1.0)], ..Default::default() };
+        let terrain = Terrain::new(&map);
+        let mut stains = Stains::default();
+        (0..9).for_each(|_| stains.soot(&terrain.pieces, v2(0.0, 0.0), 40.0));
+        assert_eq!(stains.stains.len(), SOOT_PER_PIECE);
     }
 }
