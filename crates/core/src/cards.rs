@@ -585,7 +585,7 @@ pub static CARDS: &[CardDef] = cards! {
     76 Common "Tow Rope", "rope", 0xd9b26f, x 2;
         "Attached to the nearest mistake.";
         [+ "Pulse reels you in to the nearest ally or loose thing", + "-20% pulse cooldown"];
-        |s| { s.pulse_tow += 17.0; s.pulse_cooldown *= 0.8; }
+        |s| { s.pulse_tow += 14.0; s.pulse_cooldown *= 0.8; }
     77 Uncommon "Campfire Stories", "campfire", 0xffa04d, x 2;
         "And then the crate said: I AM the floor.";
         [+ "Regain 2.5 health per second, always", + "Allies within 4 m get three times that"];
@@ -652,8 +652,8 @@ pub static CARDS: &[CardDef] = cards! {
         |s| { s.gamble += 1.4; }
     91 Rare "Self-Checkout", "cart", 0xff6b6b, x 2;
         "Unexpected organ in the bagging area.";
-        [+ "+60% damage", - "Every shot costs you 3 health"];
-        |s| { s.damage *= 1.6; s.toll += 3.0; }
+        [+ "+80% damage", - "Every shot costs you 3 health"];
+        |s| { s.damage *= 1.8; s.toll += 3.0; }
 
     // ---- tricks ----
     92 Uncommon "Drum Solo", "drum", 0xe86f9e, x 1;
@@ -672,18 +672,18 @@ pub static CARDS: &[CardDef] = cards! {
         "Free hugs. No refunds.";
         [+ "Touching somebody does 18 damage", + "+15% health"];
         |s| { s.prickle += 18.0; s.max_hp *= 1.15; }
-    96 Common "Late Bloomer", "flower", 0xff8fd8, x 2;
+    96 Common "Late Bloomer", "flower", 0xff8fd8, x 1;
         "Give it a minute. Then duck.";
-        [+ "+35% damage", + "Bullets keep speeding up", - "-50% bullet speed"];
-        |s| { s.damage *= 1.35; s.accelerate += 1.6; s.bullet_speed *= 0.5; }
+        [+ "+50% damage", + "Bullets keep speeding up", - "-35% bullet speed"];
+        |s| { s.damage *= 1.5; s.accelerate += 1.6; s.bullet_speed *= 0.65; }
     97 Common "Opening Act", "curtain", 0xd94f5c, x 2;
         "The rest of the show is just reloading.";
         [+ "+90% damage for the first bullet in the magazine"];
         |s| { s.first_shot += 0.9; }
     98 Uncommon "Cold Shoulder", "penguin", 0x9fe8ff, x 2;
         "It is not you. It is also you.";
-        [+ "Pulse slows whoever it hits by 45%", + "+20% pulse size"];
-        |s| { s.pulse_chill += 0.45; s.pulse_radius *= 1.2; }
+        [+ "Pulse slows whoever it hits by 35%", + "+20% pulse size"];
+        |s| { s.pulse_chill += 0.35; s.pulse_radius *= 1.2; }
     99 Uncommon "Wet Soap", "soap", 0xbfe6ff, x 2;
         "Clean getaway. Very clean.";
         [+ "15% of bullets slide right off you"];

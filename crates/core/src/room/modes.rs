@@ -323,9 +323,21 @@ impl Room {
         let states = self.sim.prop_states();
         let defs = self.sim.props();
         let props = || states.iter().filter_map(|s| Some((*s, &*defs.get(&s.id)?.def)));
-        // Hazards move.
+        // Hazards move. Half of the time all doors are open and all blocks broken, so that the hill
+        // is on neither.
+        let plates = map.def.plates.iter().enumerate();
+        let open: Vec<PlateState> =
+            plates.map(|(i, p)| PlateState { index: i as u8, down: 60, open: p.whole() }).collect();
+        let blocks = map.def.statics.iter().enumerate().filter(|(_, s)| s.brick.is_some());
+        let broken: Vec<BrickState> =
+            blocks.map(|(i, _)| BrickState { index: i as u16, hp: 0.0.into(), ticks: 0 }).collect();
         let arenas: Vec<Arena> = (0..12)
-            .map(|i| Arena::new(map, map.started + i * 45, 0.0, &[], &[], props()))
+            .map(|i| {
+                let arena = Arena::new(map, map.started + i * 45, 0.0, &[], &[], props());
+                let (open, broken) =
+                    if i % 2 == 1 { (&open[..], &broken[..]) } else { (&[][..], &[][..]) };
+                arena.with_state(&[], open, broken)
+            })
             .collect();
         let spots = hill_spots(&arenas, HILL_HALF);
         let best = spots.iter().map(|s| s.1).fold(f32::MIN, f32::max);

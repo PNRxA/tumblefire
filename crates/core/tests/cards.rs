@@ -60,7 +60,8 @@ fn cards_tell_the_truth() {
                 "damage per bounce" => (1.0, 1.0 + s.bounce_damage),
                 "damage per metre flown (max +150%)" => (1.0, 1.0 + s.distance_damage),
                 // Those that depend on something are checked with the prose.
-                what if what.starts_with("damage for ")
+                what if what.starts_with("of bullets ")
+                    || what.starts_with("damage for ")
                     || what.starts_with("damage to ")
                     || what.starts_with("damage from ") =>
                 {
@@ -126,7 +127,7 @@ fn prose_tells_the_truth() {
         ("Sticky Note", "25% more", |s| s.mark * 100.0),
         ("Cactus Hug", "18 damage", |s| s.prickle),
         ("Opening Act", "+90% damage", |s| s.first_shot * 100.0),
-        ("Cold Shoulder", "45%", |s| s.pulse_chill * 100.0),
+        ("Cold Shoulder", "35%", |s| s.pulse_chill * 100.0),
         ("Wet Soap", "15% of", |s| s.slippery * 100.0),
         ("Old Score", "+45% damage", |s| s.grudge * 100.0),
         ("Low Blow", "+50% damage", |s| s.finisher * 100.0),

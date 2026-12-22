@@ -611,6 +611,7 @@ fn predictable(event: &GameEvent, me: PlayerId) -> bool {
         | GameEvent::ShotFired { id, .. }
         | GameEvent::DryFire { id }
         | GameEvent::BouncePadUsed { id: Some(id), .. }
+        | GameEvent::CannonFired { id: Some(id), .. }
         | GameEvent::Teleported { id: Some(id), .. } => id == me,
         _ => false,
     }

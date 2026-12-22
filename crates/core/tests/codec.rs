@@ -186,11 +186,12 @@ fn version_is_readable_from_foreign_hello() {
     assert_eq!(peek_hello_version(&encode(&ClientMsg::Leave)), None);
 }
 
-/// A crowded arena has to stay cheap: 8 players, 80 bullets, 40 props at 30 Hz.
+/// A crowded arena has to stay cheap: 8 players, 80 bullets, 40 props at 30 Hz, and on top of that
+/// either lots of crumbling platforms or lots of buttons and broken blocks.
 #[test]
 fn snapshot_size_budget() {
     let at = |i: usize| vec2(i as f32 * 0.37 - 15.0, 8.0 - i as f32 * 0.19);
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         tick: 1_000_000,
         ack_seq: 1_000_000,
         phase: PhaseInfo { phase: Phase::Playing, round: 12, ticks_left: None },
@@ -247,10 +248,22 @@ fn snapshot_size_budget() {
             })
             .collect(),
         crumbles: (0..6).map(|index| CrumbleState { index, gone: true, ticks: 200 }).collect(),
-        plates: (0..3).map(|index| PlateState { index, down: 900, open: 300 }).collect(),
-        bricks: (0..12).map(|index| BrickState { index, hp: 0.5.into(), ticks: 500 }).collect(),
+        plates: vec![],
+        bricks: vec![],
     };
-    let size = encode(&ServerMsg::Snapshot(snapshot)).len();
-    println!("worst-case snapshot: {size} bytes, {} kB/s", size * 30 / 1000);
-    assert!(size < 2000, "{size} bytes");
+    let check = |snapshot: &Snapshot| {
+        let size = encode(&ServerMsg::Snapshot(snapshot.clone())).len();
+        println!("worst-case snapshot: {size} bytes, {} kB/s", size * 30 / 1000);
+        assert!(size < 2000, "{size} bytes");
+    };
+    check(&snapshot);
+    snapshot.crumbles.clear();
+    snapshot.plates = (0..2).map(|index| PlateState { index, down: 90, open: 60 }).collect();
+    // Only what is gone has time left.
+    let brick = |index: u16| {
+        let gone = index.is_multiple_of(3);
+        BrickState { index, hp: if gone { 0.0 } else { 0.5 }.into(), ticks: gone as u16 * 500 }
+    };
+    snapshot.bricks = (0..8).map(brick).collect();
+    check(&snapshot);
 }

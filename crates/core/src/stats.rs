@@ -431,7 +431,7 @@ impl Stats {
         fix(&mut self.accelerate, 0.0, 4.0);
         fix(&mut self.lift, 0.0, 16.0);
         self.fumble = self.fumble.min(4);
-        fix(&mut self.wreck, 0.2, 8.0);
+        fix(&mut self.wreck, 0.2, 10.0);
         fix(&mut self.arc, 0.0, 1.0);
         fix(&mut self.mark, 0.0, 0.8);
         fix(&mut self.grudge, 0.0, 2.0);
@@ -448,7 +448,7 @@ impl Stats {
         fix(&mut self.decoy, 0.0, 120.0);
         fix(&mut self.pulse_heal, 0.0, 40.0);
         fix(&mut self.pulse_shield, 0.0, 80.0);
-        fix(&mut self.pulse_tow, 0.0, 26.0);
+        fix(&mut self.pulse_tow, 0.0, 28.0);
         fix(&mut self.pulse_chill, 0.0, 0.7);
 
         let looks = [

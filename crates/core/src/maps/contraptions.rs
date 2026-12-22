@@ -54,9 +54,9 @@ pub fn sugar_rush() -> MapDef {
     m.fixed_pair(drop.surface(Surface::Rubber));
     m.fixed(slab(0.0, -5.0, 3.0, 0.5));
     m.prop_pair(crate_on(-6.6, 6.8, 1.1));
-    m.prop_pair(crate_on(-6.4, -2.9, 0.9));
+    m.prop_pair(crate_on(-5.6, -2.9, 0.9));
     m.prop_pair(barrel_on(-12.0, 6.8, PropKind::ExplosiveBarrel));
-    m.spawn_pairs(&[(-1.5, 6.1), (-7.6, 6.1), (-11.0, 6.1), (-9.6, -0.1), (-0.6, 0.6)]);
+    m.spawn_pairs(&[(-1.5, 6.1), (-7.9, 6.1), (-11.0, 6.1), (-7.4, -3.6), (-0.6, 0.6)]);
     m.finish()
 }
 
@@ -79,7 +79,7 @@ pub fn spore_score() -> MapDef {
     m.pad_pair(-6.2, 10.2, 1.8, 0.0, vec2(-1.5, -21.0));
     m.prop_pair(crate_on(-3.4, 10.2, 1.0));
     m.prop(crate_on(0.0, 4.6, 0.9));
-    m.prop_pair(barrel_on(-8.8, 3.2, PropKind::Barrel));
+    m.prop_pair(barrel_on(-9.4, 3.2, PropKind::Barrel));
     m.spawn_pairs(&[
         (-4.6, 9.5),
         (-6.4, 6.3),
@@ -103,7 +103,7 @@ pub fn toy_soldiers() -> MapDef {
     m.fixed(slab(0.0, 0.8, 4.0, 0.6));
     m.prop_pair(crate_on(-9.4, 4.4, 1.0));
     m.prop(crate_on(0.0, 6.4, 1.2));
-    m.spawn_pairs(&[(-1.7, 5.7), (-12.0, 1.7), (-7.6, 0.7), (-10.8, 3.7), (-1.2, 0.1)]);
+    m.spawn_pairs(&[(-1.7, 5.7), (-12.0, 1.7), (-7.6, 0.7), (-6.0, 4.5), (-1.2, 0.1)]);
     m.finish()
 }
 
@@ -144,8 +144,8 @@ pub fn polar_opposites() -> MapDef {
     };
     m.prop_pair(ball(-6.6));
     m.prop_pair(barrel_on(-4.4, 5.6, PropKind::Barrel));
-    m.prop_pair(crate_on(-13.2, 3.6, 0.9));
-    m.spawn_pairs(&[(-1.0, 4.9), (-3.2, 4.9), (-8.0, 4.9), (-12.0, 2.9), (-0.9, 1.1)]);
+    m.prop(crate_on(0.0, 1.8, 0.9));
+    m.spawn_pairs(&[(-1.0, 4.9), (-3.2, 4.9), (-13.7, 2.9), (-12.2, 2.9), (-1.1, 1.1)]);
     m.finish()
 }
 
