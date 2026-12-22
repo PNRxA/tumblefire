@@ -470,13 +470,17 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || serve(listener.accept().unwrap().0));
+        let start = Instant::now();
         let mut remote = Remote::connect(url, hello());
         assert!(matches!(
             wait(&mut remote),
             NetEvent::Message(ServerMsg::Error { message, .. })
                 if message == PROTOCOL_VERSION.to_string()
         ));
-        assert!(matches!(wait(&mut remote), NetEvent::Latency(ms) if ms < 1000.0));
+        let NetEvent::Latency(ms) = wait(&mut remote) else { panic!("no latency") };
+        // However slow this machine is. The ping carries whole milliseconds.
+        let most = start.elapsed().as_secs_f32() * 1000.0 + 1.0;
+        assert!((0.0..=most).contains(&ms), "{ms} of {most} ms");
         drop(remote);
         server.join().unwrap();
     }

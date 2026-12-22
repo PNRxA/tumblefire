@@ -1,4 +1,8 @@
 //! A real server on a real socket.
+//!
+//! Except for the first test, the clock is not real: it stands still while anybody has something to
+//! do, and jumps to the next deadline when nobody has. So it makes no difference how busy the
+//! machine is, and nobody has to wait.
 
 use futures_util::SinkExt;
 use std::time::Duration;
@@ -25,18 +29,43 @@ async fn start_server_with(settings: ServerConfig) -> String {
     url
 }
 
+/// Like the real client, shows signs of life meanwhile. The server lets go of those who say nothing
+/// for 15 seconds, which can be less than it takes until something happens in a match.
 async fn wait_for<T>(
     client: &mut HeadlessClient,
     mut pick: impl FnMut(&ServerMsg) -> Option<T>,
 ) -> T {
+    let mut last_words = None;
     let search = async {
+        let mut alive = interval(Duration::from_secs(2));
         loop {
-            if let Some(found) = pick(&client.recv().await.unwrap()) {
-                return found;
+            tokio::select! {
+                msg = client.recv() => {
+                    let msg = msg.unwrap_or_else(|e| panic!("{e}, after {last_words:?}"));
+                    if let Some(found) = pick(&msg) {
+                        return found;
+                    }
+                    if let ServerMsg::Error { .. } = msg {
+                        last_words = Some(msg);
+                    }
+                }
+                // If that fails, the other branch says why.
+                _ = alive.tick() => drop(client.send(&ClientMsg::Ping { time: 0 }).await),
             }
         }
     };
-    timeout(Duration::from_secs(15), search).await.expect("message never came")
+    timeout(Duration::from_secs(60), search).await.expect("message never came")
+}
+
+/// Stays connected and does nothing.
+async fn stay(mut client: HeadlessClient) {
+    let mut alive = interval(Duration::from_secs(2));
+    loop {
+        tokio::select! {
+            msg = client.recv() => if msg.is_err() { return },
+            _ = alive.tick() => drop(client.send(&ClientMsg::Ping { time: 0 }).await),
+        }
+    }
 }
 
 fn event(msg: &ServerMsg, matches: impl Fn(&GameEvent) -> bool) -> Option<()> {
@@ -60,7 +89,8 @@ async fn two_players_share_a_room() {
     // (Not in the countdown, which is about to start.)
     let playing =
         |e: &GameEvent| matches!(e, GameEvent::PhaseChanged(p) if p.phase == Phase::Playing);
-    wait_for(&mut b, |m| event(m, playing)).await;
+    // Both wait, as nobody may be silent for long.
+    tokio::join!(wait_for(&mut a, |m| event(m, playing)), wait_for(&mut b, |m| event(m, playing)));
     let input = InputFrame::new(1, 0.0, vec2(0.0, -20.0), Buttons::FIRE);
     b.send(&ClientMsg::Input(input)).await.unwrap();
     wait_for(&mut b, |m| matches!(m, ServerMsg::Snapshot(s) if s.ack_seq == 1).then_some(())).await;
@@ -74,7 +104,7 @@ async fn two_players_share_a_room() {
     wait_for(&mut a, |m| event(m, |e| *e == GameEvent::PlayerLeft { id: b_id })).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rooms_by_code() {
     let url = start_server().await;
     let private = RoomSelector::Create { private: true };
@@ -92,7 +122,7 @@ async fn rooms_by_code() {
     assert!(missing.is_err_and(|e| e.to_string().contains("RoomNotFound")));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn quick_play_overflows_into_a_second_room() {
     let url = start_server().await;
     let mut clients = vec![];
@@ -105,7 +135,7 @@ async fn quick_play_overflows_into_a_second_room() {
     assert_ne!(code(0), code(8));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn bad_first_messages_are_explained() {
     let url = start_server().await;
     let hello = Hello {
@@ -125,7 +155,7 @@ async fn bad_first_messages_are_explained() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn garbage_and_floods_end_the_connection() {
     let url = start_server().await;
     let mut witness = HeadlessClient::join(&url, "W", RoomSelector::Quick).await.unwrap();
@@ -163,7 +193,7 @@ async fn garbage_and_floods_end_the_connection() {
     wait_for(&mut witness, |m| matches!(m, ServerMsg::Pong { time: 7, .. }).then_some(())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn chatter_is_rate_limited() {
     let url = start_server().await;
     let mut c = HeadlessClient::join(&url, "C", RoomSelector::Quick).await.unwrap();
@@ -182,7 +212,7 @@ async fn chatter_is_rate_limited() {
     assert!((20..50).contains(&renames), "{renames}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn limits_on_rooms_and_connections() {
     let settings =
         ServerConfig { bot_fill: 0, max_rooms: 1, max_connections: 3, ..Default::default() };
@@ -199,7 +229,7 @@ async fn limits_on_rooms_and_connections() {
     assert!(HeadlessClient::join(&url, "C", RoomSelector::Quick).await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_says_goodbye() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -269,7 +299,7 @@ fn short_rounds() -> Timing {
 }
 
 /// Four players dropping in and out of one room, through several short rounds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drop_in_and_out_of_a_running_match() {
     let timing = short_rounds();
     let settings = ServerConfig { bot_fill: 2, points_to_win: 2, timing, ..Default::default() };
@@ -293,7 +323,7 @@ async fn drop_in_and_out_of_a_running_match() {
     assert!(phases.contains(&Phase::CardPick) && phases.contains(&Phase::MatchEnd), "{phases:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn silence_means_a_dead_link() {
     let url = start_server().await;
     let mut c = HeadlessClient::join(&url, "Mute", RoomSelector::Quick).await.unwrap();
@@ -308,6 +338,19 @@ async fn silence_means_a_dead_link() {
     assert_eq!(code, ErrorCode::Kicked);
 }
 
+/// Whoever only watches what happens still says something now and then.
+#[tokio::test(start_paused = true)]
+async fn patience_is_not_silence() {
+    let url = start_server().await;
+    let mut c = HeadlessClient::join(&url, "Calm", RoomSelector::Quick).await.unwrap();
+    let start = c.welcome.tick;
+    let later = |m: &ServerMsg| match m {
+        ServerMsg::Snapshot(s) => (s.tick > start + 50 * tumblefire_core::TICK_RATE).then_some(()),
+        _ => None,
+    };
+    wait_for(&mut c, later).await;
+}
+
 async fn come_back(url: &str, was: &Welcome) -> HeadlessClient {
     let room = RoomSelector::Code(was.room.code.clone());
     HeadlessClient::join_as(url, "Back", room, Some(was.rejoin)).await.unwrap()
@@ -317,7 +360,7 @@ fn phase_is(phase: Phase) -> impl FnMut(&ServerMsg) -> Option<()> {
     move |m| event(m, |e| matches!(e, GameEvent::PhaseChanged(p) if p.phase == phase))
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn coming_back_is_not_a_second_life() {
     let settings = ServerConfig {
         bot_fill: 4,
@@ -326,7 +369,7 @@ async fn coming_back_is_not_a_second_life() {
         ..Default::default()
     };
     let url = start_server_with(settings).await;
-    let _witness = HeadlessClient::join(&url, "Witness", RoomSelector::Quick).await.unwrap();
+    tokio::spawn(stay(HeadlessClient::join(&url, "Witness", RoomSelector::Quick).await.unwrap()));
     let mut me = HeadlessClient::join(&url, "Me", RoomSelector::Quick).await.unwrap();
     let id = me.welcome.you;
     // Until there is something to lose, and a round to miss.
@@ -381,7 +424,7 @@ async fn coming_back_is_not_a_second_life() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_abandoned_room_waits_for_its_players() {
     let grace = Timing { rejoin_grace: 18.0, ..short_rounds() };
     let settings = ServerConfig { timing: grace, ..Default::default() };
@@ -437,7 +480,7 @@ fn refused<T: std::fmt::Debug>(result: Result<T, ServerMsg>) -> (ErrorCode, Stri
 
 const PRIVATE: RoomSelector = RoomSelector::Create { private: true };
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pings_have_their_limits() {
     let url = start_server().await;
     // Before hello as well as after.
@@ -455,7 +498,7 @@ async fn pings_have_their_limits() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn abandoned_rooms_make_room() {
     let settings = ServerConfig { max_rooms: 3, ..Default::default() };
     let url = start_server_with(settings).await;
@@ -471,7 +514,7 @@ async fn abandoned_rooms_make_room() {
     wait_for(&mut kept, |m| matches!(m, ServerMsg::Pong { .. }).then_some(())).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_address_cannot_have_everything() {
     let settings = ServerConfig {
         trust_proxy: true,
@@ -526,7 +569,7 @@ async fn one_address_cannot_have_everything() {
 }
 
 /// After a stall, everything arrives at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_input_is_not_a_flood() {
     let url = start_server().await;
     let mut c = HeadlessClient::join(&url, "Late", RoomSelector::Quick).await.unwrap();
@@ -556,7 +599,7 @@ fn bad_request(m: &ServerMsg) -> Option<String> {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn looking_around_first() {
     let url = start_server().await;
     assert!(HeadlessClient::list(&url).await.unwrap().is_empty());
@@ -596,7 +639,7 @@ async fn looking_around_first() {
     assert!(HeadlessClient::list(&url).await.unwrap().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hosts_bring_maps() {
     let url = start_server().await;
     let mut host = HeadlessClient::join(&url, "Host", PRIVATE).await.unwrap();
@@ -634,7 +677,7 @@ async fn hosts_bring_maps() {
     timeout(Duration::from_secs(5), ended).await.expect("still connected");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn removed_people_stay_out() {
     let url = start_server().await;
     let mut host = HeadlessClient::join(&url, "Host", PRIVATE).await.unwrap();

@@ -55,6 +55,7 @@ idle machine after changing something in the simulation or the prediction:
 
 ```sh
 TIMED=1 cargo test --release -p tumblefire-core --test perf --test cards -- --nocapture --test-threads 1
+TIMED=1 cargo test --release -p tumblefire-core --lib trials_count -- --nocapture
 TIMED=1 cargo test --release -p tumblefire-client every_map_is_fine -- --nocapture
 ```
 

@@ -10,7 +10,6 @@ use crate::{MAX_PLAYERS, Vec2, ticks};
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Duration, Instant};
 
 /// Limits on maps that are not built in.
 pub mod limits {
@@ -83,9 +82,11 @@ use limits::*;
 const OVERHANG: f32 = 6.0;
 /// Room a blob needs around a spawn point.
 const SPAWN_RADIUS: f32 = 0.48;
-/// Simulated time of the trial run, and the most it may take per tick on average.
+/// Simulated time of the trial run, and the most work a tick may be on average, as counted by
+/// [`Sim::workload`]. Not a time, or it would depend on how busy the server is whether a map is
+/// good. A thousand things take a server about 2 ms.
 const TRIAL_TICKS: u32 = ticks(6.0);
-const TRIAL_BUDGET: Duration = Duration::from_millis(4);
+const TRIAL_WORK: usize = 2000;
 
 /// What an error is about, so that an editor can point at it. Indices are into the lists of
 /// [`MapDef`].
@@ -580,17 +581,20 @@ fn spawns(def: &MapDef, sound: bool, found: &mut Findings) -> Option<()> {
 }
 
 /// [`validate`], followed by a trial run: nobody dies right after spawning, everything stays
-/// finite and bounded while eight blobs run amok, and it does not take too long. Takes about a
-/// tenth of a second, and a second and a half at worst.
+/// finite and bounded while eight blobs run amok, and it is not too much work. Takes about a tenth
+/// of a second, and a second and a half at worst. The answer for a map is always the same.
 pub fn validate_fully(def: &MapDef) -> Result<(), MapError> {
     validate(def)?;
-    catch_unwind(AssertUnwindSafe(|| trial(def))).unwrap_or_else(|_| {
-        let problem = "the physics cannot handle this map".into();
-        Err(MapError { part: MapPart::Map, problem })
-    })
+    catch_unwind(AssertUnwindSafe(|| trial(def, TRIAL_WORK))).map(|r| r.map(|_| ())).unwrap_or_else(
+        |_| {
+            let problem = "the physics cannot handle this map".into();
+            Err(MapError { part: MapPart::Map, problem })
+        },
+    )
 }
 
-fn trial(def: &MapDef) -> Result<(), MapError> {
+/// Returns how much work it was per tick, which must not be more than `limit`.
+fn trial(def: &MapDef, limit: usize) -> Result<usize, MapError> {
     let error = |part, problem: &str| Err(MapError { part, problem: problem.into() });
     // One blob per spawn point, doing nothing.
     let mut sim = Sim::new(def.clone(), 1);
@@ -608,7 +612,7 @@ fn trial(def: &MapDef) -> Result<(), MapError> {
     for id in 0..MAX_PLAYERS as PlayerId {
         sim.add_blob(id, Stats::default());
     }
-    let start = Instant::now();
+    let mut work = 0;
     for tick in 1..=TRIAL_TICKS {
         for id in 0..MAX_PLAYERS as u32 {
             let phase = tick / 25 + id * 5;
@@ -634,16 +638,43 @@ fn trial(def: &MapDef) -> Result<(), MapError> {
         if !blobs || !sim.props().keys().all(|&id| sane(sim.prop_pos(id))) {
             return error(MapPart::Map, "things fly apart in this map");
         }
-        if start.elapsed() > TRIAL_BUDGET * TRIAL_TICKS {
+        work += sim.workload();
+        if work > limit * TRIAL_TICKS as usize {
             return error(MapPart::Map, "the map is too much work for the physics");
         }
     }
-    Ok(())
+    Ok(work / TRIAL_TICKS as usize)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    /// With `TIMED=1` in the environment, on an idle machine, it has to be quick as well.
+    #[test]
+    fn trials_count_work_and_not_time() {
+        for map in crate::maps::all() {
+            let start = Instant::now();
+            let work = trial(&map, TRIAL_WORK).unwrap();
+            let millis = start.elapsed().as_millis();
+            println!("{}: {work} things per tick, {millis} ms", map.name);
+            assert!(work > 10 && work < TRIAL_WORK / 10, "{}: {work} things per tick", map.name);
+            if std::env::var_os("TIMED").is_some() {
+                assert!(millis < 1500, "{}: {millis} ms", map.name);
+            }
+        }
+    }
+
+    #[test]
+    fn too_much_work_is_refused() {
+        let maps = crate::maps::all();
+        let map = maps.iter().find(|m| m.name == "Cold Storage").expect("full of things");
+        let work = trial(map, usize::MAX / 1000).unwrap();
+        assert_eq!(trial(map, work + 1), Ok(work));
+        let why = trial(map, work - 1).unwrap_err();
+        assert!(why.problem.contains("too much work"), "{why:?}");
+    }
 
     #[test]
     fn all_problems_are_listed() {
