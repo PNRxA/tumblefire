@@ -111,7 +111,7 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32) {
             .colors(g.pick(&[rgb(0xffd45e), rgb(0xff9a2e)]), rgb(0xe0402a))
             .forces(0.0, 3.0)
     });
-    ps.add(Particle::new(Kind::Dot, at).size(r * 0.75, r * 0.2).life(0.13).color(rgb(0xfffbe6)));
+    ps.add(Particle::new(Kind::Dot, at).size(r * 0.6, r * 0.2).life(0.13).color(rgb(0xfffbe6)));
     ps.add(Particle::new(Kind::Ring, at).size(r * 0.35, r * 1.3).life(0.34).color(rgb(0xfff1cf)));
     ps.add(
         Particle::new(Kind::GlowRing, at).size(r * 0.3, r * 1.7).life(0.42).color(rgb(0xff8a3d)),
