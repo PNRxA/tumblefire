@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Template for Unraid; see "Running on Unraid" in docs/server.md.
+
+  DOCKERHUB_NAMESPACE is a placeholder, in Repository and Registry. Replace it once with the Docker
+  Hub account, so that Repository says the same as the variable DOCKERHUB_REPOSITORY that releases
+  use (docs/releasing.md). ghcr.io/pnrxa/tumblefire-server works as the Repository, too.
+-->
+<Container version="2">
+  <Name>tumblefire-server</Name>
+  <Repository>DOCKERHUB_NAMESPACE/tumblefire-server:latest</Repository>
+  <Registry>https://hub.docker.com/r/DOCKERHUB_NAMESPACE/tumblefire-server</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/PNRxA/tumblefire/issues</Support>
+  <Project>https://github.com/PNRxA/tumblefire</Project>
+  <ReadMe>https://github.com/PNRxA/tumblefire/blob/main/docs/server.md</ReadMe>
+  <Overview>Dedicated server for Tumblefire, a multiplayer arena shooter. Players enter ws://YOUR-SERVER-IP:7777 as the server in the game's settings. The server and the game should be of the same version. It keeps no data, so there are no paths to set up, and it has no web page: everything is configured with the settings below.</Overview>
+  <Category>GameServers:</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/PNRxA/tumblefire/main/unraid/tumblefire-server.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/PNRxA/tumblefire/main/godot/assets/brand/icon.png</Icon>
+  <Config Name="Game port" Target="7777" Default="7777" Mode="tcp" Description="The port that players connect to. Change only this side; inside the container it is always 7777." Type="Port" Display="always" Required="true" Mask="false">7777</Config>
+  <Config Name="Bots" Target="TUMBLEFIRE_BOT_FILL" Default="3" Mode="" Description="Bots top new rooms up to this many players: 0 (no bots) to 7." Type="Variable" Display="always" Required="true" Mask="false">3</Config>
+  <Config Name="Points to win" Target="TUMBLEFIRE_POINTS_TO_WIN" Default="5" Mode="" Description="Round wins that win a match: 1 to 15. The host of a room can change it there." Type="Variable" Display="always" Required="true" Mask="false">5</Config>
+  <Config Name="Max rooms" Target="TUMBLEFIRE_MAX_ROOMS" Default="200" Mode="" Description="Upper limit on simultaneous rooms." Type="Variable" Display="advanced" Required="true" Mask="false">200</Config>
+  <Config Name="Max connections" Target="TUMBLEFIRE_MAX_CONNECTIONS" Default="2000" Mode="" Description="Upper limit on simultaneous connections." Type="Variable" Display="advanced" Required="true" Mask="false">2000</Config>
+  <Config Name="Max connections per address" Target="TUMBLEFIRE_MAX_CONNECTIONS_PER_ADDRESS" Default="64" Mode="" Description="Upper limit on simultaneous connections from one address. Addresses of private networks are not counted." Type="Variable" Display="advanced" Required="true" Mask="false">64</Config>
+  <Config Name="Trust proxy" Target="TUMBLEFIRE_TRUST_PROXY" Default="false|true" Mode="" Description="Take players' addresses from the X-Forwarded-For header. Set to true only if everybody has to go through a reverse proxy that sets it." Type="Variable" Display="advanced" Required="true" Mask="false">false</Config>
+  <Config Name="Log filter" Target="RUST_LOG" Default="tumblefire_server=info" Mode="" Description="tumblefire_server=debug logs more, tumblefire_server=warn less." Type="Variable" Display="advanced" Required="true" Mask="false">tumblefire_server=info</Config>
+</Container>

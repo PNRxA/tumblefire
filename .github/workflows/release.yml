@@ -304,12 +304,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
-      - run: docker build -t "$IMAGE" .
+      # Without provenance the image is a plain manifest, not an index with an "unknown" platform.
+      - run: docker build --provenance=false --build-arg VERSION="${{ needs.plan.outputs.version }}" -t "$IMAGE" .
       - name: Try it
         run: |
           docker run --rm "$IMAGE" --version | tee version.txt
           grep -F " ${{ needs.plan.outputs.version }}" version.txt
-          docker run -d --name server -p 7777:7777 "$IMAGE"
+          # Any user will do (99:100 is Unraid's), and it writes nothing.
+          docker run -d --name server --user 99:100 --read-only -p 7777:7777 "$IMAGE"
           sleep 2
           # A websocket handshake; the connection then stays open until curl gives up.
           curl -si --max-time 3 -H "Connection: Upgrade" -H "Upgrade: websocket" \
@@ -317,6 +319,7 @@ jobs:
             http://127.0.0.1:7777/ | tee answer.txt || true
           docker logs server
           docker stop server
+          test "$(docker inspect --format '{{.State.ExitCode}}' server)" -eq 0
           grep -q "101 Switching Protocols" answer.txt
       - run: docker save "$IMAGE" | gzip > server-image.tar.gz
       - uses: actions/upload-artifact@v7
@@ -371,17 +374,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/pnrxa/tumblefire-server
       TAGS: ${{ needs.plan.outputs.image_tags }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: server-image.tar.gz
           skip-decompress: true
       - run: docker load --input server-image.tar.gz
       - name: Push it
+        id: push
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -392,6 +400,53 @@ jobs:
             docker push "$IMAGE:$tag"
             echo "- \`$IMAGE:$tag\`" >> "$GITHUB_STEP_SUMMARY"
           done
+          digest="$(docker buildx imagetools inspect "$IMAGE:${TAGS%% *}" --format '{{.Manifest.Digest}}')"
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+      - name: Is it public?
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: scripts/release.sh check-public "$IMAGE" "${TAGS%% *}"
+
+  # The same image on Docker Hub, if the repository has the settings for it (docs/releasing.md).
+  # A job of its own, so that it can fail and be repeated without touching the rest. The only one
+  # that sees these secrets, and never in a fork.
+  publish-dockerhub:
+    needs: [plan, publish-image]
+    # A trial checks the settings even if the game has failed its tests.
+    if: >-
+      ${{ !cancelled() && github.repository == 'PNRxA/tumblefire' &&
+      (github.ref_type != 'tag' || needs.publish-image.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the settings (trial)
+        if: github.ref_type != 'tag'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+        run: scripts/release.sh dockerhub-check
+      - name: Copy the image
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          IMAGE: ghcr.io/pnrxa/tumblefire-server
+          DIGEST: ${{ needs.publish-image.outputs.digest }}
+          TAGS: ${{ needs.plan.outputs.image_tags }}
+        run: |
+          # To read the image, which may still be private.
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          read -ra tags <<< "$TAGS"
+          scripts/release.sh dockerhub "$IMAGE" "$DIGEST" "${tags[@]}"
 
   # A published release without downloads should not go unexplained.
   failed:
