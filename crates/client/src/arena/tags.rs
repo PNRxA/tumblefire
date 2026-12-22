@@ -191,7 +191,7 @@ pub fn icon(b: &mut Brush, xf: &Xf, emote: u8) {
     }
 }
 
-/// Name, health and, for the local player, ammunition, reload and pulse. `top` is the upper edge
+/// Name, health and, for the local player, ammunition, reload and pulse. `half` is half the size
 /// of the arena.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_status(
@@ -199,19 +199,24 @@ pub fn paint_status(
     s: &PlayerState,
     name: &str,
     you: bool,
-    top: f32,
+    half: Vector2,
     time: f32,
     b: &mut Brush,
     text: &mut Text,
 ) {
-    let (r, pos) = (blob.radius, blob.pos);
+    let (r, pos, top) = (blob.radius, blob.pos, -half.y);
     let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
     let mut bar = pos - v2(0.0, r + 24.0 + headroom);
     // Below the blob when there is no room above, but not for one that is out of sight anyway.
     if bar.y < top + HUD_HEIGHT + 22.0 && pos.y > top {
         bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
     }
-    let w = if you { 40.0 } else { 33.0 };
+    let w: f32 = if you { 40.0 } else { 33.0 };
+    // Stay readable at the edge of the screen. For those beyond it there is an arrow instead.
+    if pos.x.abs() < half.x + r {
+        let room = half.x - 12.0 - w.max(text.width(name, if you { 0.5 } else { 0.44 }) * 0.5);
+        bar.x = bar.x.clamp(-room, room);
+    }
     let h = if you { 5.5 } else { 4.5 };
     let block = |b: &mut Brush, from: f32, to: f32, c: Color, grow: f32| {
         let (x0, x1) = (-w + 2.0 * w * from, -w + 2.0 * w * to);

@@ -28,6 +28,8 @@ use tumblefire_core::room::RoomConfig;
 const SETTINGS_FILE: &str = "user://settings.cfg";
 /// A connection that lasted this long was fine.
 const SETTLED: f64 = 10.0;
+/// Time for the audio thread to let go of everything before the process ends.
+const QUIT_SECONDS: f64 = 0.15;
 
 #[derive(GodotClass)]
 #[class(base = Node2D)]
@@ -48,6 +50,8 @@ pub struct GameRoot {
     /// Window settings in effect, to only touch what changed.
     window: (bool, bool),
     elapsed: f64,
+    /// Seconds until the process ends, once that has been decided.
+    quit_in: Option<f64>,
     base: Base<Node2D>,
 }
 
@@ -67,6 +71,7 @@ impl INode2D for GameRoot {
             screen: None,
             window: (false, true),
             elapsed: 0.0,
+            quit_in: None,
             base,
         }
     }
@@ -83,6 +88,12 @@ impl INode2D for GameRoot {
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
         self.ui = Some(Ui::new(me, settings));
+        if let Some(window) = self.base().get_window() {
+            // Closing the window goes through `quit`, too.
+            self.base().get_tree().set_auto_accept_quit(false);
+            let ctx = self.ui().ctx.clone();
+            window.signals().close_requested().connect(move || ctx.act(Action::Quit));
+        }
         self.screen = args.screen;
         self.args = args;
         self.apply_settings();
@@ -105,7 +116,7 @@ impl INode2D for GameRoot {
 
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
     fn physics_process(&mut self, _dt: f64) {
-        if self.flow.stage() != Stage::Playing || self.frozen() {
+        if self.flow.stage() != Stage::Playing || self.frozen() || self.quit_in.is_some() {
             return;
         }
         let captured = self.ui().captures_input();
@@ -121,6 +132,13 @@ impl INode2D for GameRoot {
 
     fn process(&mut self, dt: f64) {
         self.elapsed += dt;
+        if let Some(left) = &mut self.quit_in {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.base().get_tree().quit();
+            }
+            return;
+        }
         for action in self.ui().take_actions() {
             self.perform(action);
         }
@@ -257,6 +275,17 @@ impl GameRoot {
     }
     fn audio(&mut self) -> &mut Audio {
         self.audio.as_mut().expect("created in ready")
+    }
+
+    /// Ends the process, in a moment.
+    fn quit(&mut self) {
+        if self.quit_in.is_some() {
+            return;
+        }
+        self.quit_in = Some(QUIT_SECONDS);
+        if let Some(audio) = &mut self.audio {
+            audio.shut_down();
+        }
     }
 
     /// Offline, the world waits while a page is open.
@@ -405,7 +434,7 @@ impl GameRoot {
                 self.ui().reset(Some(Page::Menu));
                 self.update_music();
             }
-            Action::Quit => self.base().get_tree().quit(),
+            Action::Quit => self.quit(),
             Action::SettingsChanged => {
                 self.apply_settings();
                 self.save_in = Some(1.0);
@@ -565,7 +594,7 @@ impl GameRoot {
         }
         // Never quit with the screenshot still outstanding.
         if self.args.shot.is_none() && quit_after.is_some_and(|t| self.elapsed >= t) {
-            self.base().get_tree().quit();
+            self.quit();
         }
     }
 

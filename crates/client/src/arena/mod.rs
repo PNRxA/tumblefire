@@ -357,7 +357,7 @@ impl Arena {
                     &p.state,
                     &entry.name,
                     you,
-                    -terrain.half.y,
+                    terrain.half,
                     t,
                     over,
                     &mut self.text,

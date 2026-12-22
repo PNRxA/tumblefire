@@ -288,6 +288,27 @@ impl Audio {
         }
     }
 
+    /// Stops everything for good. Playing sounds belong to the audio thread, which lets go of them
+    /// a moment later; ending the process before that makes Godot complain about leaks.
+    pub fn shut_down(&mut self) {
+        self.ids.clear();
+        self.waiting = None;
+        let decks = self.decks.iter_mut().chain(&mut self.ambience).map(|d| {
+            (d.level, d.target) = (0.0, 0.0);
+            &mut d.player
+        });
+        let centred = self.centred.iter_mut().map(|(p, _)| p);
+        for player in decks.chain(centred).chain([&mut self.announcer]) {
+            player.stop();
+            player.set_stream(Gd::null_arg());
+        }
+        for (player, _) in &mut self.placed {
+            player.stop();
+            player.set_stream(Gd::null_arg());
+        }
+        self.sounds.clear();
+    }
+
     pub fn update(&mut self, dt: f64) {
         self.time += dt;
         let talking = self.announcer.is_playing();

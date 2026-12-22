@@ -88,6 +88,12 @@ impl Text {
         self.labels.push(Label { text: text.into(), pos, scale, color });
     }
 
+    /// How wide a label will be.
+    pub fn width(&self, text: &str, scale: f32) -> f32 {
+        let size = (scale * Self::SIZE).round() as i32;
+        self.font.as_ref().map_or(0.0, |f| f.get_string_size_ex(text).font_size(size).done().x)
+    }
+
     /// Draws and forgets the labels.
     pub fn show(&mut self, layer: &Layer) {
         let mut rs = RenderingServer::singleton();

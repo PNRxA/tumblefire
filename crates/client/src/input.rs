@@ -2,9 +2,9 @@
 //! from the table below.
 
 use godot::classes::{
-    Image, ImageTexture, Input, InputEvent, InputEventAction, InputEventJoypadButton,
-    InputEventJoypadMotion, InputEventKey, InputEventMouseButton, InputEventMouseMotion, InputMap,
-    image, input,
+    DisplayServer, Image, ImageTexture, Input, InputEvent, InputEventAction,
+    InputEventJoypadButton, InputEventJoypadMotion, InputEventKey, InputEventMouseButton,
+    InputEventMouseMotion, InputMap, image, input,
 };
 use godot::global::{JoyAxis, JoyButton, Key, MouseButton};
 use godot::prelude::*;
@@ -194,7 +194,12 @@ pub fn simulate(press: &Press) {
             }
         }
         &Pressed::Click(x, y) => {
-            let at = Vector2::new(x as f32, y as f32);
+            // Mouse events are in window pixels; the picture is scaled to fit and centred.
+            let window = DisplayServer::singleton().window_get_size();
+            let window = Vector2::new(window.x as f32, window.y as f32);
+            let screen = Vector2::new(1920.0, 1080.0);
+            let scale = (window.x / screen.x).min(window.y / screen.y);
+            let at = (Vector2::new(x as f32, y as f32) - screen * 0.5) * scale + window * 0.5;
             if press.down {
                 let mut e = InputEventMouseMotion::new_gd();
                 e.set_position(at);
