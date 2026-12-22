@@ -89,10 +89,25 @@ pub fn hit_blob(ps: &mut Particles, at: Vector2, travel: f32, color: Color, amou
     });
 }
 
-/// `radius` in pixels.
-pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32) {
+/// `radius` in pixels. `echo` is for another one in the same place at the same time (a volley of
+/// explosive pellets): it only adds fire and sparks, since stacked flashes would white out.
+pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32, echo: bool) {
     let r = radius.max(40.0);
-    ps.add(Particle::new(Kind::Glow, at).size(r * 3.0, r * 1.6).life(0.32).color(rgb(0xffb45e)));
+    if echo {
+        ps.burst(3, |g| {
+            let out = g.dir() * g.range(0.1, 0.8) * r;
+            let p = Particle::new(Kind::Dot, at + out).vel(out * 2.0).size(r * 0.26, 0.0);
+            p.life(g.range(0.2, 0.36)).colors(rgb(0xff9a2e), rgb(0xe0402a)).forces(0.0, 3.0)
+        });
+        sparks(ps, at, -PI / 2.0, rgb(0xff8a3d), 4);
+        return;
+    }
+    ps.add(
+        Particle::new(Kind::Glow, at)
+            .size(r * 3.0, r * 1.6)
+            .life(0.32)
+            .color(fade(rgb(0xffb45e), 0.65)),
+    );
     // fireball: white core, then layered lobes that turn to smoke
     ps.burst(9, |g| {
         let out = g.dir() * g.range(0.1, 0.62) * r;
@@ -111,10 +126,18 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32) {
             .colors(g.pick(&[rgb(0xffd45e), rgb(0xff9a2e)]), rgb(0xe0402a))
             .forces(0.0, 3.0)
     });
-    ps.add(Particle::new(Kind::Dot, at).size(r * 0.6, r * 0.2).life(0.13).color(rgb(0xfffbe6)));
-    ps.add(Particle::new(Kind::Ring, at).size(r * 0.35, r * 1.3).life(0.34).color(rgb(0xfff1cf)));
+    ps.add(Particle::new(Kind::Dot, at).size(r * 0.6, r * 0.2).life(0.09).color(rgb(0xfffbe6)));
     ps.add(
-        Particle::new(Kind::GlowRing, at).size(r * 0.3, r * 1.7).life(0.42).color(rgb(0xff8a3d)),
+        Particle::new(Kind::Ring, at)
+            .size(r * 0.35, r * 1.3)
+            .life(0.34)
+            .color(fade(rgb(0xffe2b0), 0.85)),
+    );
+    ps.add(
+        Particle::new(Kind::GlowRing, at)
+            .size(r * 0.3, r * 1.7)
+            .life(0.42)
+            .color(fade(rgb(0xff8a3d), 0.7)),
     );
     ps.burst(18, |g| {
         let p = Particle::new(Kind::Spark, at).vel(g.dir() * g.range(350.0, 1150.0));
@@ -134,32 +157,55 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32) {
     });
 }
 
-pub fn pulse(ps: &mut Particles, at: Vector2, radius: f32, color: Color) {
+/// Shockwave, or an implosion if it pulls.
+pub fn pulse(ps: &mut Particles, at: Vector2, radius: f32, color: Color, pull: bool) {
     let c = lighter(color, 0.45);
-    ps.add(Particle::new(Kind::Ring, at).size(radius * 0.2, radius).life(0.3).color(fade(c, 0.9)));
-    ps.add(
-        Particle::new(Kind::GlowRing, at)
-            .size(radius * 0.25, radius * 1.1)
-            .life(0.4)
-            .color(rgb(SHIELD)),
-    );
-    ps.add(
-        Particle::new(Kind::Ring, at)
-            .size(radius * 0.1, radius * 0.7)
-            .life(0.34)
-            .color(fade(c, 0.5))
-            .delay(0.05),
-    );
-    ps.add(
-        Particle::new(Kind::Glow, at)
-            .size(radius * 1.4, radius)
-            .life(0.22)
-            .color(fade(rgb(SHIELD), 0.7)),
-    );
+    let mut ring = |kind, from: f32, to: f32, life, color, delay| {
+        let (from, to) = if pull { (to, from) } else { (from, to) };
+        let p = Particle::new(kind, at).size(radius * from, radius * to).life(life).color(color);
+        ps.add(p.delay(delay));
+    };
+    ring(Kind::Ring, 0.2, 1.0, 0.3, fade(c, 0.9), 0.0);
+    ring(Kind::GlowRing, 0.25, 1.1, 0.4, rgb(SHIELD), 0.0);
+    ring(Kind::Ring, 0.1, 0.7, 0.34, fade(c, 0.5), 0.05);
+    let glow = Particle::new(Kind::Glow, at).size(radius * 1.4, radius).life(0.22);
+    ps.add(glow.color(fade(rgb(SHIELD), 0.7)));
     ps.burst(16, |g| {
         let d = g.dir();
-        let p = Particle::new(Kind::Spark, at + d * radius * 0.3).vel(d * g.range(400.0, 950.0));
-        p.size(4.0, 1.0).life(0.24).color(c).forces(0.0, 3.0)
+        let (from, sign) = if pull { (0.95, -1.0) } else { (0.3, 1.0) };
+        let p = Particle::new(Kind::Spark, at + d * radius * from);
+        p.vel(d * sign * g.range(400.0, 950.0)).size(4.0, 1.0).life(0.24).color(c).forces(0.0, 3.0)
+    });
+}
+
+/// A force field takes a hit; when it breaks, its pieces fly off.
+pub fn shield_hit(ps: &mut Particles, at: Vector2, broken: bool) {
+    let c = rgb(SHIELD);
+    ps.add(Particle::new(Kind::GlowRing, at).size(12.0, 52.0).life(0.28).color(c));
+    ps.add(Particle::new(Kind::Glow, at).size(110.0, 50.0).life(0.2).color(c));
+    ps.burst(if broken { 14 } else { 4 }, |g| {
+        let p = Particle::new(Kind::Shard, at).vel(g.dir() * g.range(120.0, 460.0));
+        p.size(g.range(5.0, 11.0), 3.0)
+            .life(g.range(0.3, 0.6))
+            .color(fade(lighter(c, 0.3), 0.85))
+            .forces(700.0, 0.5)
+            .spin(g.unit(), g.range(-12.0, 12.0))
+    });
+}
+
+/// An extra life is used up.
+pub fn revive(ps: &mut Particles, at: Vector2, color: Color) {
+    spawn(ps, at, color);
+    let gold = rgb(0xffe25e);
+    ps.add(Particle::new(Kind::GlowRing, at).size(20.0, 150.0).life(0.5).color(gold));
+    ps.burst(14, |g| {
+        let p =
+            Particle::new(Kind::Star, at).vel(v2(g.range(-190.0, 190.0), g.range(-420.0, -120.0)));
+        p.size(g.range(8.0, 13.0), 3.0)
+            .life(g.range(0.6, 1.0))
+            .color(gold)
+            .forces(420.0, 0.8)
+            .spin(g.unit(), 6.0)
     });
 }
 

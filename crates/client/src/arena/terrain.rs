@@ -380,7 +380,6 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
     // Covering on every edge that faces up.
     let n = raw.len();
     let sign = if area(&raw) > 0.0 { 1.0 } else { -1.0 };
-    let thick = (half.y * 0.8).clamp(5.0, 13.0);
     for i in 0..n {
         let (a, c) = (raw[i], raw[(i + 1) % n]);
         let along = c - a;
@@ -394,6 +393,9 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
         if !up && theme != Theme::Neon {
             continue;
         }
+        // Extent of the piece below this edge.
+        let deep = raw.iter().map(|&p| (a - p).dot(normal)).fold(0.0, f32::max);
+        let thick = (deep * 0.4).clamp(5.0, 13.0);
         let strip = |depth: f32| clip_half(&inner, a - normal * depth, -normal);
         if theme == Theme::Neon && s.surface == Surface::Normal {
             // Glowing trim all around instead.
@@ -404,7 +406,7 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
             continue;
         }
         b.poly(&strip(LINE + thick), cap);
-        if theme != Theme::Foundry && !ball && half.y > 20.0 {
+        if theme != Theme::Foundry && !ball && deep > 40.0 {
             // scalloped lower edge
             let count = (len / 27.0) as i32;
             for k in 0..count {
@@ -745,6 +747,13 @@ fn spikes(b: &mut Brush, h: &Hazard) {
         b.circle(at - v2(0.18, 0.18) * r, r * 0.12, rgb(0x9aa6bd));
         return;
     }
+    // A tall box is a strip on a wall, pointing towards the middle of the arena.
+    let (xf, c, half) = if half.y > half.x * 1.3 {
+        let quarter = if h.xf.origin().x < 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 };
+        (h.xf.shift(c).rotate(quarter), v2(0.0, 0.0), v2(half.y, half.x))
+    } else {
+        (h.xf, c, half)
+    };
     let n = (half.x / 14.0).round().max(1.0) as i32;
     let w = half.x / n as f32;
     let foot = c.y + half.y;
@@ -754,19 +763,19 @@ fn spikes(b: &mut Brush, h: &Hazard) {
             let tip = v2(x, c.y - half.y - grow * 1.5);
             let (l, r) = (v2(x - w - grow * 0.6, foot), v2(x + w + grow * 0.6, foot));
             if pass == 0 {
-                b.poly(&h.xf.all(&[tip, r, l]), ink);
+                b.poly(&xf.all(&[tip, r, l]), ink);
             } else {
-                b.poly(&h.xf.all(&[tip, r, v2(x + w * 0.1, foot)]), rgb(0x8d97ad));
-                b.poly(&h.xf.all(&[tip, v2(x + w * 0.1, foot), l]), rgb(0xe3e8f2));
+                b.poly(&xf.all(&[tip, r, v2(x + w * 0.1, foot)]), rgb(0x8d97ad));
+                b.poly(&xf.all(&[tip, v2(x + w * 0.1, foot), l]), rgb(0xe3e8f2));
                 let k = 0.28;
                 let point = [tip, tip + (r - tip) * k, tip + (l - tip) * k];
-                b.poly(&h.xf.all(&point), fade(rgb(DANGER), 0.85));
+                b.poly(&xf.all(&point), fade(rgb(DANGER), 0.85));
             }
         }
     }
     let base = rect_points(v2(c.x, foot - 3.0), v2(half.x + 2.0, 6.0));
-    b.poly(&h.xf.all(&rounded(&inset(&base, -3.0), 4.0)), ink);
-    b.poly(&h.xf.all(&rounded(&base, 3.0)), rgb(0x5a6478));
+    b.poly(&xf.all(&rounded(&inset(&base, -3.0), 4.0)), ink);
+    b.poly(&xf.all(&rounded(&base, 3.0)), rgb(0x5a6478));
 }
 
 fn pad(def: &BouncePadDef) -> Pad {
@@ -781,7 +790,10 @@ fn pad(def: &BouncePadDef) -> Pad {
     };
     let half = px(def.half);
     let half = if quarter as i32 % 2 == 1 { v2(half.y, half.x) } else { half };
-    Pad { xf: Xf::new(px(def.pos), def.rot + quarter * FRAC_PI_2), half, since_used: 9.0 }
+    // Triggers may be too thin to draw a spring in; let it stick out at the top.
+    let tall = half.y.max(12.0);
+    let xf = Xf::new(px(def.pos), def.rot + quarter * FRAC_PI_2).shift(v2(0.0, half.y - tall));
+    Pad { xf, half: v2(half.x, tall), since_used: 9.0 }
 }
 
 #[cfg(test)]

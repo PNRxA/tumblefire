@@ -85,6 +85,8 @@ pub struct Arena {
     /// Smoothed position of the local player, for parallax.
     focus: Vector2,
     last_death: Vector2,
+    /// Place and time of the latest full explosion.
+    last_blast: (Vector2, f32),
     time: f32,
     brushes: Brushes,
 }
@@ -157,6 +159,7 @@ impl Arena {
             finale: None,
             focus: v2(0.0, 0.0),
             last_death: v2(0.0, 0.0),
+            last_blast: (v2(0.0, 0.0), -1.0),
             time: 0.0,
             brushes: Brushes::default(),
         }
@@ -209,7 +212,7 @@ impl Arena {
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.update(&frame.bullets, color, dt, &mut self.particles);
         self.tags.update(dt);
-        self.update_particles(frame, dt);
+        self.update_particles(view, frame, dt);
         self.place_camera(dt);
         self.paint(view, frame);
     }
@@ -259,7 +262,7 @@ impl Arena {
         }
     }
 
-    fn update_particles(&mut self, frame: &Frame, dt: f32) {
+    fn update_particles(&mut self, view: &View, frame: &Frame, dt: f32) {
         if self.terrain.has_lava() && self.particles.rng.chance(24.0, dt) {
             let rng = &mut self.particles.rng;
             for spot in self.terrain.lava_spots(|| rng.unit()) {
@@ -267,7 +270,8 @@ impl Arena {
             }
         }
         if frame.closing > 0.0 {
-            zone::emit(&mut self.particles, self.terrain.half * (1.0 - frame.closing), dt);
+            let safe = px(view.map.def.safe_half_size(frame.closing));
+            zone::emit(&mut self.particles, safe, dt);
         }
         let terrain = &self.terrain;
         let splashes = self.particles.update(dt, |p| terrain.solid(p));
@@ -347,7 +351,8 @@ impl Arena {
         shadow.append(&cast, brush::Xf::IDENTITY);
 
         if frame.closing > 0.0 {
-            zone::paint(over, glow, terrain.half, frame.closing, t);
+            let safe = px(view.map.def.safe_half_size(frame.closing));
+            zone::paint(over, glow, terrain.half, safe, t);
         }
         for p in &frame.players {
             let id = p.state.id;

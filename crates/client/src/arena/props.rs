@@ -13,15 +13,19 @@ use tumblefire_core::protocol::*;
 const LINE: f32 = 4.0;
 const SHADOW: Vector2 = v2(8.0, 11.0);
 
-/// Main colours of a kind, for debris too.
-pub fn material(kind: PropKind) -> [Color; 2] {
-    match kind {
-        PropKind::Crate | PropKind::Plank => [rgb(WOOD), rgb(0x9a6538)],
-        PropKind::Barrel => [rgb(0x7f93b8), rgb(0x55658a)],
-        PropKind::ExplosiveBarrel => [rgb(0xe2473d), rgb(0xa52a2c)],
-        PropKind::ChainLink => [rgb(STEEL), rgb(0x6d7890)],
-        PropKind::Spinner => [rgb(0xf2b632), rgb(0xb97f1c)],
-        PropKind::Boulder => [rgb(0x9c9088), rgb(0x6d625e)],
+/// Main colours of a prop, for debris too.
+pub fn material(def: &PropDef) -> [Color; 2] {
+    let c = |light, dark| [rgb(light), rgb(dark)];
+    match (def.kind, def.material) {
+        (PropKind::ExplosiveBarrel, _) => c(0xe2473d, 0xa52a2c),
+        (PropKind::Barrel, Material::Metal) => c(0x7f93b8, 0x55658a),
+        (PropKind::Spinner, Material::Metal) => c(0xf2b632, 0xb97f1c),
+        (_, Material::Wood) => c(WOOD, 0x9a6538),
+        (_, Material::Metal) => c(STEEL, 0x6d7890),
+        (_, Material::Stone) => c(0x9c9088, 0x6d625e),
+        (_, Material::Glass) => c(0xc9f1fb, 0x86c8de),
+        (_, Material::Ice) => c(0xb9e9fb, 0x6bb2da),
+        (_, Material::Rubber) => c(0xff7dbd, 0xb8478a),
     }
 }
 
@@ -106,7 +110,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
     let hull = soft_outline(&def.shape, 5.0);
     let inner = inset(&hull, LINE);
     let (mid, half) = bounds(&raw);
-    let [light, dark] = material(def.kind);
+    let [light, dark] = material(def);
     let rect = |x: f32, y: f32, w: f32, h: f32| rect_points(mid + v2(x, y), v2(w, h));
     let wide = half.x >= half.y;
     // Unit vector and length of the long side, for elongated things.
@@ -114,8 +118,9 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
         if wide { (v2(1.0, 0.0), half.x, half.y) } else { (v2(0.0, 1.0), half.y, half.x) };
     let side = v2(-u.y, u.x);
 
-    match def.kind {
-        PropKind::ChainLink => {
+    use {Material::*, PropKind::*};
+    match (def.kind, def.material) {
+        (ChainLink, _) => {
             // Oval ring; the hole shows what is behind.
             let w = short.max(6.0);
             let ring: Vec<_> = (0..20)
@@ -129,7 +134,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
             b.stroke(&ring, w * 0.3, light, true);
             return b;
         }
-        PropKind::Crate => {
+        (Crate, Wood) => {
             b.poly(&hull, line);
             b.poly(&inner, light);
             let planks = ((half.y * 2.0) / 20.0).round().max(2.0) as i32;
@@ -172,7 +177,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 }
             }
         }
-        PropKind::Plank => {
+        (Plank, Wood) => {
             b.poly(&hull, line);
             b.poly_with(&inner, |p| {
                 if (p - mid).dot(side) * if wide { 1.0 } else { -1.0 } < 0.0 {
@@ -198,7 +203,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 b.circle(mid + u * s * (long - 12.0), (short * 0.3).min(3.2), darker(dark, 0.4));
             }
         }
-        PropKind::Barrel | PropKind::ExplosiveBarrel => {
+        (Barrel | ExplosiveBarrel, _) => {
             b.poly(&hull, line);
             // Shading across the drum, light on the left.
             b.poly_with(&inner, |p| {
@@ -262,7 +267,26 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 }
             }
         }
-        PropKind::Spinner => {
+        (Spinner, Wood) => {
+            // Windmill sails: a beam with slats and cloth towards both ends.
+            b.poly(&hull, line);
+            b.poly(&inner, light);
+            let beam = |x0: f32, x1: f32, h: f32| {
+                let (p, q, w) = (mid + u * x0, mid + u * x1, side * h);
+                clip(&[p - w, q - w, q + w, p + w], &inner)
+            };
+            for s in [-1.0, 1.0] {
+                b.poly(&beam(s * long * 0.24, s * long, short), rgb(0xf3e3c3));
+                b.poly(&beam(s * long * 0.8, s * long * 0.92, short), rgb(0xe2675a));
+                let slats = ((long * 0.76) / 24.0) as i32;
+                for i in 0..=slats {
+                    let x = long * (0.24 + 0.76 * i as f32 / slats.max(1) as f32);
+                    b.poly(&beam(s * (x - 1.6), s * (x + 1.6), short), fade(dark, 0.8));
+                }
+            }
+            b.poly(&beam(-long, long, 3.4), dark);
+        }
+        (Spinner, _) => {
             b.poly(&hull, line);
             b.poly(&inner, rgb(0x6d7890));
             let shine = [
@@ -298,7 +322,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 }
             }
         }
-        PropKind::Boulder => {
+        (Boulder, Stone) => {
             b.poly(&hull, line);
             b.poly(&inner, light);
             // shaded side and craters
@@ -315,11 +339,83 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 b.circle(q + v2(1.5, 2.0), r * 0.75, mix(light, dark, 0.5));
             }
         }
+        (_, stuff) => {
+            let clear = stuff == Glass;
+            let rim = if clear { rgb(0x2f6f88) } else { line };
+            b.poly(&hull, if clear { fade(rim, 0.9) } else { rim });
+            let ball = matches!(def.shape, Shape::Ball { .. });
+            let down = |p: Vector2| ((p - mid).dot(v2(0.3, 0.95)) / half.y.max(1.0)) * 0.5 + 0.5;
+            b.poly_with(&inner, |p| mix(light, dark, down(p)));
+            match stuff {
+                Glass | Ice => {
+                    b.poly(
+                        &inset(&inner, 3.5),
+                        if clear { fade(rgb(0x3f94b3), 0.55) } else { light },
+                    );
+                    // slanted reflections
+                    for (x, w) in [(-0.45, 0.16), (-0.05, 0.07), (0.5, 0.11)] {
+                        let (x, w, lean) = (x * half.x, w * half.x.max(half.y), half.y * 0.7);
+                        let y = half.y;
+                        let bar = [
+                            v2(x - w + lean, -y),
+                            v2(x + w + lean, -y),
+                            v2(x + w - lean, y),
+                            v2(x - w - lean, y),
+                        ];
+                        b.poly(&clip(&bar.map(|p| p + mid), &inner), fade(Color::WHITE, 0.5));
+                    }
+                }
+                Rubber if ball => {
+                    // beach ball
+                    let r = half.x - LINE;
+                    for i in 0..3 {
+                        let a = i as f32 * TAU / 3.0;
+                        let wedge: Vec<_> =
+                            (0..=8).map(|k| mid + dir(a + k as f32 * PI / 24.0) * r).collect();
+                        let mut wedge = wedge;
+                        wedge.push(mid);
+                        b.poly(&wedge, rgb(0xfff3d6));
+                    }
+                    b.circle(mid, r * 0.22, dark);
+                    b.arc(mid, r * 0.76, r * 0.14, PI * 1.05, PI * 1.45, fade(Color::WHITE, 0.8));
+                }
+                Metal if ball => {
+                    b.ring(mid, half.x * 0.62, 3.0, fade(dark, 0.9));
+                    for i in 0..8 {
+                        b.circle(
+                            mid + dir(i as f32 * TAU / 8.0) * half.x * 0.78,
+                            2.8,
+                            darker(dark, 0.3),
+                        );
+                    }
+                    b.arc(
+                        mid,
+                        half.x * 0.42,
+                        half.x * 0.14,
+                        PI * 1.05,
+                        PI * 1.5,
+                        fade(Color::WHITE, 0.7),
+                    );
+                }
+                _ => {
+                    // framed panel with bolts
+                    b.poly(&inset(&inner, short * 0.26), darker(dark, 0.08));
+                    b.poly(&inset(&inner, short * 0.26 + 2.5), mix(light, dark, 0.45));
+                    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        let q = mid + v2(sx * (half.x - 10.0), sy * (half.y - 10.0));
+                        if distance_to(&inner, q).0 < -3.0 {
+                            b.circle(q, 2.6, darker(dark, 0.4));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Damage: cracks from the edges inwards, then bites taken out.
     if stage > 0 {
-        let crack = darker(dark, 0.6);
+        let brittle = matches!(def.material, Material::Glass | Material::Ice);
+        let crack = if brittle { fade(Color::WHITE, 0.9) } else { darker(dark, 0.6) };
         for i in 0..stage as u32 * 2 {
             let k = seed * 31 + i * 13;
             let a = hash(k) * TAU;
@@ -338,7 +434,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 heading += (hash(k + j + 5) - 0.5) * 2.4;
             }
         }
-        if stage >= 2 {
+        if stage >= 2 && !brittle {
             let soot =
                 |p: Vector2| fade(Color::BLACK, 0.12 + 0.12 * ((p.y - mid.y) / half.y.max(1.0)));
             b.poly_with(&inner, soot);
@@ -356,9 +452,9 @@ fn joints(view: &View, frame: &Frame, b: &mut Brush) {
             Some((px(p.pos + local.rotated(p.rot)), p.rot))
         }
     };
-    let link = |body: BodyRef| match body {
+    let is = |body: BodyRef, kind: PropKind| match body {
         BodyRef::World => false,
-        BodyRef::Prop(i) => view.prop_defs.get(&i).is_some_and(|d| d.kind == PropKind::ChainLink),
+        BodyRef::Prop(i) => view.prop_defs.get(&i).is_some_and(|d| d.kind == kind),
     };
     for j in &view.map.def.joints {
         let (Some((a, _)), Some((z, rot))) = (locate(j.a, j.anchor_a), locate(j.b, j.anchor_b))
@@ -377,8 +473,15 @@ fn joints(view: &View, frame: &Frame, b: &mut Brush) {
                 }
                 b.circle(a, 6.0, rgb(0xf2b632));
             }
+            // A weld in the middle of a windmill would cover its hub.
+            JointKind::Weld if is(j.b, PropKind::Spinner) => {}
             // Links overlap; their joints need no decoration unless they are mounted on a wall.
-            JointKind::Hinge { .. } if link(j.b) && j.a != BodyRef::World => {}
+            JointKind::Hinge { .. } if is(j.b, PropKind::ChainLink) && j.a != BodyRef::World => {}
+            // between the planks of a bridge
+            JointKind::Hinge { .. } if j.a != BodyRef::World => {
+                b.circle(a, 7.0, ink);
+                b.circle(a, 4.0, rgb(0xe0c48f));
+            }
             JointKind::Hinge { .. } => {
                 b.circle(a, 11.0, ink);
                 b.circle(a, 7.5, steel);

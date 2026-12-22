@@ -39,10 +39,10 @@ impl Look {
         let color = player_color(entry);
         let s = Stats::from_cards(&entry.cards);
         let gun = Gun {
-            length: (20.0 + (s.bullet_speed - 34.0) * 0.45).clamp(12.0, 36.0),
+            length: (20.0 + (s.bullet_speed - 31.0) * 0.45).clamp(12.0, 36.0),
             calibre: (s.bullet_radius * PIXELS_PER_METRE * 1.05).clamp(5.0, 15.0),
             barrels: if s.pellets > 1 { 2 } else { 1 },
-            rapid: s.fire_interval < 0.19,
+            rapid: s.fire_interval < 0.19 || s.burst > 0,
             accent: kind_color(s.bullet_kind, color),
         };
         Self { color, face: entry.look.face % FACES, hat: entry.look.hat % HATS, gun }

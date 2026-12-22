@@ -14,6 +14,8 @@ const TRAIL_SECONDS: f32 = 0.13;
 /// The colour that tells bullets apart; plain ones carry their owner's.
 pub fn kind_color(kind: BulletFlags, owner: Color) -> Color {
     let special = [
+        (BulletFlags::STICKY, 0xff8fd0),
+        (BulletFlags::SHOCK, 0xfff04a),
         (BulletFlags::EXPLOSIVE, 0xff7a2e),
         (BulletFlags::FIRE, FIRE),
         (BulletFlags::POISON, POISON),
@@ -145,7 +147,30 @@ fn body(
     let xf = Xf::new(at, along);
     glow.glow(at, r * 5.0, fade(color, 0.55));
 
-    if has(BulletFlags::EXPLOSIVE) {
+    if has(BulletFlags::STICKY) {
+        // chewed gum with something ticking inside, faster and brighter once stuck
+        let stuck = vel.length() < 5.0;
+        let beat = 0.5 + 0.5 * (t * if stuck { 34.0 } else { 12.0 }).sin();
+        let r = r * if stuck { 1.5 + 0.25 * beat } else { 1.25 };
+        for (grow, c) in [(3.0, darker(color, 0.55)), (0.0, color)] {
+            for i in 0..5 {
+                let a = i as f32 * TAU / 5.0 + 0.4;
+                b.circle(at + dir(a) * r * 0.55, r * 0.6 + grow, c);
+            }
+        }
+        b.circle(at, r * 0.5, mix(rgb(0x7a1f4a), rgb(0xfff0a0), beat));
+        glow.glow(at, r * 4.0, fade(rgb(DANGER), if stuck { 0.7 * beat } else { 0.0 }));
+    } else if has(BulletFlags::BOOMERANG) {
+        let spin = t * 22.0;
+        let arm = |a: f32, grow: f32| (at + dir(spin + a) * r * 2.3, r * 1.1 + grow);
+        for (grow, c) in [(5.0, darker(color, 0.6)), (0.0, lighter(color, 0.25))] {
+            for a in [0.0, 1.9] {
+                let (tip, width) = arm(a, grow);
+                b.taper(at, tip, width * 1.25, width, c);
+            }
+        }
+        b.circle(at, r * 0.35, Color::WHITE);
+    } else if has(BulletFlags::EXPLOSIVE) {
         // cartoon bomb with a blinking fuse
         let r = r * 1.25;
         let blink = 0.5 + 0.5 * (t * 26.0).sin();
@@ -198,6 +223,22 @@ fn body(
     if has(BulletFlags::SPLITTING) {
         for i in 0..3 {
             b.circle(at + dir(t * 14.0 + i as f32 * TAU / 3.0) * r * 1.3, r * 0.45, rgb(0xfff2a8));
+        }
+    }
+    if has(BulletFlags::SHOCK) {
+        // little arcs that jump around
+        let frame = (t * 30.0) as u32;
+        for i in 0..3 {
+            let k = frame * 7 + i;
+            let a = hash(k) * TAU;
+            let bolt = [
+                at + dir(a) * r * 0.9,
+                at + dir(a + 0.5) * r * 1.6,
+                at + dir(a + 0.1) * r * 2.0,
+                at + dir(a + 0.7) * r * 2.8,
+            ];
+            b.polyline(&bolt, 2.4, rgb(0xfffbc0));
+            glow.polyline(&bolt, 7.0, fade(rgb(0xfff04a), 0.5));
         }
     }
     if has(BulletFlags::BOUNCY) {

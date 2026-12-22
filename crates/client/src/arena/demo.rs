@@ -4,6 +4,9 @@
 //! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`), `calm` (no
 //! extra events), `closing` (sudden death), `finale` (every death ends a round) and `flow` (runs
 //! through the phases of a match, for the sounds that go with them).
+//!
+//! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
+//! out some cards.
 
 use crate::net::{Backend, NetEvent};
 use godot::classes::Os;
@@ -49,14 +52,19 @@ impl Demo {
             ("desert", Theme::Desert),
         ];
         let theme = themes.iter().find(|t| has(t.0)).map_or(Theme::Dusk, |t| t.1);
-        let config =
-            RoomConfig { bot_fill: 6, maps: vec![map(theme)], seed: 5, ..Default::default() };
+        let real = tumblefire_core::maps::all()
+            .into_iter()
+            .find(|m| has(&m.name.to_lowercase().replace(' ', "-")));
+        let calm = has("calm") || real.is_some();
+        let level = real.unwrap_or_else(|| map(theme));
+        let config = RoomConfig { bot_fill: 6, maps: vec![level], seed: 5, ..Default::default() };
         let mut room = Room::new(config);
         let look = PlayerLook { color: 0, face: 0, hat: 2 };
         let me = room.join("Ada", look).expect("a new room has space");
         let players: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
         for (i, id) in players.into_iter().enumerate() {
-            for card in CARDS.iter().skip(i % 3).step_by(3) {
+            for k in (0..4).filter(|_| !calm || has("cards")) {
+                let card = &CARDS[(i * 11 + k * 7) % CARDS.len()];
                 room.grant_card(id, card.id, true);
             }
         }
@@ -65,7 +73,7 @@ impl Demo {
             me,
             backlog: 0.0,
             tick: 0,
-            calm: has("calm"),
+            calm,
             closing: has("closing"),
             finale: has("finale"),
             flow: has("flow"),
@@ -82,7 +90,7 @@ impl Demo {
             BulletFlags::ICE | BulletFlags::BOUNCY,
             BulletFlags::HOMING,
             BulletFlags::PIERCING | BulletFlags::LEECH,
-            BulletFlags::HEAVY | BulletFlags::SPLITTING,
+            BulletFlags::SHOCK | BulletFlags::BOOMERANG,
         ][owner as usize % 8]
     }
 
@@ -194,13 +202,13 @@ impl Demo {
             StatusFlags::LOW_GRAVITY.union(StatusFlags::REGENERATING),
         ];
         if !self.calm {
+            for b in &mut s.bullets {
+                b.kind |= Self::kind(b.owner);
+                self.bullets.insert(b.id, b.kind);
+            }
             for p in &mut s.players {
                 p.status = STATUS[(p.id as u32 + self.tick / 240) as usize % 8];
             }
-        }
-        for b in &mut s.bullets {
-            b.kind |= Self::kind(b.owner);
-            self.bullets.insert(b.id, b.kind);
         }
         if self.closing {
             s.closing = (self.tick as f32 / 1500.0).min(0.45).into();

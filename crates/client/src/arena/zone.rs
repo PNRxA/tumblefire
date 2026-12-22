@@ -9,8 +9,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 /// How far beyond the arena the walls reach.
 const OUTSIDE: f32 = 260.0;
 
-pub fn paint(b: &mut Brush, glow: &mut Brush, arena: Vector2, closing: f32, t: f32) {
-    let safe = arena * (1.0 - closing);
+pub fn paint(b: &mut Brush, glow: &mut Brush, arena: Vector2, safe: Vector2, t: f32) {
     let far = arena + v2(OUTSIDE, OUTSIDE);
     let dark = Color::from_rgba(0.13, 0.02, 0.14, 0.72);
     let bright = rgb(DANGER);

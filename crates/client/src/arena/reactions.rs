@@ -8,6 +8,7 @@ use crate::fx::effects;
 use crate::view::View;
 use godot::builtin::{Color, Vector2};
 use tumblefire_core::protocol::*;
+use tumblefire_core::stats::Stats;
 
 impl Arena {
     pub(super) fn react(&mut self, view: &View, event: &GameEvent) {
@@ -47,8 +48,9 @@ impl Arena {
                     }
                     HitTarget::Prop(id) => {
                         self.props.hit(id);
-                        let kind = view.prop_defs.get(&id).map_or(PropKind::Crate, |d| d.kind);
-                        effects::hit_hard(ps, at, normal, c, props::material(kind)[0]);
+                        let chips =
+                            view.prop_defs.get(&id).map_or(rgb(WOOD), |d| props::material(d)[0]);
+                        effects::hit_hard(ps, at, normal, c, chips);
                     }
                     // The splash comes with `Damaged`, which knows how bad it is.
                     HitTarget::Player(_) => {}
@@ -160,7 +162,9 @@ impl Arena {
                 }
             }
             &GameEvent::PulseUsed { id, pos, radius } => {
-                effects::pulse(ps, px(pos.get()), radius.get() * PIXELS_PER_METRE, color(id));
+                let stats = view.roster.get(&id).map(|r| Stats::from_cards(&r.cards));
+                let pull = stats.is_some_and(|s| s.pulse_pull);
+                effects::pulse(ps, px(pos.get()), radius.get() * PIXELS_PER_METRE, color(id), pull);
                 if let Some(blob) = self.blobs.get_mut(&id) {
                     blob.jumped();
                 }
@@ -170,7 +174,14 @@ impl Arena {
 
             &GameEvent::Explosion { pos, radius, .. } => {
                 let (at, r) = (px(pos.get()), radius.get() * PIXELS_PER_METRE);
-                effects::explosion(ps, at, r);
+                let (last, when) = self.last_blast;
+                let echo = self.time - when < 0.12 && last.distance_to(at) < r * 0.8;
+                effects::explosion(ps, at, r, echo);
+                if echo {
+                    self.shake.add(0.04);
+                    return;
+                }
+                self.last_blast = (at, self.time);
                 self.stains.soot(&self.terrain.pieces, at, r * 0.75);
                 self.shake.add((0.32 + r / 420.0).min(0.75));
                 self.shake.punch(r / 200.0);
@@ -178,7 +189,7 @@ impl Arena {
             &GameEvent::PropDestroyed { id, pos, .. } => {
                 let Some(def) = view.prop_defs.get(&id) else { return };
                 let (_, half) = bounds(&outline(&def.shape));
-                effects::debris(ps, px(pos.get()), half, 0.0, props::material(def.kind));
+                effects::debris(ps, px(pos.get()), half, 0.0, props::material(def));
                 self.shake.add(0.12);
             }
             &GameEvent::PropImpact { pos, speed, .. } => {
@@ -189,7 +200,7 @@ impl Arena {
                 }
             }
             GameEvent::PropSpawned { def, .. } => {
-                effects::spawn(ps, px(def.pos), props::material(def.kind)[0]);
+                effects::spawn(ps, px(def.pos), props::material(def)[0]);
             }
             &GameEvent::BouncePadUsed { pad, id } => {
                 if let Some((at, facing)) = self.terrain.pad_used(pad as usize) {
@@ -205,6 +216,17 @@ impl Arena {
                 if let Some(blob) = winner.and_then(|id| self.blobs.get_mut(&id)) {
                     blob.happy = true;
                 }
+            }
+            &GameEvent::ShieldHit { id, pos, broken } => {
+                effects::shield_hit(ps, px(pos.get()), broken);
+                self.shake.add(if own(id) { 0.2 } else { 0.05 });
+            }
+            &GameEvent::Revived { id, pos } => {
+                effects::revive(ps, px(pos.get()), color(id));
+                if let Some(blob) = self.blobs.get_mut(&id) {
+                    blob.jumped();
+                }
+                self.shake.add(0.2);
             }
             GameEvent::SuddenDeath => self.shake.add(0.6),
 

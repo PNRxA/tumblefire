@@ -49,14 +49,18 @@ struct Knockouts {
 
 /// The gun sound for a shot, by what it fires and how fast.
 fn gun(kind: BulletFlags, pellets: u8, interval: f32) -> &'static str {
-    if kind.contains(BulletFlags::EXPLOSIVE) {
+    if kind.intersects(BulletFlags::EXPLOSIVE | BulletFlags::STICKY) {
         "gun_launcher"
     } else if pellets >= 3 {
         "gun_shotgun"
     } else if kind.contains(BulletFlags::HEAVY) {
         "gun_heavy"
     } else if kind.intersects(
-        BulletFlags::HOMING | BulletFlags::ICE | BulletFlags::LEECH | BulletFlags::PIERCING,
+        BulletFlags::HOMING
+            | BulletFlags::ICE
+            | BulletFlags::LEECH
+            | BulletFlags::PIERCING
+            | BulletFlags::SHOCK,
     ) {
         "gun_energy"
     } else if interval < 0.19 {
@@ -66,8 +70,32 @@ fn gun(kind: BulletFlags, pellets: u8, interval: f32) -> &'static str {
     }
 }
 
-fn is_metal(kind: PropKind) -> bool {
-    !matches!(kind, PropKind::Crate | PropKind::Plank)
+/// How a prop sounds: (sound, gain, pitch) when shot, when bumped and when broken.
+fn material_sounds(m: Material) -> [(&'static str, f32, f32); 3] {
+    match m {
+        Material::Wood => {
+            [("bullet_hit_wood", 1.0, 1.0), ("wood_impact", 1.0, 1.0), ("crate_break", 1.0, 1.0)]
+        }
+        Material::Metal => {
+            [("bullet_hit_metal", 1.0, 1.0), ("metal_impact", 1.0, 1.0), ("metal_impact", 1.5, 0.8)]
+        }
+        Material::Stone => {
+            [("bullet_hit_wood", 1.0, 0.75), ("wood_impact", 1.1, 0.6), ("crate_break", 1.0, 0.7)]
+        }
+        Material::Glass => [
+            ("bullet_hit_metal", 0.8, 1.6),
+            ("metal_impact", 0.6, 1.7),
+            ("bullet_hit_metal", 1.6, 1.9),
+        ],
+        Material::Ice => [
+            ("bullet_hit_metal", 0.8, 1.35),
+            ("wood_impact", 0.9, 1.4),
+            ("status_freeze", 1.2, 1.2),
+        ],
+        Material::Rubber => {
+            [("bullet_bounce", 1.2, 0.7), ("blob_land", 1.2, 0.8), ("blob_death", 0.6, 1.3)]
+        }
+    }
 }
 
 impl Cues {
@@ -241,19 +269,23 @@ impl Cues {
             // ---- bullets
             &GameEvent::BulletBounced { pos, .. } => audio.play("bullet_bounce", Some(pos.get())),
             &GameEvent::BulletHit { pos, target, .. } => {
-                let (sound, gain) = match target {
-                    HitTarget::Player(_) => ("bullet_hit_blob", 1.0),
-                    HitTarget::Prop(id) => match view.prop_defs.get(&id) {
-                        Some(def) if is_metal(def.kind) => ("bullet_hit_metal", 1.0),
-                        _ => ("bullet_hit_wood", 1.0),
-                    },
+                let (sound, gain, pitch) = match target {
+                    HitTarget::Player(_) => ("bullet_hit_blob", 1.0, 1.0),
+                    HitTarget::Prop(id) => {
+                        let def = view.prop_defs.get(&id);
+                        material_sounds(def.map_or(Material::Wood, |d| d.material))[0]
+                    }
                     HitTarget::World => match view.map.def.theme {
-                        Theme::Foundry | Theme::Neon | Theme::Glacier => ("bullet_hit_metal", 0.6),
-                        Theme::Dusk | Theme::Meadow | Theme::Desert => ("bullet_hit_wood", 0.6),
+                        Theme::Foundry | Theme::Neon | Theme::Glacier => {
+                            ("bullet_hit_metal", 0.6, 1.0)
+                        }
+                        Theme::Dusk | Theme::Meadow | Theme::Desert => {
+                            ("bullet_hit_wood", 0.6, 1.0)
+                        }
                     },
-                    HitTarget::Bullet(_) => ("bullet_deflect", 0.6),
+                    HitTarget::Bullet(_) => ("bullet_deflect", 0.6, 1.0),
                 };
-                audio.play_with(sound, Some(pos.get()), gain, 1.0);
+                audio.play_with(sound, Some(pos.get()), gain, pitch);
             }
             &GameEvent::BulletExpired { pos, .. } => audio.play("bullet_fizzle", Some(pos.get())),
             &GameEvent::BulletDeflected { pos, .. } => {
@@ -274,20 +306,30 @@ impl Cues {
             }
             &GameEvent::PropDestroyed { id, pos, .. } => {
                 let at = pos.get();
-                let kind = view.prop_defs.get(&id).map_or(PropKind::Crate, |d| d.kind);
-                match kind {
-                    PropKind::Crate | PropKind::Plank => audio.play("crate_break", Some(at)),
-                    PropKind::ExplosiveBarrel => self.barrel = Some((at, self.time)),
-                    PropKind::Boulder => audio.play_with("crate_break", Some(at), 1.0, 0.7),
-                    _ => audio.play_with("metal_impact", Some(at), 1.5, 0.8),
+                let Some(def) = view.prop_defs.get(&id) else { return };
+                if def.kind == PropKind::ExplosiveBarrel {
+                    self.barrel = Some((at, self.time));
+                    return;
+                }
+                let (sound, gain, pitch) = material_sounds(def.material)[2];
+                audio.play_with(sound, Some(at), gain, pitch);
+                if def.material == Material::Glass {
+                    audio.play_with("crate_break", Some(at), 0.7, 1.8);
                 }
             }
             &GameEvent::PropImpact { id, pos, speed } if speed >= 4 => {
-                let kind = view.prop_defs.get(&id).map_or(PropKind::Crate, |d| d.kind);
-                let sound = if is_metal(kind) { "metal_impact" } else { "wood_impact" };
+                let Some(def) = view.prop_defs.get(&id) else { return };
+                let (sound, gain, pitch) = material_sounds(def.material)[1];
                 let hard = (speed as f32 / 14.0).min(1.2);
-                let pitch = if kind == PropKind::Boulder { 0.6 } else { 1.1 - 0.15 * hard };
-                audio.play_with(sound, Some(pos.get()), hard, pitch);
+                audio.play_with(sound, Some(pos.get()), gain * hard, pitch * (1.1 - 0.15 * hard));
+            }
+            &GameEvent::ShieldHit { pos, broken, .. } => {
+                let pitch = if broken { 0.65 } else { 1.2 };
+                audio.play_with("bullet_deflect", Some(pos.get()), 0.9, pitch);
+            }
+            &GameEvent::Revived { pos, .. } => {
+                audio.play("blob_spawn", Some(pos.get()));
+                audio.play_with("status_heal", Some(pos.get()), 1.4, 0.8);
             }
             GameEvent::PropSpawned { def, .. } => {
                 audio.play_with("blob_spawn", Some(def.pos), 0.4, 0.8);
