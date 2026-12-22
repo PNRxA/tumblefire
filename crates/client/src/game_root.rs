@@ -359,7 +359,7 @@ impl INode2D for GameRoot {
 
 impl GameRoot {
     /// Every frame while in a room, with the events that just became visible: drawing, effects,
-    /// gameplay sounds, in-game music and the announcer.
+    /// gameplay sounds and in-game music.
     fn update_arena(&mut self, events: &[GameEvent], dt: f64) {
         let mouse = self.screen_to_world(self.base().get_global_mouse_position());
         let Some(session) = &self.session else { return };
@@ -416,13 +416,9 @@ impl GameRoot {
     fn apply_settings(&mut self) {
         let s = self.ui().ctx.shared.borrow().settings.clone();
         let audio = self.audio();
-        for (bus, volume) in [
-            (Bus::Master, s.master),
-            (Bus::Music, s.music),
-            (Bus::Sfx, s.sfx),
-            (Bus::Ui, s.sfx),
-            (Bus::Voice, s.voice),
-        ] {
+        for (bus, volume) in
+            [(Bus::Master, s.master), (Bus::Music, s.music), (Bus::Sfx, s.sfx), (Bus::Ui, s.sfx)]
+        {
             audio.set_volume(bus, volume);
         }
         if let Some(arena) = &mut self.arena {

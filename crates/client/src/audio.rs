@@ -1,5 +1,5 @@
-//! Sound playback: the manifest, buses, pooled players, music and the announcer. What to play
-//! when is decided in [`crate::cues`] and by the user interface.
+//! Sound playback: the manifest, buses, pooled players and music. What to play when is decided in
+//! [`crate::cues`] and by the user interface.
 //!
 //! Missing files, ids or devices only mean silence.
 
@@ -20,10 +20,6 @@ const CENTRED_VOICES: usize = 12;
 /// The same sound again within this time is dropped, since it would only be louder.
 const REPEAT_SECONDS: f64 = 0.03;
 const CROSSFADE_SECONDS: f32 = 0.9;
-/// Level of the music while the announcer speaks.
-const DUCKED: f32 = 0.55;
-/// Announcements that have waited longer than this are no news any more.
-const STALE_SECONDS: f64 = 1.4;
 /// Set this environment variable to have everything that is played printed.
 const LOG_VARIABLE: &str = "TUMBLEFIRE_LOG_AUDIO";
 
@@ -33,18 +29,16 @@ pub enum Bus {
     Music,
     Sfx,
     Ui,
-    Voice,
 }
 
 impl Bus {
-    const ALL: [Bus; 5] = [Bus::Master, Bus::Music, Bus::Sfx, Bus::Ui, Bus::Voice];
+    const ALL: [Bus; 4] = [Bus::Master, Bus::Music, Bus::Sfx, Bus::Ui];
     fn name(self) -> &'static str {
         match self {
             Bus::Master => "Master",
             Bus::Music => "Music",
             Bus::Sfx => "Sfx",
             Bus::Ui => "Ui",
-            Bus::Voice => "Voice",
         }
     }
 }
@@ -89,11 +83,6 @@ pub struct Audio {
     decks: [Deck; 2],
     battles: u32,
     ambience: [Deck; 2],
-    announcer: Gd<AudioStreamPlayer>,
-    speaking: u8,
-    /// Sound, priority, and when it was requested.
-    waiting: Option<(usize, u8, f64)>,
-    duck: f32,
     time: f64,
     seed: u32,
     log: bool,
@@ -121,7 +110,6 @@ impl Audio {
         let mut deck = |bus| Deck { player: centred(bus), volume_db: 0.0, level: 0.0, target: 0.0 };
         let decks = [deck("Music"), deck("Music")];
         let ambience = [deck("Sfx"), deck("Sfx")];
-        let announcer = centred("Voice");
         let flat = (0..CENTRED_VOICES).map(|_| (centred("Ui"), Slot::default())).collect();
         let placed = (0..PLACED_VOICES).map(|_| {
             let mut p = AudioStreamPlayer2D::new_alloc();
@@ -141,10 +129,6 @@ impl Audio {
             decks,
             battles: 0,
             ambience,
-            announcer,
-            speaking: 0,
-            waiting: None,
-            duck: 1.0,
             time: 1.0,
             seed: 0x5eed,
             log: std::env::var_os(LOG_VARIABLE).is_some(),
@@ -211,17 +195,6 @@ impl Audio {
             }
             None => start!(self.centred, |_: &mut Gd<AudioStreamPlayer>| {}),
         }
-    }
-
-    /// Has the announcer say a `vo_*` line. A more important one interrupts; otherwise the line
-    /// waits for the current one to finish, unless that takes too long.
-    pub fn say(&mut self, id: &str, priority: u8) {
-        let Some(&index) = self.ids.get(id) else { return };
-        self.log("say", id);
-        if self.waiting.is_some_and(|w| w.1 > priority) {
-            return;
-        }
-        self.waiting = Some((index, priority, self.time));
     }
 
     /// Crossfades to a track; does nothing if it is already on.
@@ -292,13 +265,12 @@ impl Audio {
     /// a moment later; ending the process before that makes Godot complain about leaks.
     pub fn shut_down(&mut self) {
         self.ids.clear();
-        self.waiting = None;
         let decks = self.decks.iter_mut().chain(&mut self.ambience).map(|d| {
             (d.level, d.target) = (0.0, 0.0);
             &mut d.player
         });
         let centred = self.centred.iter_mut().map(|(p, _)| p);
-        for player in decks.chain(centred).chain([&mut self.announcer]) {
+        for player in decks.chain(centred) {
             player.stop();
             player.set_stream(Gd::null_arg());
         }
@@ -311,29 +283,9 @@ impl Audio {
 
     pub fn update(&mut self, dt: f64) {
         self.time += dt;
-        let talking = self.announcer.is_playing();
-        if let Some((index, priority, since)) = self.waiting {
-            if !talking || priority > self.speaking {
-                if let Some(stream) = self.sounds[index].streams.first() {
-                    self.announcer.set_stream(stream);
-                    self.announcer.set_volume_db(self.sounds[index].volume_db);
-                    self.announcer.play();
-                    self.speaking = priority;
-                }
-                self.waiting = None;
-            } else if self.time - since > STALE_SECONDS {
-                self.waiting = None;
-            }
-        }
-
         let dt = dt as f32;
-        let duck = if talking { DUCKED } else { 1.0 };
-        self.duck += (duck - self.duck) * (dt * 6.0).min(1.0);
-        for deck in &mut self.decks {
-            deck.update(dt, self.duck);
-        }
-        for deck in &mut self.ambience {
-            deck.update(dt, 1.0);
+        for deck in self.decks.iter_mut().chain(&mut self.ambience) {
+            deck.update(dt);
         }
         // The jingle does not loop.
         if self.music == Music::Victory
@@ -360,7 +312,7 @@ impl Deck {
         self.player.set_volume_db(-80.0);
         self.player.play();
     }
-    fn update(&mut self, dt: f32, duck: f32) {
+    fn update(&mut self, dt: f32) {
         if self.level == 0.0 && self.target == 0.0 {
             return;
         }
@@ -371,7 +323,7 @@ impl Deck {
             return;
         }
         // Equal power, so that the middle of a crossfade does not dip.
-        let gain = (self.level * std::f32::consts::FRAC_PI_2).sin() * duck;
+        let gain = (self.level * std::f32::consts::FRAC_PI_2).sin();
         self.player.set_volume_db(self.volume_db + linear_to_db(gain.max(1e-4) as f64) as f32);
     }
 }
@@ -456,7 +408,6 @@ fn load_manifest() -> (Vec<Sound>, HashMap<String, usize>) {
             bus: match bus.as_deref() {
                 Some("music") => Bus::Music.name(),
                 Some("ui") => Bus::Ui.name(),
-                Some("voice") => Bus::Voice.name(),
                 _ => Bus::Sfx.name(),
             },
             volume_db: number("volume_db", 0.0),

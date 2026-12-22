@@ -2,16 +2,7 @@
   "version": 1,
   "models": {
     "sfx": "eleven_text_to_sound_v3",
-    "music": "music_v2_5",
-    "voice": "eleven_v4"
-  },
-  "voice": {
-    "name": "Charlie",
-    "voice_id": "IKne3meq5aSn9XLyUdCD",
-    "settings": {
-      "stability": 0.3,
-      "similarity_boost": 0.75
-    }
+    "music": "music_v2_5"
   },
   "defaults": {
     "sfx": {
@@ -29,14 +20,6 @@
       "lufs": -16,
       "peak_db": -1.5,
       "fade_ms": 150
-    },
-    "voice": {
-      "peak_db": -2,
-      "loud_db": -12,
-      "onset_db": -34,
-      "tail_db": -42,
-      "fade_ms": 40,
-      "filters": "highpass=f=90,acompressor=threshold=-20dB:ratio=3:attack=5:release=80"
     }
   },
   "sounds": [
@@ -93,17 +76,6 @@
     {"id": "emote_pop", "type": "sfx", "bus": "ui", "text": "Cute speech bubble popping up, playful round mouth pop, clean, isolated, game user interface sound", "duration": 0.5, "variants": 1, "takes": 4, "prompt_influence": 0.6, "runtime": {"volume_db": -9, "pitch": [0.9, 1.1], "max_polyphony": 6}},
     {"id": "amb_arena", "type": "sfx", "bus": "sfx", "text": "Pleasant windy mountain top ambience, steady audible breeze gusting softly with a few distant wind chimes", "duration": 16, "variants": 1, "takes": 2, "prompt_influence": 0.4, "runtime": {"volume_db": -22, "pitch": [1, 1], "max_polyphony": 1}, "loop": true, "stereo": true, "pick": [2]},
     {"id": "amb_lava", "type": "sfx", "bus": "sfx", "text": "Low subtle lava cavern ambience, soft deep rumble with gentle slow bubbling", "duration": 16, "variants": 1, "takes": 1, "prompt_influence": 0.4, "runtime": {"volume_db": -20, "pitch": [1, 1], "max_polyphony": 1}, "loop": true, "stereo": true},
-    {"id": "vo_next_round", "type": "voice", "bus": "voice", "text": "[excited] Next round!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_ready", "type": "voice", "bus": "voice", "text": "[excited] Ready?", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_tumble", "type": "voice", "bus": "voice", "text": "[excited] TUMBLE!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}, "pick": [2]},
-    {"id": "vo_knockout", "type": "voice", "bus": "voice", "text": "[excited] KNOCKOUT!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}, "pick": [2]},
-    {"id": "vo_ring_out", "type": "voice", "bus": "voice", "text": "[excited] RING OUT!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_double_knockout", "type": "voice", "bus": "voice", "text": "[excited] DOUBLE KNOCKOUT!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}, "post": {"onset_db": -24}},
-    {"id": "vo_pick_a_card", "type": "voice", "bus": "voice", "text": "[excited] Pick a card!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}, "pick": [2]},
-    {"id": "vo_match_point", "type": "voice", "bus": "voice", "text": "[excited] MATCH POINT!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_winner", "type": "voice", "bus": "voice", "text": "[excited] WINNER!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_new_challenger", "type": "voice", "bus": "voice", "text": "[excited] New challenger!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
-    {"id": "vo_sudden_death", "type": "voice", "bus": "voice", "text": "[excited] SUDDEN DEATH!", "variants": 1, "takes": 2, "runtime": {"volume_db": -1, "pitch": [1, 1], "max_polyphony": 1}},
     {"id": "music_menu", "type": "music", "bus": "music", "bpm": 112, "loop": true, "variants": 1, "takes": 1, "loop_bars": 24, "runtime": {"volume_db": -10, "pitch": [1, 1], "max_polyphony": 1}, "plan": [{"text": "[Main groove]", "duration_ms": 25714, "positive_styles": ["instrumental", "112 bpm", "4/4", "playful retro-arcade synth funk", "bouncy slap synth bass", "bright chiptune lead", "tight disco drums", "warm analog chords", "polished video game main menu theme", "catchy hummable hook", "starts immediately on the beat"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Variation]", "duration_ms": 17143, "positive_styles": ["112 bpm", "instrumental", "call and response synth melody", "talkbox-like synth stabs"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Breakdown]", "duration_ms": 8571, "positive_styles": ["112 bpm", "instrumental", "filtered drums", "rubbery bass solo"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Main groove reprise]", "duration_ms": 25714, "positive_styles": ["112 bpm", "instrumental", "same hook as the opening main groove", "full drums"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}], "loop_from_bar": 4},
     {"id": "music_battle_1", "type": "music", "bus": "music", "bpm": 128, "loop": true, "variants": 1, "takes": 1, "loop_bars": 28, "runtime": {"volume_db": -11, "pitch": [1, 1], "max_polyphony": 1}, "plan": [{"text": "[Main groove]", "duration_ms": 22500, "positive_styles": ["instrumental", "128 bpm", "4/4", "energetic playful synth funk", "chiptune-meets-synthwave", "driving slap bass", "punchy four-on-the-floor drums", "funky clavinet", "video game battle music", "mischievous party mood", "bouncy riff", "starts immediately on the beat"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Variation]", "duration_ms": 15000, "positive_styles": ["128 bpm", "instrumental", "arpeggiated chip lead", "claps"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Bridge]", "duration_ms": 15000, "positive_styles": ["128 bpm", "instrumental", "half-time feel drums", "squelchy acid bass"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Main groove reprise]", "duration_ms": 22500, "positive_styles": ["128 bpm", "instrumental", "same riff as the opening main groove", "full energy"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}], "loop_from_bar": 4},
     {"id": "music_battle_2", "type": "music", "bus": "music", "bpm": 144, "loop": true, "variants": 1, "takes": 1, "loop_bars": 36, "runtime": {"volume_db": -11, "pitch": [1, 1], "max_polyphony": 1}, "plan": [{"text": "[Main groove]", "duration_ms": 20000, "positive_styles": ["instrumental", "144 bpm", "4/4", "high-energy arcade electro funk", "fast breakbeat drums", "gritty synth bass", "chiptune arpeggios", "frantic but fun", "video game final showdown battle music", "brass synth stabs", "urgent hooky riff", "starts immediately on the beat"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Variation]", "duration_ms": 13333, "positive_styles": ["144 bpm", "instrumental", "racing chip lead"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Bridge]", "duration_ms": 13333, "positive_styles": ["144 bpm", "instrumental", "stripped drums and bass tension", "rising synths"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}, {"text": "[Main groove reprise]", "duration_ms": 26667, "positive_styles": ["144 bpm", "instrumental", "same riff as the opening main groove", "maximum energy"], "negative_styles": ["vocals", "singing", "rap", "fade out", "fade in", "tempo change"]}], "loop_from_bar": 4},

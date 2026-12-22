@@ -589,11 +589,10 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let (x, field) = (240.0, 470.0);
     label(ctx, &root, v2(x, 222.0), "SOUND", head);
     type Get = fn(&mut crate::settings::Settings) -> &mut f32;
-    let sliders: [(&'static str, f32, u32, Get); 5] = [
+    let sliders: [(&'static str, f32, u32, Get); 4] = [
         ("Everything", 280.0, ORANGE, |s| &mut s.master),
         ("Music", 338.0, BLUE, |s| &mut s.music),
         ("Effects", 396.0, BLUE, |s| &mut s.sfx),
-        ("Announcer", 454.0, BLUE, |s| &mut s.voice),
         ("Screen shake", 594.0, GREEN, |s| &mut s.shake),
     ];
     let mut first = None;

@@ -14,7 +14,7 @@ RAW = HERE / "raw"
 OUT = HERE.parent.parent / "godot" / "assets" / "audio"
 API = "https://api.elevenlabs.io"
 RATE = 44100
-SUBDIR = {"sfx": "sfx", "music": "music", "voice": "voice"}
+SUBDIR = {"sfx": "sfx", "music": "music"}
 
 
 # ---------------------------------------------------------------- API
@@ -42,27 +42,20 @@ def credits_used():
 
 def fetch(man, snd, take):
     kind, model = snd["type"], man["models"][snd["type"]]
-    fmt = "?output_format=pcm_44100"
     if kind == "sfx":
         path = "/v1/sound-generation"
         body = {"text": snd["text"], "duration_seconds": snd["duration"], "model_id": model,
                 "prompt_influence": snd["prompt_influence"], "loop": snd.get("loop", False)}
-    elif kind == "music":
+    else:
         path = "/v1/music"
         body = {"model_id": model}
         if "plan" in snd:
             body["composition_plan"] = {"chunks": snd["plan"]}
         else:
             body.update(prompt=snd["text"], music_length_ms=int(snd["duration"] * 1000), force_instrumental=True)
-    else:
-        path = f"/v1/text-to-speech/{man['voice']['voice_id']}"
-        body = {"text": snd["text"], "model_id": model, "voice_settings": man["voice"]["settings"]}
-        fmt = "?output_format=mp3_44100_128"        # 44.1 kHz PCM speech needs the Pro tier
-    pcm, headers = request(path + fmt, body)
+    pcm, headers = request(path + "?output_format=pcm_44100", body)
     RAW.mkdir(exist_ok=True)
-    if kind == "voice":
-        ffmpeg("-i", "-", "-ac", 1, "-ar", RATE, raw_path(snd, take), stdin=pcm)
-    elif "pcm" in headers.get("content-type", ""):
+    if "pcm" in headers.get("content-type", ""):
         write_wav(raw_path(snd, take), pcm, 2)
     else:
         raise RuntimeError(f"expected PCM, got {headers.get('content-type')}")
@@ -250,7 +243,7 @@ def check(man, only):
                 print(f"{f.name:32} MISSING"); bad += 1; continue
             d, p, l, lead = measure(f, 2 if snd['type'] == 'music' or snd.get('stereo') else 1)
             flags = []
-            want = snd.get("duration", 3 if snd["type"] == "voice" else 0)
+            want = snd.get("duration", 0)
             if d < 0.04: flags.append("very-short")
             if want and d > want * 1.15: flags.append("too-long")
             if p < -14 or l < -34: flags.append("quiet")

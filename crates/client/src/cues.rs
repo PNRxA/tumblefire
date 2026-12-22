@@ -1,5 +1,5 @@
-//! Which sounds, announcements and music go with what happens in the game. Stings that belong to
-//! something the interface shows (cards, banners, people coming and going) are played there.
+//! Which sounds and music go with what happens in the game. Stings that belong to something the
+//! interface shows (cards, banners, people coming and going) are played there.
 
 use crate::audio::{Audio, Music};
 use crate::view::{Frame, PlayerView, View};
@@ -10,44 +10,25 @@ use tumblefire_core::{TICK_RATE, Vec2};
 
 /// Other players' guns and footsteps, relative to one's own.
 const OTHERS: f32 = 0.72;
-/// Knock-outs this close together count as simultaneous.
-const DOUBLE_SECONDS: f64 = 0.3;
-/// Unimportant announcements are at least this far apart.
-const CHATTER_SECONDS: f64 = 4.0;
-
-// Announcement priorities.
-const CHATTER: u8 = 1;
-const NEWS: u8 = 2;
-const URGENT: u8 = 3;
 
 #[derive(Default)]
 pub struct Cues {
     time: f64,
-    /// Last whole second announced by a beep.
+    /// Last whole second marked by a beep.
     beep: u32,
-    /// As of the event being looked at; `View` is already past all of them.
-    phase: Option<Phase>,
     /// Who is in the water.
     wet: BTreeSet<PlayerId>,
     /// What each blob was in or on a moment ago.
     around: BTreeMap<PlayerId, Around>,
     /// The map's lasers (0 off, 1 about to go on, 2 on) and magnets (which way they work).
     machines: (Vec<u8>, Vec<bool>),
-    ready_said: bool,
-    /// Knock-outs waiting to see whether more follow.
-    knockouts: Option<Knockouts>,
-    last_chatter: f64,
     /// Cues that would otherwise repeat every tick: earliest next time.
     not_before: BTreeMap<(&'static str, PlayerId), f64>,
     status: BTreeMap<PlayerId, StatusFlags>,
-    /// People who left; it is no news when they return with the same id.
-    gone: BTreeSet<PlayerId>,
     /// Local players whose pulse is not ready.
     pulse_waiting: BTreeSet<PlayerId>,
     /// Where an explosive barrel has just burst.
     barrel: Option<(Vec2, f64)>,
-    /// A line for later: when, which, how important.
-    later: Option<(f64, &'static str, u8)>,
     /// When the bomb last ticked.
     tick: Option<f64>,
 }
@@ -60,14 +41,6 @@ struct Around {
     light: bool,
     belt: bool,
     cannon: bool,
-}
-
-struct Knockouts {
-    since: f64,
-    count: u32,
-    ring_out: bool,
-    /// Decided the round.
-    last: bool,
 }
 
 /// The gun sound for a shot, by what it fires and how fast.
@@ -132,14 +105,10 @@ impl Cues {
         dt: f64,
     ) {
         self.time += dt;
-        if self.phase.is_none() {
-            self.phase = Some(phase_before(view.phase.phase, events));
-        }
         for event in events {
             self.react(audio, view, frame, event);
         }
         self.watch(audio, view, frame);
-        self.announce(audio);
 
         audio.set_music(match view.phase.phase {
             Phase::Warmup | Phase::Countdown | Phase::Playing | Phase::RoundEnd => Music::Battle,
@@ -196,10 +165,6 @@ impl Cues {
                 audio.play("countdown_beep", None);
             }
             self.beep = second;
-            if second <= 1 && !self.ready_said {
-                self.ready_said = true;
-                audio.say("vo_ready", CHATTER);
-            }
         }
     }
 
@@ -291,25 +256,6 @@ impl Cues {
         self.machines = now;
     }
 
-    fn announce(&mut self, audio: &mut Audio) {
-        if let Some((_, line, priority)) = self.later.filter(|l| self.time >= l.0) {
-            audio.say(line, priority);
-            self.later = None;
-        }
-        let Some(k) = self.knockouts.take_if(|k| self.time - k.since > DOUBLE_SECONDS) else {
-            return;
-        };
-        let line = match k {
-            Knockouts { count: 2.., .. } => "vo_double_knockout",
-            Knockouts { ring_out: true, .. } => "vo_ring_out",
-            _ => "vo_knockout",
-        };
-        if k.last || k.count > 1 || self.time - self.last_chatter > CHATTER_SECONDS {
-            self.last_chatter = self.time;
-            audio.say(line, if k.last { NEWS } else { CHATTER });
-        }
-    }
-
     /// Whether a repeating cue may sound again, and if so, not for another `every` seconds.
     fn now(&mut self, what: &'static str, id: PlayerId, every: f64) -> bool {
         let next = self.not_before.entry((what, id)).or_default();
@@ -323,10 +269,6 @@ impl Cues {
     fn react(&mut self, audio: &mut Audio, view: &View, frame: &Frame, event: &GameEvent) {
         let own = |id: PlayerId| if view.is_local(id) { 1.0 } else { OTHERS };
         let place = |id: PlayerId| frame.players.iter().find(|p| p.state.id == id).map(|p| p.pos);
-        if let GameEvent::PhaseChanged(p) = event {
-            self.phase = Some(p.phase);
-        }
-        let playing = self.phase == Some(Phase::Playing);
         match event {
             // ---- blobs
             &GameEvent::ShotFired { id, pos, kind, pellets, .. } => {
@@ -392,16 +334,6 @@ impl Cues {
                 let ring_out = cause == DamageKind::RingOut;
                 let sound = if ring_out { "blob_ringout" } else { "blob_death" };
                 audio.play(sound, Some(pos.get()));
-                if playing {
-                    let k = self.knockouts.get_or_insert(Knockouts {
-                        since: self.time,
-                        count: 0,
-                        ring_out,
-                        last: false,
-                    });
-                    k.count += 1;
-                    k.ring_out &= ring_out;
-                }
             }
             &GameEvent::Spawned { id, pos, kind, .. } => {
                 let gain = if kind == SpawnKind::DropIn { 1.0 } else { 0.7 * own(id) };
@@ -576,47 +508,22 @@ impl Cues {
                 let ours = view.roster.values().any(|r| r.side() == *side && view.is_local(r.id));
                 audio.play_with("pulse_ready", None, 0.9, if ours { 1.15 } else { 0.65 });
             }
-            // ---- people
-            &GameEvent::PlayerLeft { id } => {
-                self.gone.insert(id);
-            }
-            GameEvent::PlayerJoined(r) if !self.gone.remove(&r.id) && !r.bot => {
-                audio.say("vo_new_challenger", CHATTER);
-            }
             // ---- match
             GameEvent::PhaseChanged(p) => match p.phase {
                 Phase::Countdown => {
-                    (self.beep, self.ready_said) = (0, false);
-                    self.knockouts = None;
+                    self.beep = 0;
                     let goal = view.room.points_to_win;
                     let close = view.roster.values().any(|r| r.score + 1 == goal);
                     if close && goal > 1 {
-                        audio.say("vo_match_point", NEWS);
-                    } else if p.round > 1 {
-                        audio.say("vo_next_round", CHATTER);
+                        // Somebody may win the match with this round.
+                        audio.play_with("laser_warn", None, 1.5, 0.8);
                     }
                 }
-                Phase::Playing => {
-                    audio.play("countdown_go", None);
-                    audio.say("vo_tumble", NEWS);
-                }
+                Phase::Playing => audio.play("countdown_go", None),
                 _ => {}
             },
-            GameEvent::RoundEnded { .. } => {
-                if let Some(k) = &mut self.knockouts {
-                    k.last = true;
-                }
-            }
-            GameEvent::CardOffered(offer) if !offer.catch_up => {
-                self.later = Some((self.time + 0.4, "vo_pick_a_card", NEWS));
-            }
             GameEvent::SuddenDeath => {
-                audio.say("vo_sudden_death", URGENT);
                 audio.play_with("explosion_big", None, 0.7, 0.6);
-            }
-            GameEvent::MatchEnded { cut_short: true, .. } => {}
-            GameEvent::MatchEnded { .. } => {
-                self.later = Some((self.time + 0.9, "vo_winner", URGENT));
             }
 
             _ => {}
@@ -624,33 +531,9 @@ impl Cues {
     }
 }
 
-/// The phase before the first of these events. The view has already seen all of them.
-fn phase_before(now: Phase, events: &[GameEvent]) -> Phase {
-    let first = events.iter().find_map(|e| match e {
-        GameEvent::PhaseChanged(p) => Some(p.phase),
-        _ => None,
-    });
-    match first {
-        None => now,
-        Some(Phase::RoundEnd) => Phase::Playing,
-        // Nobody scores in any of the others.
-        Some(_) => Phase::Countdown,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The knock-out that decides a round comes in one batch with the end of it.
-    #[test]
-    fn the_last_knock_out_still_counts() {
-        let change =
-            |phase| GameEvent::PhaseChanged(PhaseInfo { phase, round: 1, ticks_left: None });
-        assert_eq!(phase_before(Phase::CardPick, &[change(Phase::RoundEnd)]), Phase::Playing);
-        assert_eq!(phase_before(Phase::CardPick, &[change(Phase::Playing)]), Phase::Countdown);
-        assert_eq!(phase_before(Phase::CardPick, &[]), Phase::CardPick);
-    }
 
     #[test]
     fn guns_sound_like_what_they_fire() {

@@ -56,7 +56,6 @@ pub struct Settings {
     pub master: f32,
     pub music: f32,
     pub sfx: f32,
-    pub voice: f32,
     pub shake: f32,
     pub fullscreen: bool,
     pub vsync: bool,
@@ -90,7 +89,6 @@ impl Default for Settings {
             master: 0.8,
             music: 0.6,
             sfx: 0.9,
-            voice: 0.9,
             shake: 1.0,
             fullscreen: false,
             vsync: true,
@@ -188,7 +186,6 @@ impl Settings {
                 "master" => unit(&mut s.master),
                 "music" => unit(&mut s.music),
                 "sfx" => unit(&mut s.sfx),
-                "voice" => unit(&mut s.voice),
                 "screen_shake" => unit(&mut s.shake),
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
@@ -217,14 +214,13 @@ impl Settings {
         out += &format!("reveal_cards={}\nwelcomed={}\n", self.reveal_cards, self.welcomed);
         out += &format!(
             "\n[network]\nserver=\"{}\"\nprediction={}\n\n\
-             [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nvoice={:.2}\n\n\
+             [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\n\n\
              [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\n\n",
             escape(&self.server),
             self.prediction,
             self.master,
             self.music,
             self.sfx,
-            self.voice,
             self.fullscreen,
             self.vsync,
             self.shake,
@@ -323,7 +319,10 @@ mod tests {
         assert_eq!(all.len(), SEATS);
         let all: std::collections::BTreeSet<_> = s.profiles.iter().map(|p| p.look.color).collect();
         assert_eq!(all.len(), SEATS);
-        assert_eq!(Settings::load(Some(&s.to_text()), 999), (s, false));
+        assert_eq!(Settings::load(Some(&s.to_text()), 999), (s.clone(), false));
+        // From when there was an announcer.
+        let old = s.to_text().replace("\nsfx=", "\nvoice=0.30\nsfx=");
+        assert!(old.contains("voice") && Settings::load(Some(&old), 999) == (s, false));
         // From before there were seats and bindings.
         let (s, new) = Settings::load(Some("name=\"Ada\"\ncolor=5\nmusic=0.5\n"), 1);
         assert!(new && s.music == 0.5 && name(&s) == "Ada" && s.profiles[0].look.color == 5);

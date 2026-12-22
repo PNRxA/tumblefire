@@ -15,6 +15,6 @@ What Tumblefire is built from. Every download contains the full texts, in `licen
 | [Lilita One](https://fonts.google.com/specimen/Lilita+One) | display font | SIL OFL 1.1, [text](../godot/assets/fonts/LilitaOne-OFL.txt) |
 | [Fredoka](https://github.com/hafontia/Fredoka-One) | body font | SIL OFL 1.1, [text](../godot/assets/fonts/Fredoka-OFL.txt) |
 
-Sound effects, music and announcer were generated with [ElevenLabs](https://elevenlabs.io), see
+Sound effects and music were generated with [ElevenLabs](https://elevenlabs.io), see
 [`tools/audio`](../tools/audio/README.md). All graphics are drawn by the game's own code or made
 for it.
