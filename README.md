@@ -97,6 +97,12 @@ docker run -d -p 7777:7777 ghcr.io/pnrxa/tumblefire-server
 It is a single program with no state and little appetite. Options, deployment and TLS for `wss://`:
 **[docs/server.md](docs/server.md)**.
 
+## Release it
+
+[Draft a new release](https://github.com/PNRxA/tumblefire/releases/new), type a new tag such as
+`v0.2.0`, and publish. GitHub builds everything and attaches the downloads some 25 minutes later.
+Details: **[docs/releasing.md](docs/releasing.md)**.
+
 ## Build it
 
 With Rust 1.97+ and Godot 4.7 as `godot` in `PATH`:
@@ -116,6 +122,6 @@ with [godot-rust](https://github.com/godot-rust/gdext).
 | [docs/development.md](docs/development.md) | setup, checks, client options, screenshots, sounds |
 | [docs/architecture.md](docs/architecture.md) | how it works, how to add cards and maps |
 | [docs/server.md](docs/server.md) | hosting |
-| [docs/releasing.md](docs/releasing.md) | exports, CI, cutting a release |
+| [docs/releasing.md](docs/releasing.md) | making a release, CI, exports |
 | [docs/cards.md](docs/cards.md), [docs/maps.md](docs/maps.md) | what is in the game |
 | [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) | third-party notices |
