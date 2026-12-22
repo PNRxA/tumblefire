@@ -158,6 +158,12 @@ impl Terrain {
         })
     }
 
+    /// Outlines of the platforms that never move.
+    pub fn still(&self) -> impl Iterator<Item = Vec<Vector2>> {
+        let still = |p: &&Piece| p.motion.is_none() && p.crumble.is_none();
+        self.pieces.iter().filter(still).map(|p| p.xf.all(&p.outline))
+    }
+
     /// Pieces within `reach`: index, closest surface point, its normal, and distance.
     pub fn near(&self, p: Vector2, reach: f32) -> Vec<(usize, Vector2, Vector2, f32)> {
         let pieces = self.pieces.iter().enumerate();

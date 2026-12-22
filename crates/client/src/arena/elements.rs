@@ -146,7 +146,7 @@ fn gravity(b: &mut Brush, glow: &mut Brush, z: &ZoneDef, scale: f32, t: f32, see
 }
 
 /// In front of everything, so that whoever is in the water looks like it.
-pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, t: f32) {
+pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, terrain: &Terrain, t: f32) {
     let water = |z: &&ZoneDef| z.kind == ZoneKind::Water;
     for z in map.zones.iter().filter(water) {
         let (c, half) = (px(z.pos), px(z.half));
@@ -154,18 +154,54 @@ pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, t: f32) {
         let color = rgb(WATER);
         let wave =
             |x: f32| top + (x * 0.022 + t * 1.5).sin() * 3.5 + (x * 0.051 - t * 2.1).sin() * 2.0;
-        let n = (half.x / 14.0).ceil().max(2.0) as i32;
-        let x = |i: i32| c.x - half.x + 2.0 * half.x * i as f32 / n as f32;
         let (light, deep) = (fade(lighter(color, 0.15), 0.42), fade(darker(color, 0.55), 0.62));
-        for i in 0..n {
-            let (l, r) = (x(i), x(i + 1));
-            let (yl, yr) = (wave(l), wave(r));
-            b.gradient_quad(
-                [v2(l, yl), v2(r, yr), v2(r, bottom), v2(l, bottom)],
-                [light, light, deep, deep],
-            );
-            b.line(v2(l, yl), v2(r, yr), 6.0, fade(lighter(color, 0.75), 0.9));
-            b.line(v2(l, yl + 9.0), v2(r, yr + 9.0), 3.0, fade(lighter(color, 0.6), 0.3));
+        let tint = |y: f32| mix(light, deep, ((y - top) / (bottom - top)).clamp(0.0, 1.0));
+        // In columns that leave out the ground. They also end at its corners, so that each piece
+        // of it is either in the whole column or not at all.
+        let walls: Vec<Vec<Vector2>> = terrain
+            .still()
+            .filter(|points| {
+                let (mid, size) = bounds(points);
+                (mid.x - c.x).abs() < size.x + half.x && (mid.y - c.y).abs() < size.y + half.y
+            })
+            .collect();
+        let n = (half.x / 14.0).ceil().max(2.0) as i32;
+        let mut cuts: Vec<f32> =
+            (0..=n).map(|i| c.x - half.x + 2.0 * half.x * i as f32 / n as f32).collect();
+        cuts.extend(walls.iter().flatten().map(|p| p.x).filter(|x| (x - c.x).abs() < half.x));
+        cuts.sort_by(f32::total_cmp);
+        for pair in cuts.windows(2) {
+            let (l, r) = (pair[0], pair[1]);
+            if r - l < 0.1 {
+                continue;
+            }
+            let mut blocks: Vec<[f32; 4]> = walls
+                .iter()
+                .filter_map(|w| {
+                    let ((a, b), (c, d)) = (slice(w, l + 0.02)?, slice(w, r - 0.02)?);
+                    Some([a, b, c, d])
+                })
+                .collect();
+            blocks.push([bottom; 4]);
+            blocks.sort_by(|a, b| (a[0] + a[2]).total_cmp(&(b[0] + b[2])));
+            let (mut yl, mut yr) = (wave(l), wave(r));
+            let open = blocks[0][0] > yl && blocks[0][2] > yr;
+            for [tl, bl, tr, br] in blocks {
+                if tl > yl || tr > yr {
+                    let (tl, tr) = (tl.max(yl), tr.max(yr));
+                    b.gradient_quad(
+                        [v2(l, yl), v2(r, yr), v2(r, tr), v2(l, tl)],
+                        [tint(yl), tint(yr), tint(tr), tint(tl)],
+                    );
+                }
+                (yl, yr) = (yl.max(bl), yr.max(br));
+            }
+            if open {
+                let (a, z) = (v2(l, wave(l)), v2(r, wave(r)));
+                b.line(a, z, 6.0, fade(lighter(color, 0.75), 0.9));
+                let low = v2(0.0, 9.0);
+                b.line(a + low, z + low, 3.0, fade(lighter(color, 0.6), 0.3));
+            }
         }
         // Light falling in, and bubbles.
         for i in 0..(half.x / 70.0).ceil() as u32 {
@@ -192,9 +228,25 @@ pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, t: f32) {
                 c.x + (hash(i * 31 + lap) * 1.9 - 0.95) * half.x + (t * 2.0 + i as f32).sin() * 5.0;
             let y = bottom - (bottom - top) * run;
             let r = 2.5 + 4.0 * hash(i + 60);
+            if terrain.solid(v2(x, y)).is_some() {
+                continue;
+            }
             b.ring(v2(x, y), r, 1.8, fade(Color::WHITE, 0.5 * (1.0 - run * 0.4)));
         }
     }
+}
+
+/// Where a vertical line enters and leaves a convex polygon.
+fn slice(points: &[Vector2], x: f32) -> Option<(f32, f32)> {
+    let mut span: Option<(f32, f32)> = None;
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        if (a.x > x) != (b.x > x) {
+            let y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+            span = Some(span.map_or((y, y), |(lo, hi)| (lo.min(y), hi.max(y))));
+        }
+    }
+    span
 }
 
 // ---------------------------------------------------------------- portals
@@ -515,4 +567,23 @@ pub fn extent(terrain: &Terrain, index: usize) -> Option<(Vector2, Vector2)> {
 /// Direction as an angle in screen space, for effects at portals.
 pub fn facing(end: &PortalEnd) -> Vector2 {
     dir(end.facing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slices() {
+        let square = [v2(0.0, 0.0), v2(4.0, 0.0), v2(4.0, 2.0), v2(0.0, 2.0)];
+        assert_eq!(slice(&square, 1.0), Some((0.0, 2.0)));
+        assert_eq!(slice(&square, 5.0), None);
+    }
+
+    #[test]
+    fn splashes_once_per_crossing() {
+        let mut e = Elements::default();
+        let seen = [0.0, 0.1, 0.4, 0.1, 0.3, 0.0, 0.2].map(|w| e.splashes(1, w));
+        assert_eq!(seen, [false, false, true, false, false, true, false]);
+    }
 }

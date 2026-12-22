@@ -447,6 +447,40 @@ fn cases() -> Vec<Case> {
     company.other = Some(|t| roll(swing(t + 40, 110) * 0.6));
     out.push(company);
 
+    let zone = |kind, x: f32, y: f32, w: f32, h: f32| {
+        let (pos, half) = (vec2(x, y), vec2(w / 2.0, h / 2.0));
+        MapDef { zones: vec![ZoneDef { kind, pos, half }], ..flat() }
+    };
+    let jumpy: Script = |t| roll(swing(t, 80)).press(Buttons::JUMP, t % 50 < 12);
+    let wind = ZoneKind::Wind { push: vec2(14.0, -20.0), gust: 3.0 };
+    out.push(case("wind", zone(wind, 0.0, 0.0, 12.0, 18.0), jumpy));
+    let mut ceiling = zone(ZoneKind::Gravity { scale: -1.0 }, 4.0, 0.0, 8.0, 18.0);
+    ceiling.statics.push(StaticDef::block(4.0, -5.0, 8.0, 1.0));
+    out.push(case("ceiling", ceiling, jumpy));
+    out.push(case("swimming", zone(ZoneKind::Water, 3.0, 3.5, 14.0, 7.0), jumpy));
+    let mut belts = flat();
+    belts.statics[0].belt = 3.0;
+    out.push(case("belts", belts, jumpy));
+    let mut holes = flat();
+    for x in [-5.0, 0.0, 5.0] {
+        holes.statics.push(StaticDef::block(x, 3.0, 4.0, 0.4).one_way().crumbling(0.5, 1.5));
+    }
+    out.push(case("crumbling", holes, jumpy));
+    let mut portals = flat();
+    let end = |x: f32, y: f32, facing: f32| PortalEnd { pos: vec2(x, y), facing };
+    let half = 1.1;
+    portals.portals = vec![
+        PortalDef { ends: [end(-15.4, 4.9, 0.0), end(15.4, -3.0, std::f32::consts::PI)], half },
+        PortalDef {
+            ends: [
+                end(15.4, 4.9, std::f32::consts::PI),
+                end(0.0, -8.0, std::f32::consts::FRAC_PI_2),
+            ],
+            half,
+        },
+    ];
+    out.push(case("portals", portals, |t| roll(swing(t, 220))));
+
     out.push(case("seesaw", real("Proving Ground", vec2(1.5, 1.4)), |t| {
         roll(if t % 70 < 22 { swing(t, 140) } else { 0.0 })
     }));
@@ -570,6 +604,12 @@ fn own_movement_is_predicted_exactly() {
             "bounce pad",
             "own recoil",
             "pulse dash",
+            "wind",
+            "ceiling",
+            "swimming",
+            "belts",
+            "crumbling",
+            "portals",
         ] {
             let Feel { error, jerk, .. } = play(&situation(name), link(lag)).feel();
             assert!(error[1] < 0.02, "{name} at {lag}: {error:?}");
@@ -703,8 +743,9 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     ];
     for (name, f) in kinds {
         let [shown, real] = [0, 1].map(|i| played.deeds[i].iter().filter(|e| f(e)).count() as i32);
-        // Being stunned or shoved is news to the client.
-        let slack = if case.their_cards.is_empty() { 1 + real / 25 } else { 2 + real / 8 };
+        // Being stunned, shoved or pulled along by one's own tongue is news to the client.
+        let calm = case.their_cards.is_empty() && !case.cards.contains(&"Frog Tongue");
+        let slack = if calm { 1 + real / 25 } else { 2 + real / 8 };
         if (shown - real).abs() > slack {
             out.push(format!("{shown} {name} instead of {real}"));
         }

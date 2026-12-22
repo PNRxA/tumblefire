@@ -363,7 +363,7 @@ impl Arena {
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.paint(&frame.bullets, color, main, glow);
         self.particles.draw(main, glow);
-        elements::paint_water(main, glow, &view.map.def, t);
+        elements::paint_water(main, glow, &view.map.def, terrain, t);
         shadow.append(&cast, brush::Xf::IDENTITY);
 
         if frame.closing > 0.0 {

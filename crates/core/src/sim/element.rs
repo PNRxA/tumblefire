@@ -9,6 +9,8 @@ use rapier2d::parry::query;
 const BLOB_BUOYANCY: f32 = 1.3;
 /// Share of speed lost per second when fully under water.
 const WATER_DRAG: f32 = 3.0;
+/// How quickly planks lie down in the water, rad/s^2.
+const RIGHTING: f32 = 60.0;
 const BULLET_WATER_DRAG: f32 = 1.8;
 /// How much of the wind bullets feel. They are gone before it could do much.
 const BULLET_WIND: f32 = 0.7;
@@ -114,7 +116,16 @@ impl Sim {
             let slowed = 1.0 - WATER_DRAG * a.water * DT;
             let vel = Vec2::from(body.linvel()) * slowed + accel * DT;
             body.set_linvel(vel.into(), true);
-            body.set_angvel(body.angvel() * slowed, true);
+            let mut spin = body.angvel() * slowed;
+            if let crate::protocol::Shape::Box { half } = prop.def.shape
+                && half.x.max(half.y) > 1.5 * half.x.min(half.y)
+            {
+                // Long things float lying down.
+                let quarter = if half.x > half.y { 0.0 } else { std::f32::consts::FRAC_PI_2 };
+                let tilt = body.rotation().angle() + quarter;
+                spin -= (2.0 * tilt).sin() * RIGHTING * a.water.min(0.5) * DT;
+            }
+            body.set_angvel(spin, true);
         }
     }
 
