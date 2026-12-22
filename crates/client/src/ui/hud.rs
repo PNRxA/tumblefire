@@ -47,7 +47,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if let Some(result) = &hud.result {
         pen.fill(
             rect(0.0, 0.0, W, H),
-            rgb(0x120d20).with_alpha(0.8 * smooth(result.age as f32 * 3.0)),
+            rgb(0x120d20).with_alpha(0.76 * smooth(result.age as f32 * 3.0)),
         );
         match_result(pen, hud);
         toasts(pen, hud);
@@ -59,7 +59,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pen.fill(rect(0.0, 0.0, W, H), rgb(0x120d20).with_alpha(0.78));
     }
     strip(pen, hud);
-    if !waiting {
+    if !waiting && !choosing {
         reveals(pen, hud);
         kill_feed(pen, hud);
     }
@@ -380,8 +380,8 @@ fn band(pen: &mut Pen, y: f32, h: f32, t: f32, color: Color) {
         let h = h / 2.0 + grow;
         [v2(0.0, y - h + slant), v2(W, y - h - slant), v2(W, y + h - slant), v2(0.0, y + h + slant)]
     };
-    pen.poly(&shape(10.0), rgb(INK).with_alpha(0.9));
-    pen.poly(&shape(0.0), color.with_alpha(0.97));
+    pen.poly(&shape(10.0), rgb(INK));
+    pen.poly(&shape(0.0), color);
 }
 
 fn shout(size: f32) -> Text {
@@ -399,7 +399,7 @@ fn banner(pen: &mut Pen, hud: &HudState) {
             let pop = back_out(age / 0.35);
             pen.at(v2(W / 2.0, 330.0), -0.02, v2(pop, pop), |pen| {
                 pen.text(&title, V2::ZERO, shout(110.0));
-                let goal = format!("first to {} points", hud.room.points_to_win);
+                let goal = format!("{} - first to {}", hud.map, hud.room.points_to_win);
                 pen.text(&goal, v2(0.0, 84.0), display(32.0, rgb(YELLOW)).outline(5.0));
             });
             if left > 0.0 && left <= 3.0 {

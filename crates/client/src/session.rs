@@ -1,7 +1,6 @@
 //! One stay in a room: the connection, the interpolated view of the arena, and the ping.
 
 use crate::net::{Backend, NetEvent};
-use crate::ui::state::HudState;
 use crate::view::{Frame, View};
 use std::time::Instant;
 use tumblefire_core::Vec2;
@@ -25,8 +24,8 @@ pub struct Session {
 }
 
 pub enum News {
-    /// We are in.
-    Joined(Box<HudState>),
+    /// We are in. May come again, if the server had to start over with us.
+    Joined(Box<Welcome>),
     Snapshot(Snapshot),
     /// A request was refused; nothing to worry about.
     Refused(String),
@@ -69,7 +68,7 @@ impl Session {
             };
             match msg {
                 ServerMsg::Welcome(welcome) => {
-                    news.push(News::Joined(Box::new(HudState::new(&welcome))));
+                    news.push(News::Joined(welcome.clone()));
                     self.view = Some(View::new(*welcome));
                 }
                 ServerMsg::Snapshot(snapshot) => {

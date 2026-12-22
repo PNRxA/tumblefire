@@ -83,28 +83,41 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
 
     pen.text_fit(def.name, v2(0.0, y + 47.0), face.size.x - 30.0, display(37.0, rgb(CREAM)));
 
-    let lines = def.lines;
-    let step = if lines.len() > 3 { 28.0 } else { 34.0 };
-    let top = y + 90.0;
-    for (i, (text, good)) in lines.iter().enumerate() {
-        let y = top + i as f32 * step;
+    // Stat lines, as large as they fit; the flavour text gets what is left.
+    let bottom = face.position.y + face.size.y - 8.0;
+    let width = face.size.x - 62.0;
+    let flavour = body(19.0, rgb(LILAC));
+    let flavour_h = pen.wrap(def.description, face.size.x - 40.0, flavour).len() as f32 * 24.0;
+    let top = y + 74.0;
+    let mut size = 24.0;
+    let (rows, step) = loop {
+        let style = body(size, Color::WHITE);
+        let rows: Vec<(Vec<String>, bool)> =
+            def.lines.iter().map(|&(t, good)| (pen.wrap(t, width, style), good)).collect();
+        let count: usize = rows.iter().map(|(r, _)| r.len()).sum();
+        let step = size * 1.18;
+        let gaps = (rows.len() - 1) as f32 * 7.0;
+        if size <= 15.0 || count as f32 * step + gaps + flavour_h + 24.0 < bottom - top {
+            break (rows, step);
+        }
+        size -= 1.0;
+    };
+    let mut at = top + step / 2.0;
+    for (lines, good) in &rows {
         let color = rgb(if *good { 0x8fe57f } else { 0xff8f8f });
-        let style = body(24.0, color);
-        let w = pen.width(text, style).min(face.size.x - 70.0);
-        let x = -w / 2.0 - 4.0;
-        let (d, m) = (if *good { -1.0 } else { 1.0 }, v2(x - 8.0, y));
-        pen.poly(&[m + v2(-8.0, -5.0 * d), m + v2(0.0, 7.0 * d), m + v2(8.0, -5.0 * d)], color);
-        pen.text_fit(text, v2(x + 8.0, y), face.size.x - 70.0, style.left());
+        let style = body(size, color);
+        let w = lines.iter().map(|l| pen.width(l, style)).fold(0.0, f32::max);
+        let d = if *good { -1.0 } else { 1.0 };
+        let m = v2(-w / 2.0 - 10.0, at);
+        pen.poly(&[m + v2(-7.0, -5.0 * d), m + v2(0.0, 7.0 * d), m + v2(7.0, -5.0 * d)], color);
+        for line in lines {
+            pen.text(line, v2(8.0, at), style);
+            at += step;
+        }
+        at += 7.0;
     }
-    let flavour = body(20.0, rgb(LILAC));
-    let bottom = face.position.y + face.size.y;
-    let after = top + lines.len() as f32 * step - 12.0;
-    pen.paragraph(
-        def.description,
-        v2(0.0, (after + bottom - 6.0) / 2.0),
-        face.size.x - 44.0,
-        flavour,
-    );
+    let middle = (at - step / 2.0 + bottom) / 2.0;
+    pen.paragraph(def.description, v2(0.0, middle), face.size.x - 40.0, flavour);
 
     if owned > 0 {
         let at = v2(half.x - 24.0, -half.y + 24.0);
@@ -179,15 +192,33 @@ pub fn row(pen: &mut Pen, id: CardId, r: Rect2, count: usize, hover: f32) {
     let room = r.size.x - 52.0 - icon;
     pen.text_fit(card_name(id), v2(left, mid - 24.0), room, display(26.0, rgb(CREAM)).left());
     let Some(def) = def else { return };
-    // Upsides and downsides run on, wrapped by hand to keep their colours.
-    let (mut px, mut y) = (left, mid + 6.0);
-    for (text, good) in def.lines {
-        let style = body(18.0, rgb(if *good { 0x8fe57f } else { 0xff8f8f })).left();
-        let w = pen.width(text, style);
-        if px > left && px + w > left + room {
-            (px, y) = (left, y + 24.0);
+    // Upsides and downsides run on, word by word to keep their colours, as large as they fit.
+    let height = r.size.y - 50.0;
+    let mut size = 18.0;
+    loop {
+        let step = size * 1.2;
+        let mut words = vec![];
+        let (mut px, mut line) = (0.0, 0);
+        for (text, good) in def.lines {
+            let style = body(size, rgb(if *good { 0x8fe57f } else { 0xff8f8f })).left();
+            for word in text.split(' ') {
+                let w = pen.width(word, style);
+                if px > 0.0 && px + w > room {
+                    (px, line) = (0.0, line + 1);
+                }
+                words.push((word, style, v2(px, line as f32 * step)));
+                px += w + size * 0.27;
+            }
+            px += size * 0.65;
         }
-        pen.text(text, v2(px, y), style);
-        px += w + 16.0;
+        if size <= 12.0 || (line + 1) as f32 * step <= height {
+            let used = (line + 1) as f32 * step;
+            let top = mid - 8.0 + (height - used).min(step) * 0.5 + step * 0.5 - 2.0;
+            for (word, style, at) in words {
+                pen.text(word, v2(left, top) + at, style);
+            }
+            break;
+        }
+        size -= 1.0;
     }
 }

@@ -113,6 +113,8 @@ pub struct MatchResult {
 pub struct HudState {
     pub you: PlayerId,
     pub room: RoomInfo,
+    /// Name of the current map.
+    pub map: String,
     pub roster: Roster,
     pub phase: PhaseInfo,
     /// Seconds until the phase times out.
@@ -144,6 +146,7 @@ impl HudState {
         let mut s = Self {
             you: w.you,
             room: w.room.clone(),
+            map: w.map.def.name.clone(),
             roster: w.roster.iter().map(|r| (r.id, r.clone())).collect(),
             phase: w.phase,
             phase_left: seconds(w.phase.ticks_left),
@@ -168,10 +171,32 @@ impl HudState {
         s
     }
 
+    /// The state after a repeated `Welcome` (the server sends one when it had to drop messages for
+    /// us). Keeps what a `Welcome` does not tell.
+    pub fn resync(&mut self, w: &Welcome) {
+        let mut fresh = Self::new(w);
+        fresh.damage = std::mem::take(&mut self.damage);
+        fresh.toasts = std::mem::take(&mut self.toasts);
+        fresh.feed = std::mem::take(&mut self.feed);
+        fresh.states = std::mem::take(&mut self.states);
+        fresh.never_spawned = self.never_spawned;
+        if fresh.phase.phase == self.phase.phase && fresh.phase.round == self.phase.round {
+            fresh.banner = self.banner.take();
+            fresh.result = self.result.take();
+            fresh.pickers = std::mem::take(&mut self.pickers);
+            fresh.offer = self.offer.take();
+        }
+        *self = fresh;
+    }
+
     // ---------------------------------------------------------------- queries
 
     pub fn me(&self) -> Option<&RosterEntry> {
         self.roster.get(&self.you)
+    }
+    /// Whether you may change the number of bots: the human who has been here longest.
+    pub fn hosting(&self) -> bool {
+        self.roster.values().find(|r| !r.bot).is_some_and(|r| r.id == self.you)
     }
     pub fn alive(&self, id: PlayerId) -> bool {
         self.states.get(&id).is_some_and(PlayerState::alive)
@@ -329,12 +354,21 @@ impl HudState {
             }
             GameEvent::BotFillChanged(n) => self.room.bot_fill = *n,
             GameEvent::PhaseChanged(phase) => self.phase_changed(*phase),
+            GameEvent::MapChanged(map) => self.map = map.def.name.clone(),
             GameEvent::RoundEnded { winner, scores } => self.round_ended(*winner, scores),
             GameEvent::PicksStarted { pickers } => {
-                self.pickers = pickers.iter().map(|&id| Picker { id, picked: None }).collect();
+                // A repeated list only has those still choosing: remember who is done.
+                self.pickers.retain(|p| p.picked.is_some() && !pickers.contains(&p.id));
+                self.pickers.extend(pickers.iter().map(|&id| Picker { id, picked: None }));
             }
             GameEvent::CardOffered(offer) => {
                 let left = seconds(Some(offer.ticks_left)).expect("given");
+                if let Some(o) = &mut self.offer
+                    && o.offer.offer_id == offer.offer_id
+                {
+                    o.left = left; // a repeat
+                    return;
+                }
                 let first = self.offer.as_ref().is_none_or(|o| !o.offer.catch_up);
                 if offer.catch_up && first && !self.picking_fullscreen() {
                     let n = offer.more as u32 + 1;
@@ -403,6 +437,9 @@ impl HudState {
         }
         if phase.phase != Phase::MatchEnd {
             self.result = None;
+        }
+        if phase.phase == Phase::RoundEnd {
+            self.pickers.clear();
         }
         if matches!(phase.phase, Phase::Countdown | Phase::Playing | Phase::Warmup) {
             // Picks are over, whatever we heard of them. Catch-up offers stay.
@@ -695,6 +732,45 @@ mod tests {
         let next = PhaseInfo { phase: Phase::RoundEnd, round: 2, ticks_left: Some(60) };
         h.observe(&Snapshot { phase: next, ..Default::default() });
         assert_eq!(h.phase_left, Some(5.0));
+    }
+
+    #[test]
+    fn joining_in_the_middle_of_picks() {
+        let mut h = hud(Phase::CardPick);
+        h.apply(&GameEvent::PicksStarted { pickers: vec![1, 2] });
+        h.apply(&GameEvent::CardPicked { id: 2, card: CardId(2), auto: false });
+        h.apply(&GameEvent::PlayerJoined(entry(9, "Late")));
+        h.apply(&GameEvent::PicksStarted { pickers: vec![1, 9] });
+        let done: Vec<_> = h.pickers.iter().map(|p| (p.id, p.picked.is_some())).collect();
+        assert_eq!(done, vec![(2, true), (1, false), (9, false)]);
+        // The next round starts from scratch.
+        h.apply(&phase(Phase::RoundEnd, 3));
+        h.apply(&phase(Phase::CardPick, 3));
+        h.apply(&GameEvent::PicksStarted { pickers: vec![2] });
+        assert_eq!(h.pickers, vec![Picker { id: 2, picked: None }]);
+    }
+
+    #[test]
+    fn resync_keeps_what_is_going_on() {
+        let mut h = hud(Phase::CardPick);
+        h.apply(&offer(5, false, 0));
+        h.update(2.0);
+        h.toast(ToastKind::Info, None, "x");
+        h.resync(&welcome(Phase::CardPick));
+        h.apply(&offer(5, false, 0));
+        assert_eq!((h.offer.as_ref().unwrap().age, h.toasts.len()), (2.0, 1));
+        h.resync(&welcome(Phase::Playing));
+        assert_eq!(h.offer, None);
+    }
+
+    #[test]
+    fn the_first_human_hosts() {
+        let mut h = hud(Phase::Playing);
+        assert!(h.hosting());
+        h.apply(&GameEvent::PlayerJoined(RosterEntry { bot: true, ..entry(0, "Bot") }));
+        assert!(h.hosting());
+        h.apply(&GameEvent::PlayerJoined(entry(0, "Early")));
+        assert!(!h.hosting());
     }
 
     #[test]

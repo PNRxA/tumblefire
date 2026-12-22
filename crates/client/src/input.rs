@@ -2,8 +2,9 @@
 //! from the table below.
 
 use godot::classes::{
-    Image, ImageTexture, Input, InputEvent, InputEventJoypadButton, InputEventJoypadMotion,
-    InputEventKey, InputEventMouseButton, InputEventMouseMotion, InputMap, image, input,
+    Image, ImageTexture, Input, InputEvent, InputEventAction, InputEventJoypadButton,
+    InputEventJoypadMotion, InputEventKey, InputEventMouseButton, InputEventMouseMotion, InputMap,
+    image, input,
 };
 use godot::global::{JoyAxis, JoyButton, Key, MouseButton};
 use godot::prelude::*;
@@ -124,6 +125,78 @@ pub fn held(action: &str) -> bool {
     Input::singleton().is_action_pressed(action)
 }
 
+/// One step of `--press`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Press {
+    /// Seconds since start.
+    pub at: f64,
+    pub what: Pressed,
+    pub down: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pressed {
+    /// Name of an action, ours or one of Godot's `ui_*`.
+    Action(String),
+    /// Left mouse button at this place on a 1920x1080 screen.
+    Click(i32, i32),
+}
+
+impl Press {
+    /// `1.5:game_pause,2:click@960x500,3:+game_right`: things to press, and when. They are
+    /// released shortly after, or never with a `+`.
+    pub fn parse(script: &str) -> Option<Vec<Self>> {
+        let mut out = vec![];
+        for step in script.split(',') {
+            let (at, what) = step.split_once(':')?;
+            let at: f64 = at.parse().ok()?;
+            let (hold, what) = what.strip_prefix('+').map_or((false, what), |w| (true, w));
+            let what = match what.strip_prefix("click@") {
+                Some(place) => {
+                    let (x, y) = place.split_once('x')?;
+                    Pressed::Click(x.parse().ok()?, y.parse().ok()?)
+                }
+                None => Pressed::Action(what.into()),
+            };
+            out.push(Self { at, what: what.clone(), down: true });
+            if !hold {
+                out.push(Self { at: at + 0.1, what, down: false });
+            }
+        }
+        out.sort_by(|a, b| a.at.total_cmp(&b.at));
+        Some(out)
+    }
+}
+
+/// Makes Godot believe that something was pressed or released.
+pub fn simulate(press: &Press) {
+    let mut input = Input::singleton();
+    match &press.what {
+        Pressed::Action(name) => {
+            let mut e = InputEventAction::new_gd();
+            e.set_action(name.as_str());
+            e.set_pressed(press.down);
+            input.parse_input_event(&e);
+        }
+        &Pressed::Click(x, y) => {
+            let at = Vector2::new(x as f32, y as f32);
+            if press.down {
+                let mut e = InputEventMouseMotion::new_gd();
+                e.set_position(at);
+                e.set_global_position(at);
+                e.set_relative(Vector2::new(5.0, 5.0));
+                input.parse_input_event(&e);
+            }
+            let mut e = InputEventMouseButton::new_gd();
+            e.set_position(at);
+            e.set_global_position(at);
+            e.set_button_index(MouseButton::LEFT);
+            e.set_pressed(press.down);
+            input.parse_input_event(&e);
+        }
+    }
+}
+
 /// What the player touched last.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Device {
@@ -165,7 +238,9 @@ impl InputReader {
             }
         } else if event.clone().try_cast::<InputEventMouseButton>().is_ok() {
             (self.device, self.pad_aim) = (Device::Mouse, false);
-        } else if event.clone().try_cast::<InputEventKey>().is_ok() {
+        } else if event.clone().try_cast::<InputEventKey>().is_ok()
+            || event.clone().try_cast::<InputEventAction>().is_ok()
+        {
             self.device = Device::Keyboard;
         } else if let Ok(e) = event.clone().try_cast::<InputEventJoypadButton>() {
             (self.device, self.pad_aim, self.pad) = (Device::Pad, true, e.get_device());

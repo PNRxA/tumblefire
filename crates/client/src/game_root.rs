@@ -13,7 +13,7 @@ use crate::net::{Backend, Demo, Local, Remote, Scenario};
 use crate::paint::{Painter, to_screen, to_world};
 use crate::session::{News, Session};
 use crate::settings::Settings;
-use crate::ui::state::ToastKind;
+use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{Action, Page, Ui};
 use godot::classes::{
     DisplayServer, INode2D, InputEvent, Node2D, Os, ProjectSettings, ThemeDb, display_server,
@@ -105,7 +105,7 @@ impl INode2D for GameRoot {
             return;
         }
         let captured = self.ui().captures_input();
-        let mouse = to_world(self.base().get_global_mouse_position());
+        let mouse = self.screen_to_world(self.base().get_global_mouse_position());
         let Some(session) = &mut self.session else { return };
         let seq = session.next_seq();
         let input = if self.args.autoplay {
@@ -173,11 +173,20 @@ impl GameRoot {
     /// gameplay sounds and the announcer go here.
     fn update_arena(&mut self, _events: &[GameEvent], _dt: f64) {}
 
-    /// ARENA HOOK: called when entering a room (`Welcome`), including after a reconnect.
+    /// ARENA HOOK: called when entering a room (`Welcome`), including after a reconnect, and again
+    /// if the server had to resync us.
     fn enter_arena(&mut self) {}
 
     /// ARENA HOOK: called when the room is gone, before the menu appears.
     fn leave_arena(&mut self) {}
+
+    /// ARENA HOOK: how the arena is mapped to the screen, without camera shake.
+    fn screen_to_world(&self, at: Vector2) -> Vec2 {
+        to_world(at)
+    }
+    fn world_to_screen(&self, at: Vec2) -> Vector2 {
+        to_screen(at)
+    }
 
     /// Menu music in menus. In a room, `update_arena` decides.
     fn update_music(&mut self) {
@@ -283,11 +292,18 @@ impl GameRoot {
         let Some(session) = &mut self.session else { return };
         for news in session.poll(dt) {
             match news {
-                News::Joined(hud) => {
-                    godot_print!("joined room {} as player {}", hud.room.code, hud.you);
-                    self.flow.joined(&hud.room.code);
-                    self.ui().ctx.shared.borrow_mut().hud = Some(*hud);
-                    self.ui().reset(None);
+                News::Joined(welcome) => {
+                    godot_print!("joined room {} as player {}", welcome.room.code, welcome.you);
+                    self.flow.joined(&welcome.room.code);
+                    let shared = self.ui().ctx.shared.clone();
+                    let hud = &mut shared.borrow_mut().hud;
+                    match hud {
+                        Some(hud) => hud.resync(&welcome),
+                        None => {
+                            *hud = Some(HudState::new(&welcome));
+                            self.ui().reset(None);
+                        }
+                    }
                     self.enter_arena();
                 }
                 News::Snapshot(snapshot) => {
@@ -381,8 +397,11 @@ impl GameRoot {
             }
             Action::SetBotFill(n) => {
                 self.send(Some(ClientMsg::SetBotFill(n)));
-                // The world may be on hold: show the result anyway.
-                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                // Offline, the world is on hold: show the result anyway.
+                let offline = self.flow.offline();
+                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud
+                    && offline
+                {
                     hud.room.bot_fill = n;
                 }
             }
@@ -453,11 +472,8 @@ impl GameRoot {
         let captured = self.ui().captures_input();
         self.input.update_cursor(playing && !captured);
 
-        let crosshair = match &self.session {
-            Some(s) if playing && self.args.autoplay => Some(target_of(s).unwrap_or(Vec2::ZERO)),
-            Some(_) if playing && !captured => self.input.crosshair(),
-            _ => None,
-        };
+        let crosshair = self.input.crosshair().filter(|_| playing && !captured);
+        let crosshair = crosshair.map(|at| self.world_to_screen(at));
         let offline = self.flow.offline();
         let ping = self.session.as_ref().and_then(|s| s.ping).filter(|_| !offline);
         let show_board = playing
@@ -475,7 +491,7 @@ impl GameRoot {
             s.ping = ping.map(|p| p.round() as u32);
             s.offline = offline;
             s.scoreboard = show_board;
-            s.crosshair = crosshair.map(to_screen);
+            s.crosshair = crosshair;
             s.pad = pad;
         }
         self.ui().update(dt);
@@ -511,8 +527,11 @@ impl GameRoot {
 
     // ------------------------------------------------------------ automation
 
-    /// `--shot` and `--quit-after`.
+    /// `--press`, `--shot` and `--quit-after`.
     fn harness(&mut self) {
+        while self.args.press.first().is_some_and(|p| self.elapsed >= p.at) {
+            input::simulate(&self.args.press.remove(0));
+        }
         let mut quit_after = self.args.quit_after;
         if self.args.shot.is_some() && self.elapsed >= self.args.shot_after.unwrap_or(3.0) {
             let path = self.args.shot.take().expect("just checked");

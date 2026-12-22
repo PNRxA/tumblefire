@@ -6,8 +6,9 @@ use godot::prelude::*;
 use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::{PLAYER_COLORS, PlayerLook};
 
-pub const FACES: u8 = 8;
-pub const HATS: u8 = 8;
+/// Same numbers and same order as in the arena.
+pub const FACES: u8 = 6;
+pub const HATS: u8 = 9;
 
 pub fn player_color(look: PlayerLook) -> Color {
     rgb(PLAYER_COLORS[look.color as usize % PLAYER_COLORS.len()])
@@ -61,124 +62,84 @@ pub fn blob(pen: &mut Pen, center: V2, r: f32, look: PlayerLook, pose: Pose) {
         } else {
             face(pen, r, look.face % FACES, pose.look, pose.blink);
         }
-        hat(pen, r, look.hat % HATS, base);
+        hat(pen, r, look.hat % HATS);
     });
 }
 
 fn eye(pen: &mut Pen, at: V2, r: f32, look: V2, blink: bool) {
     if blink {
-        pen.arc(at - v2(0.0, r * 0.3), r * 0.8, 0.3, PI - 0.3, r * 0.35, rgb(INK));
+        pen.line(at - v2(r * 0.8, 0.0), at + v2(r * 0.8, 0.0), r * 0.35, rgb(INK));
         return;
     }
-    pen.circle(at, r, Color::WHITE);
-    let pupil = at + look * r * 0.4;
-    pen.circle(pupil, r * 0.56, rgb(INK));
-    pen.circle(pupil - v2(r * 0.18, r * 0.2), r * 0.18, Color::WHITE);
+    let size = v2(0.92, 1.12) * r;
+    pen.ellipse(at, size + v2(1.0, 1.0) * r * 0.16, rgb(INK).with_alpha(0.55));
+    pen.ellipse(at, size, Color::WHITE);
+    let pupil = at + look * r * 0.42;
+    pen.circle(pupil, r * 0.54, rgb(INK));
+    pen.circle(pupil - v2(r * 0.17, r * 0.2), r * 0.19, Color::WHITE);
 }
 
 fn face(pen: &mut Pen, r: f32, face: u8, look: V2, blink: bool) {
     let ink = rgb(INK);
     // The whole face shifts with the gaze, which makes the ball look round.
-    let o = look * r * 0.16 + v2(0.0, -r * 0.06);
-    let (l, right) = (o + v2(-r * 0.31, 0.0), o + v2(r * 0.31, 0.0));
-    let mouth = o + v2(0.0, r * 0.38);
-    let smile = |pen: &mut Pen, w: f32| {
-        pen.arc(mouth - v2(0.0, w * 0.75), w, 0.5, PI - 0.5, r * 0.075, ink);
+    let o = look * r * 0.18 + v2(0.0, -r * 0.08);
+    let at = |x: f32, y: f32| o + v2(x, y) * r;
+    // (offset, size) of the eyes
+    let eyes: &[(f32, f32)] = match face {
+        1 => &[(0.0, 0.38)],
+        3 => &[(-0.31, 0.3), (0.33, 0.2)],
+        _ => &[(-0.32, 0.25), (0.32, 0.25)],
     };
+    for &(x, size) in eyes {
+        eye(pen, at(x, 0.0), size * r, look, blink);
+        let side = -x.signum();
+        match face {
+            // half asleep
+            2 if !blink => {
+                let lid: Vec<V2> = (0..=10)
+                    .map(|i| {
+                        at(x, -0.02)
+                            + V2::from_angle(PI + i as f32 / 10.0 * PI) * r * v2(0.27, 0.32)
+                    })
+                    .collect();
+                pen.poly(&lid, ink);
+            }
+            // up for a fight
+            5 => pen.line(at(x - 0.26 * side, -0.36), at(x + 0.25 * side, -0.17), r * 0.12, ink),
+            _ => {}
+        }
+    }
+    if matches!(face, 0 | 4) {
+        for x in [-0.55, 0.55] {
+            pen.ellipse(at(x, 0.33), v2(0.12, 0.075) * r, rgb(0xff4d66).with_alpha(0.5));
+        }
+    }
+    let mouth = at(0.0, 0.46) + v2(look.x * 0.05, 0.0) * r;
     match face {
-        // cheerful
-        0 => {
-            eye(pen, l, r * 0.23, look, blink);
-            eye(pen, right, r * 0.23, look, blink);
-            smile(pen, r * 0.24);
-        }
-        // determined
-        1 => {
-            eye(pen, l, r * 0.21, look, blink);
-            eye(pen, right, r * 0.21, look, blink);
-            for s in [-1.0f32, 1.0] {
-                let b = o + v2(s * r * 0.33, -r * 0.24);
-                let d = v2(r * 0.2, s * -r * 0.1);
-                pen.line(b - d, b + d, r * 0.11, ink);
-            }
-            pen.line(mouth - v2(r * 0.14, 0.0), mouth + v2(r * 0.14, 0.0), r * 0.08, ink);
-        }
-        // sleepy
-        2 => {
-            for e in [l, right] {
-                eye(pen, e, r * 0.23, look, blink);
-                if !blink {
-                    let lid: Vec<V2> = (0..=10)
-                        .map(|i| e + V2::from_angle(PI + i as f32 / 10.0 * PI) * r * 0.25)
-                        .collect();
-                    pen.poly(&lid, ink);
-                }
-            }
-            pen.circle(mouth, r * 0.08, ink);
-        }
-        // cyclops
-        3 => {
-            eye(pen, o + v2(0.0, -r * 0.06), r * 0.36, look, blink);
-            smile(pen, r * 0.2);
-        }
-        // tiny dots, rosy cheeks
         4 => {
-            for (e, s) in [(l, -1.0), (right, 1.0)] {
-                pen.circle(e, r * if blink { 0.05 } else { 0.11 }, ink);
-                let cheek = e + v2(s * r * 0.12, r * 0.26);
-                pen.ellipse(cheek, v2(r * 0.14, r * 0.08), rgb(0xff5f7a).with_alpha(0.55));
-            }
-            let w = r * 0.1;
-            pen.arc(mouth - v2(w, w), w, 0.2, PI - 0.1, r * 0.06, ink);
-            pen.arc(mouth - v2(-w, w), w, 0.1, PI - 0.2, r * 0.06, ink);
-        }
-        // big laugh
-        5 => {
-            eye(pen, l, r * 0.2, look, blink);
-            eye(pen, right, r * 0.2, look, blink);
             let grin: Vec<V2> = (0..=14)
-                .map(|i| mouth - v2(0.0, r * 0.1) + V2::from_angle(i as f32 / 14.0 * PI) * r * 0.3)
+                .map(|i| {
+                    mouth + v2(0.0, -0.07 * r) + V2::from_angle(i as f32 / 14.0 * PI) * r * 0.25
+                })
                 .collect();
             pen.poly(&grin, ink);
-            pen.round(
-                rect(mouth.x - r * 0.16, mouth.y - r * 0.1, r * 0.32, r * 0.09),
-                2.0,
+            pen.fill(
+                rect(mouth.x - r * 0.17, mouth.y - r * 0.07, r * 0.34, r * 0.08),
                 Color::WHITE,
             );
-            pen.ellipse(mouth + v2(0.0, r * 0.12), v2(r * 0.13, r * 0.06), rgb(0xff5f7a));
         }
-        // shades
-        6 => {
-            let y = o.y - r * 0.02;
-            pen.line(
-                v2(o.x - r * 0.62, y - r * 0.1),
-                v2(o.x + r * 0.62, y - r * 0.1),
-                r * 0.1,
-                ink,
-            );
-            for e in [l, right] {
-                let g = Rect2::new(v2(e.x - r * 0.25, y - r * 0.14), v2(r * 0.5, r * 0.34));
-                pen.round(g, r * 0.12, ink);
-                let shine = v2(e.x - r * 0.08, y - r * 0.02);
-                pen.line(
-                    shine,
-                    shine + v2(r * 0.1, r * 0.1),
-                    r * 0.04,
-                    Color::WHITE.with_alpha(0.8),
-                );
-            }
-            pen.arc(mouth - v2(-r * 0.04, r * 0.16), r * 0.2, 0.3, PI - 1.2, r * 0.075, ink);
-        }
-        // astonished
+        5 => pen.arc(mouth + v2(0.0, r * 0.08), r * 0.19, PI * 1.2, PI * 1.8, r * 0.08, ink),
         _ => {
-            eye(pen, l, r * 0.26, look * 0.4, blink);
-            eye(pen, right, r * 0.26, look * 0.4, blink);
-            pen.ellipse(mouth + v2(0.0, r * 0.02), v2(r * 0.1, r * 0.13), ink);
+            pen.arc(mouth - v2(0.0, r * 0.08), r * 0.21, PI * 0.15, PI * 0.85, r * 0.08, ink);
+            if face == 3 {
+                let fang = [v2(0.03, 0.1), v2(0.14, 0.07), v2(0.09, 0.22)];
+                pen.poly(&fang.map(|p| mouth + p * r), Color::WHITE);
+            }
         }
     }
 }
 
-fn hat(pen: &mut Pen, r: f32, hat: u8, base: Color) {
+fn hat(pen: &mut Pen, r: f32, hat: u8) {
     let ink = rgb(INK);
     let line = (r * 0.055).max(1.5);
     let at = |x: f32, y: f32| v2(x * r, y * r);
@@ -250,18 +211,8 @@ fn hat(pen: &mut Pen, r: f32, hat: u8, base: Color) {
                 pen.poly_outlined(&horn, rgb(CREAM), line, ink);
             }
         }
-        // sprout
-        6 => {
-            pen.path(&[at(0.0, -0.88), at(0.03, -1.15), at(0.0, -1.35)], r * 0.1, rgb(0x2f7d3a));
-            for s in [-1.0f32, 1.0] {
-                pen.at(at(s * 0.25, -1.44), s * -0.45, V2::ONE, |pen| {
-                    pen.ellipse(V2::ZERO, v2(r * 0.33, r * 0.19), ink);
-                    pen.ellipse(V2::ZERO, v2(r * 0.27, r * 0.13), rgb(GREEN));
-                });
-            }
-        }
         // halo
-        7 => {
+        6 => {
             let c = at(0.0, -1.32 + (time() * 2.0).sin() * 0.04);
             let oval = |k: f32| -> Vec<V2> {
                 (0..=32)
@@ -271,8 +222,26 @@ fn hat(pen: &mut Pen, r: f32, hat: u8, base: Color) {
             pen.path(&oval(1.0), r * 0.2, ink);
             pen.path(&oval(1.0), r * 0.11, mix(rgb(YELLOW), Color::WHITE, 0.3));
         }
-        _ => {
-            let _ = base;
+        // antennae
+        7 => {
+            for s in [-1.0f32, 1.0] {
+                let bob = (time() * 4.0 + s).sin() * 0.05;
+                let tip = at(s * 0.45 + bob, -1.42);
+                pen.line(at(s * 0.22, -0.85), tip, r * 0.1, ink);
+                pen.circle(tip, r * 0.18, ink);
+                pen.circle(tip, r * 0.12, rgb(0x8dff7a));
+            }
         }
+        // pot plant
+        8 => {
+            for (s, color) in [(-1.0f32, 0x59c26au32), (1.0, 0x7be36b)] {
+                let leaf =
+                    [at(0.0, -1.1), at(s * 0.16, -1.5), at(s * 0.44, -1.62), at(s * 0.42, -1.3)];
+                pen.poly_outlined(&leaf, rgb(color), line, ink);
+            }
+            let pot = [at(-0.32, -1.16), at(0.32, -1.16), at(0.24, -0.76), at(-0.24, -0.76)];
+            pen.poly_outlined(&pot, rgb(0xd9774a), line, ink);
+        }
+        _ => {}
     }
 }

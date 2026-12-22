@@ -8,7 +8,19 @@ use tumblefire_core::protocol::DamageKind;
 /// Keywords found in card icon names (or in card names, as a fallback), most specific first,
 /// mapped to a glyph.
 const WORDS: &[(&str, &str)] = &[
-    ("lifesteal", "drop"),
+    ("boomerang", "boomerang"),
+    ("burst", "burst"),
+    ("crate", "crate"),
+    ("gum", "gum"),
+    ("hourglass", "hourglass"),
+    ("life", "life"),
+    ("poison", "flask"),
+    ("rage", "rage"),
+    ("ruler", "ruler"),
+    ("slam", "slam"),
+    ("trophy", "trophy"),
+    ("boot", "boot"),
+    ("dash", "dash"),
     ("leech", "drop"),
     ("vampire", "drop"),
     ("fang", "drop"),
@@ -39,9 +51,8 @@ const WORDS: &[(&str, &str)] = &[
     ("grenade", "bomb"),
     ("mine", "bomb"),
     ("rocket", "rocket"),
-    ("poison", "skull"),
-    ("toxic", "skull"),
-    ("venom", "skull"),
+    ("toxic", "flask"),
+    ("venom", "flask"),
     ("skull", "skull"),
     ("death", "skull"),
     ("fire", "flame"),
@@ -62,12 +73,10 @@ const WORDS: &[(&str, &str)] = &[
     ("jump", "jump"),
     ("hop", "jump"),
     ("frog", "jump"),
-    ("boot", "speed"),
-    ("shoe", "speed"),
+    ("shoe", "boot"),
     ("speed", "speed"),
     ("fast", "speed"),
     ("wind", "speed"),
-    ("dash", "speed"),
     ("magazine", "magazine"),
     ("ammo", "magazine"),
     ("clip", "magazine"),
@@ -107,7 +116,6 @@ const WORDS: &[(&str, &str)] = &[
     ("electr", "bolt"),
     ("rapid", "bolt"),
     ("trigger", "bolt"),
-    ("rage", "fist"),
     ("fist", "fist"),
     ("punch", "fist"),
     ("strong", "fist"),
@@ -154,7 +162,7 @@ pub fn damage_glyph(kind: DamageKind) -> (&'static str, u32) {
         DamageKind::Bullet => ("bullet", 0xffe08a),
         DamageKind::Explosion => ("bomb", 0xffa03a),
         DamageKind::Pulse => ("pulse", 0x7fd9ff),
-        DamageKind::Poison => ("skull", 0x9be35b),
+        DamageKind::Poison => ("flask", 0x9be35b),
         DamageKind::Fire => ("flame", 0xff8a3a),
         DamageKind::Crush => ("weight", 0xc9bfe6),
         DamageKind::Lava => ("flame", 0xff5533),
@@ -479,6 +487,113 @@ pub fn glyph(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color
             pen.line(p(-0.4, 0.0), p(0.5, 0.0), s * 0.2, color);
             pen.poly(&[p(0.35, -0.42), p(0.95, 0.0), p(0.35, 0.42)], color);
         }
+        "boomerang" => pen.at(c, (time() * 2.0).sin() * 0.3, V2::ONE, |pen| {
+            pen.path(
+                &[v2(-0.8, 0.6) * s, v2(-0.05, -0.6) * s, v2(0.82, 0.45) * s],
+                s * 0.36,
+                color,
+            );
+            pen.line(v2(-0.2, -0.35) * s, v2(0.1, -0.35) * s, s * 0.09, hole);
+        }),
+        "burst" => {
+            for (i, x) in [-0.7, 0.0, 0.7].into_iter().enumerate() {
+                let y = 0.35 - 0.35 * i as f32;
+                pen.circle(p(x + 0.14, y), s * 0.2, color);
+                pen.line(p(x - 0.32, y), p(x, y), s * 0.13, color);
+            }
+        }
+        "crate" => {
+            pen.round(Rect2::new(p(-0.78, -0.78), v2(1.56, 1.56) * s), s * 0.14, color);
+            let inner = Rect2::new(p(-0.55, -0.55), v2(1.1, 1.1) * s);
+            pen.round(inner, s * 0.05, hole);
+            pen.line(p(-0.52, -0.52), p(0.52, 0.52), s * 0.2, color);
+            pen.line(p(-0.52, 0.52), p(0.52, -0.52), s * 0.2, color);
+        }
+        "gum" => {
+            pen.circle(p(-0.1, 0.1), s * 0.62, color);
+            for (x, y, r) in
+                [(-0.72, 0.55, 0.26), (0.45, 0.68, 0.24), (0.55, -0.35, 0.28), (-0.6, -0.55, 0.22)]
+            {
+                pen.line(p(-0.1, 0.1), p(x, y), s * 0.24, color);
+                pen.circle(p(x, y), s * r, color);
+            }
+            pen.arc(p(-0.1, 0.1), s * 0.38, PI, PI * 1.5, s * 0.12, hole);
+        }
+        "hourglass" => {
+            pen.poly(&[p(-0.6, -0.8), p(0.6, -0.8), p(0.0, 0.05)], color);
+            pen.poly(&[p(-0.6, 0.8), p(0.0, -0.05), p(0.6, 0.8)], color);
+            for y in [-0.84, 0.84] {
+                pen.line(p(-0.68, y), p(0.68, y), s * 0.18, color);
+            }
+            pen.poly(&[p(-0.3, 0.68), p(0.0, 0.32), p(0.3, 0.68)], hole);
+        }
+        "life" => {
+            glyph(pen, "heart", c, s, color, hole);
+            pen.line(p(-0.3, 0.0), p(0.3, 0.0), s * 0.17, hole);
+            pen.line(p(0.0, -0.3), p(0.0, 0.3), s * 0.17, hole);
+        }
+        "flask" => {
+            pen.circle(p(0.0, 0.28), s * 0.62, color);
+            pen.fill(Rect2::new(p(-0.24, -0.8), v2(0.48, 0.7) * s), color);
+            pen.line(p(-0.36, -0.82), p(0.36, -0.82), s * 0.18, color);
+            pen.circle(p(-0.2, 0.3), s * 0.17, hole);
+            pen.circle(p(0.18, 0.12), s * 0.11, hole);
+            pen.circle(p(0.16, 0.52), s * 0.13, hole);
+        }
+        "rage" => {
+            pen.circle(c, s * 0.86, color);
+            for x in [-1.0, 1.0] {
+                pen.line(p(x * 0.55, -0.38), p(x * 0.14, -0.12), s * 0.15, hole);
+                pen.circle(p(x * 0.32, 0.06), s * 0.13, hole);
+            }
+            pen.arc(p(0.0, 0.72), s * 0.34, PI * 1.15, PI * 1.85, s * 0.13, hole);
+        }
+        "ruler" => pen.at(c, -0.7, V2::ONE, |pen| {
+            pen.round(Rect2::new(v2(-1.0, -0.36) * s, v2(2.0, 0.72) * s), s * 0.1, color);
+            for i in 0..6 {
+                let x = -0.75 + i as f32 * 0.3;
+                let y = if i % 2 == 0 { 0.1 } else { -0.08 };
+                pen.line(v2(x, -0.36) * s, v2(x, y) * s, s * 0.08, hole);
+            }
+        }),
+        "slam" => {
+            pen.line(p(0.0, -0.9), p(0.0, -0.1), s * 0.28, color);
+            pen.poly(&[p(-0.55, -0.12), p(0.55, -0.12), p(0.0, 0.5)], color);
+            pen.line(p(-0.8, 0.76), p(0.8, 0.76), s * 0.17, color);
+            for x in [-1.0, 1.0] {
+                pen.line(p(x * 0.62, 0.42), p(x * 0.92, 0.12), s * 0.13, color);
+            }
+        }
+        "trophy" => {
+            pen.ring(p(0.0, -0.4), s * 0.68, s * 0.14, color);
+            pen.fill(Rect2::new(p(-0.48, -0.88), v2(0.96, 0.6) * s), color);
+            let bowl = around(p(0.0, -0.3), v2(0.48, 0.55) * s, 0.0, PI, 14);
+            pen.poly(&bowl, color);
+            pen.line(p(0.0, 0.1), p(0.0, 0.6), s * 0.22, color);
+            pen.line(p(-0.4, 0.78), p(0.4, 0.78), s * 0.24, color);
+        }
+        "boot" => {
+            let boot = [
+                p(-0.6, -0.85),
+                p(0.12, -0.85),
+                p(0.14, -0.05),
+                p(0.72, 0.18),
+                p(0.85, 0.6),
+                p(-0.6, 0.6),
+            ];
+            pen.poly(&boot, color);
+            pen.line(p(-0.52, 0.76), p(0.78, 0.76), s * 0.2, color);
+            pen.line(p(-0.55, -0.55), p(0.05, -0.55), s * 0.1, hole);
+        }
+        "dash" => {
+            for (x, k) in [(-0.75, 0.6), (-0.15, 0.8), (0.45, 1.0)] {
+                pen.path(
+                    &[p(x - 0.1, -0.6 * k), p(x + 0.4 * k, 0.0), p(x - 0.1, 0.6 * k)],
+                    s * 0.2,
+                    color,
+                );
+            }
+        }
         "people" => {
             pen.circle(p(0.0, -0.4), s * 0.38, color);
             let b = around(p(0.0, 0.85), v2(0.72, 0.75) * s, PI, TAU, 14);
@@ -541,10 +656,11 @@ mod tests {
     fn finds_glyphs() {
         assert_eq!(glyph_for("heart", ""), "heart");
         assert_eq!(glyph_for("nonsense", "Explosive Rounds"), "bomb");
+        assert_eq!(glyph_for("lifebuoy", ""), "life");
         assert_eq!(glyph_for("?", "?"), "star");
-        // Every current card has something better than the fallback.
         for c in tumblefire_core::cards::CARDS {
-            assert_ne!(glyph_for(c.icon, c.name), "star", "{}", c.icon);
+            let drawn = glyph_for(c.icon, "");
+            assert!(drawn != "star" || c.icon == "star", "no picture for {:?}", c.icon);
         }
     }
 }

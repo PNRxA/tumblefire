@@ -389,7 +389,7 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     for (title, y, n, set) in rows {
         label(ctx, &root, v2(x + 8.0, y), title, small);
         for i in 0..n {
-            let size = 96.0;
+            let size = (848.0 / n as f32 - 10.0).min(96.0);
             let r = rect(x + i as f32 * (size + 10.0), y + 30.0, size, size + 14.0);
             let c = ctx.clone();
             let b = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), move || {
@@ -442,7 +442,7 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                     }
                     _ => {
                         let look = PlayerLook { hat: i, ..mine };
-                        blob(pen, v2(0.0, 16.0), 27.0, look, Pose::default());
+                        blob(pen, v2(0.0, 18.0), 25.0, look, Pose::default());
                     }
                 });
             });
@@ -484,8 +484,7 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         "Ask a friend for the code on their screen",
         body(28.0, rgb(LILAC)),
     );
-    let mut code = line_edit(&root, rect(710.0, 408.0, 500.0, 140.0), "", ROOM_CODE_LEN, 96);
-    code.set_placeholder("CODE");
+    let code = line_edit(&root, rect(710.0, 408.0, 500.0, 140.0), "", ROOM_CODE_LEN, 96);
     let mut me = code.clone();
     code.signals().text_changed().connect(move |text: GString| {
         let text = text.to_string();
@@ -733,7 +732,11 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let bots = |d: i8| {
         let c = ctx.clone();
         move || {
-            let now = c.shared.borrow().hud.as_ref().map(|h| (h.room.bot_fill, h.room.max_players));
+            let now = {
+                let s = c.shared.borrow();
+                let hud = s.hud.as_ref().filter(|h| h.hosting());
+                hud.map(|h| (h.room.bot_fill, h.room.max_players))
+            };
             if let Some((n, max)) = now {
                 c.act(Action::SetBotFill(n.saturating_add_signed(d).min(max)));
             }
@@ -749,10 +752,17 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(x + w / 2.0, 690.0, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
-        let n = s.hud.as_ref().map_or(0, |h| h.room.bot_fill);
+        let Some(hud) = &s.hud else { return };
+        let n = hud.room.bot_fill;
         let text = if n == 0 { "NO BOTS".into() } else { format!("UP TO {n}") };
         pen.text(&text, v2(0.0, -14.0), display(34.0, rgb(CREAM)));
-        let hint = if n == 0 { "humans only" } else { "players, filled with bots" };
+        let hint = if !hud.hosting() {
+            "only the host can change it"
+        } else if n == 0 {
+            "humans only"
+        } else {
+            "players, filled with bots"
+        };
         pen.text(hint, v2(0.0, 20.0), body(21.0, rgb(LILAC)));
     });
 
