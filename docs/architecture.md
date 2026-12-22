@@ -46,4 +46,14 @@ contribute what is private, such as card offers and what the server made of thei
 the last public events, so that another one can take over without a gap when the feed's player
 leaves. Each has its own `Predictor`. Neither the server nor the protocol knows about couches.
 
+## Rules, teams and modes on screen
+
+`ui/state.rs` keeps two sets of rules: the settings (what the host wants, shown and edited in
+`ui/lobby.rs` by way of the `Form` in `ui/rules.rs`) and the setup of the running round, from which
+everything else is drawn. Objectives come with the snapshots: `ui/modes.rs` shows them in the HUD,
+`arena/hill.rs` in the arena. Votes and chat live in `ui/social.rs` and are drawn by `ui/talk.rs`,
+public rooms in `ui/browser.rs`. The rooms themselves are described in `docs/server.md`.
+
+## Input
+
 What to press is up to `controls.rs`; `input.rs` turns events into deeds and input per device.

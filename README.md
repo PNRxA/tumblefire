@@ -9,6 +9,8 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
 - **[72 cards](docs/cards.md)** that stack and combine: homing chewing gum, boomerang shotguns, a
   gun that is mostly an engine.
 - **[14 maps](docs/maps.md)**, from lava lakes to a pinball table and upside-down space stations.
+- **Four modes**: last blob standing, king of the hill, hot potato and stock, each for everybody on
+  their own or in teams, with ten twists from low gravity to one hit.
 - **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
   seats and make room when people arrive.
 - **Up to four on one couch**, with a gamepad each (or one of you on mouse and keyboard), offline
@@ -79,8 +81,13 @@ Somebody has to run a server; there is no official one. Enter its address under 
 Server**, such as `ws://203.0.113.5:7777` or `wss://play.example.com`. Then:
 
 - **Quick Play** joins the fullest public room, or opens one.
-- **New Room** opens a private one. Give friends the code shown in the pause menu.
+- **Find a Room** lists the public rooms, to join or to watch.
+- **New Room** opens your own, with your rules. Give friends the code shown in the pause menu.
 - **Join Code** gets them in.
+
+Whoever opened a room is its host and can change rules and bots at any time (pause menu, *Rules and
+bots*). Troublemakers can be muted there, removed by the host of a private room, or voted out of a
+public one.
 
 The first start makes up a name for you; change it in the menu. Namesakes in a room get a number.
 

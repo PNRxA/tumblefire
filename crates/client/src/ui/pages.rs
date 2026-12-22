@@ -939,6 +939,9 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     PageNode::new(root, &resume)
 }
 
+/// Icon, text, and the team it is about.
+type Label = (&'static str, String, Option<u8>);
+
 /// Whoever has the page open.
 fn myself(s: &Shared) -> Option<(usize, &RosterEntry)> {
     let hud = s.hud.as_ref()?;
@@ -952,7 +955,7 @@ fn watch_action(s: &Shared) -> Option<Action> {
     let watch = !local.changing.unwrap_or(me.spectator);
     Some(Action::Send(Some(slot), ClientMsg::SetSpectating(watch)))
 }
-fn watch_label(s: &Shared) -> Option<(&'static str, String, Option<u8>)> {
+fn watch_label(s: &Shared) -> Option<Label> {
     let (slot, me) = myself(s)?;
     let local = s.hud.as_ref()?.local(slot)?;
     Some(match (local.changing, me.spectator) {
@@ -968,7 +971,7 @@ fn team_action(s: &Shared) -> Option<Action> {
     let team = (me.team? + 1) % hud.settings.teams;
     Some(Action::Send(Some(slot), ClientMsg::SetTeam { team }))
 }
-fn team_label(s: &Shared) -> Option<(&'static str, String, Option<u8>)> {
+fn team_label(s: &Shared) -> Option<Label> {
     let team = myself(s)?.1.team?;
     team_action(s).map(|_| ("swap", super::teams::team_title(team), Some(team)))
 }
@@ -979,7 +982,7 @@ fn own_button(
     parent: &Gd<Control>,
     r: Rect2,
     action: fn(&Shared) -> Option<Action>,
-    label: fn(&Shared) -> Option<(&'static str, String, Option<u8>)>,
+    label: fn(&Shared) -> Option<Label>,
 ) -> Gd<godot::classes::Button> {
     let c = ctx.clone();
     let act = move || {

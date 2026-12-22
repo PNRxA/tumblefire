@@ -7,7 +7,7 @@ use crate::couch::{Device, Press as Meaning};
 use godot::classes::{
     DisplayServer, Image, ImageTexture, Input, InputEvent, InputEventAction,
     InputEventJoypadButton, InputEventJoypadMotion, InputEventKey, InputEventMouseButton,
-    InputEventMouseMotion, InputEventWithModifiers, Os, image, input,
+    InputEventMouseMotion, InputEventWithModifiers, InputMap, Os, image, input,
 };
 use godot::global::{JoyAxis, JoyButton, Key, MouseButton, MouseButtonMask};
 use godot::prelude::*;
@@ -20,8 +20,16 @@ const PAD_AIM: f32 = 6.0;
 /// How far a trigger or stick has to be moved to count as a button.
 const FIRM: f32 = 0.5;
 
-/// Keys are named after what is printed on them, whatever the layout.
+/// Once at the start. Keys are named after what is printed on them, whatever the layout.
 pub fn set_up() {
+    // Godot 4.7 walks through menus with a gamepad, but has no button on it to press things with.
+    let mut accept = InputEventJoypadButton::new_gd();
+    accept.set_button_index(JoyButton::A);
+    accept.set_device(-1); // any
+    let mut map = InputMap::singleton();
+    if !map.action_has_event("ui_accept", &accept) {
+        map.action_add_event("ui_accept", &accept);
+    }
     controls::name_keys_with(|code| {
         let key =
             DisplayServer::singleton().keyboard_get_keycode_from_physical(Key::from_ord(code));

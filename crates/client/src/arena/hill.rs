@@ -193,8 +193,10 @@ pub fn paint_bomb(
 
     // Held up high, above the name.
     let size = 21.0 + 3.5 * beat * hurry;
-    let hold = at + v2(0.0, -r - 96.0 - 3.0 * beat);
-    let hold = if blob.pos.y < -330.0 { at + v2(0.0, r + 96.0) } else { hold };
+    // The people here have a marker above their name as well.
+    let above = if own { 146.0 } else { 96.0 };
+    let hold = at + v2(0.0, -r - above - 3.0 * beat);
+    let hold = if blob.pos.y < -230.0 - above { at + v2(0.0, r + 96.0) } else { hold };
     back.circle(hold, size + 3.0, fade(rgb(INK), 0.2));
     over.circle(hold, size + 5.0, rgb(INK));
     let flash = if (t * rate).fract() < 0.5 && left < 0.5 { 1.0 } else { 0.0 };

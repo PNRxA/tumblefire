@@ -736,7 +736,7 @@ fn page_number(pen: &mut Pen, at: V2, page: usize, pages: usize) {
 
 enum Entry<'a> {
     BuiltIn(&'a MapDef),
-    Custom(Custom),
+    Custom(Box<Custom>),
 }
 
 fn built_in() -> &'static [MapDef] {
@@ -752,7 +752,7 @@ fn entry(s: &Shared, i: usize) -> Option<Entry<'static>> {
     }
     let chosen = &s.form.as_ref()?.draft.custom_maps;
     let custom = custom::offered(chosen, &s.library).into_iter().nth(i - own.len())?;
-    Some(Entry::Custom(custom))
+    Some(Entry::Custom(Box::new(custom)))
 }
 fn map_pages(s: &Shared) -> usize {
     let chosen = s.form.as_ref().map_or(&[][..], |f| &f.draft.custom_maps);

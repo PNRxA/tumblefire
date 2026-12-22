@@ -209,8 +209,6 @@ pub struct HudState {
     pub taken: Option<(Option<Side>, f64)>,
     /// The longest fuse seen on this bomb.
     pub fuse_total: u16,
-    /// Cards that were dealt to everybody, for show.
-    pub dealt: Option<(DealReason, Vec<(PlayerId, CardId)>, f64)>,
     pub social: Social,
     /// Newest known state per player.
     pub states: BTreeMap<PlayerId, PlayerState>,
@@ -245,7 +243,6 @@ impl HudState {
             passed: None,
             taken: None,
             fuse_total: 0,
-            dealt: None,
             social: Social::default(),
             states: BTreeMap::new(),
             sounds: vec![],
@@ -498,17 +495,12 @@ impl HudState {
             *left = (*left - dt).max(0.0);
         }
         self.social.update(dt);
-        for age in [
-            self.passed.as_mut().map(|p| &mut p.2),
-            self.taken.as_mut().map(|t| &mut t.1),
-            self.dealt.as_mut().map(|d| &mut d.2),
-        ]
-        .into_iter()
-        .flatten()
+        for age in [self.passed.as_mut().map(|p| &mut p.2), self.taken.as_mut().map(|t| &mut t.1)]
+            .into_iter()
+            .flatten()
         {
             *age += dt;
         }
-        self.dealt = self.dealt.take().filter(|d| d.2 < REVEAL_LIFE);
         for left in self.locals.iter_mut().filter_map(|l| l.respawning.as_mut()) {
             *left = (*left - dt).max(0.0);
         }
@@ -675,7 +667,24 @@ impl HudState {
                 self.objective = Objective::None;
             }
             GameEvent::CardsDealt { reason, gained } => {
-                self.dealt = Some((*reason, gained.clone(), 0.0));
+                // The roster knows already; this is for show.
+                let name = super::cards::card_name;
+                let mine = gained.iter().find(|g| self.is_local(g.0) && !self.couch());
+                let text = match (reason, gained.first(), mine) {
+                    (DealReason::HeadStart, ..) => "Head start: random cards for all".into(),
+                    (DealReason::SameForAll, Some(g), _) => format!("For everybody: {}", name(g.1)),
+                    (DealReason::Musical, _, Some(g)) => format!("Passed on to you: {}", name(g.1)),
+                    (DealReason::Musical, ..) => "Everybody passes a card on".into(),
+                    (DealReason::SameForAll, None, _) => return,
+                };
+                self.toast(ToastKind::Cards, None, text);
+                // Three at once per player would be too much to look at.
+                if *reason != DealReason::HeadStart {
+                    for &(id, card) in gained {
+                        self.reveals.retain(|r| r.id != id);
+                        self.reveals.push(Reveal { id, card, age: 0.0 });
+                    }
+                }
             }
             GameEvent::BombPassed { from, to, fuse } => {
                 self.passed = Some((*from, *to, 0.0));
@@ -1418,6 +1427,20 @@ mod tests {
         assert_eq!((h.lives(1), h.lives(2), h.lives(3)), (Some(2), Some(0), None));
         h.apply(&phase(Phase::Countdown, 3));
         assert_eq!(h.lives(1), None);
+    }
+
+    #[test]
+    fn cards_nobody_chose_are_shown() {
+        let mut h = hud(Phase::Countdown);
+        let gained = vec![(1, CardId(3)), (2, CardId(3))];
+        let deal = |reason| GameEvent::CardsDealt { reason, gained: gained.clone() };
+        let before = h.me(None).unwrap().cards.clone();
+        h.apply(&deal(DealReason::SameForAll));
+        assert_eq!(h.reveals.len(), 2);
+        h.apply(&deal(DealReason::Musical));
+        assert_eq!(h.reveals.len(), 2, "one at a time for each");
+        assert!(h.toasts.iter().any(|t| t.text.starts_with("Passed on to you")));
+        assert_eq!(h.me(None).unwrap().cards, before, "the roster says who has what");
     }
 
     #[test]
