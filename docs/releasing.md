@@ -14,7 +14,7 @@
 
 The release then has the game for Linux, Windows and macOS, the server for the same three, and
 `SHA256SUMS.txt`. The server's container image goes to `ghcr.io/pnrxa/tumblefire-server`, as `0.2.0`
-and `latest`.
+and `latest`, and to Docker Hub under the same tags once that is [set up](#docker-hub).
 
 - **The tag is the version.** Nothing in the repository has to change first. It must look like
   `v0.2.0` or `v0.2.0-rc.1`; anything else is refused, and the run says so.
@@ -22,9 +22,7 @@ and `latest`.
   one keeps `latest` of the container image where it is.
 - **Protocol**: if it changed since the last release, `PROTOCOL_VERSION` must have changed too, or
   old clients will talk nonsense to new servers.
-- **Once, after the first release**: check that the
-  [container image](https://github.com/users/PNRxA/packages/container/package/tumblefire-server) is
-  public. New packages may start out private: *Package settings > Change visibility*.
+- **Once, after the first release**: [make the container package public](#public-images).
 - Leave *release immutability* off in the repository settings. It forbids adding downloads to a
   published release.
 
@@ -50,6 +48,51 @@ If there is no run at all (say, a release made for a tag that existed before), s
 [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) > **Run
 workflow**, and select the *tag* instead of `main`.
 
+## Docker Hub
+
+Releases also put the server's image on [Docker Hub](https://hub.docker.com) once these three exist.
+Until then that step is skipped.
+
+1. On Docker Hub: **My Hub > Repositories > Create repository**, named `tumblefire-server`, with the
+   visibility **Public**. (If you leave this out, the first release tries to create it, and it gets
+   the account's default privacy if the token may not choose.)
+2. On Docker Hub: **Account settings > Personal access tokens > Generate new token**, with the
+   permission **Read & Write**. Not the account's password. If the token expires, the step fails
+   from then on, until there is a new one.
+3. On GitHub, in this repository: **Settings > Secrets and variables > Actions**.
+
+| Tab | Name | Value |
+|---|---|---|
+| Secrets | `DOCKERHUB_USERNAME` | the Docker Hub account that the token belongs to |
+| Secrets | `DOCKERHUB_TOKEN` | the access token |
+| **Variables** | `DOCKERHUB_REPOSITORY` | account and repository, in lower case: `someuser/tumblefire-server` |
+
+To check them without releasing anything, start a trial: push to `release-test`, or use **Run
+workflow** on a branch. The run's summary says which of the three are there, whether signing in
+works, and whether the repository is public. It writes nothing to Docker Hub, so whether the token
+may write only shows on a release.
+
+On a release, the job `publish-dockerhub` comes last. It copies the image from ghcr.io, so both have
+the same digest, and moves `latest` only if it moved there. If it fails, the release and ghcr.io
+already have everything: fix the cause, then **Re-run failed jobs**, which repeats just that. GitHub
+masks the user name in logs, so names there can look like `***/tumblefire-server`.
+
+Afterwards, put the account's name into the [template for Unraid](../unraid/tumblefire-server.xml)
+in place of `DOCKERHUB_NAMESPACE`.
+
+## Public images
+
+Each release checks whether strangers can pull its images, and its summary says so if they cannot.
+
+- **ghcr.io**: one click, once. GitHub creates container packages as private, and its API cannot
+  change that ([GitHub's documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)).
+  After the first release, open the
+  [package's settings](https://github.com/users/PNRxA/packages/container/tumblefire-server/settings),
+  press **Change visibility** at the bottom, choose **Public** and confirm. It stays public for all
+  later versions, and cannot be made private again.
+- **Docker Hub**: nothing to do if you created the repository as public. Otherwise: the repository's
+  **Settings > Visibility settings > Make public**.
+
 ## What the workflows do
 
 | Workflow | Runs on | Does |
@@ -69,11 +112,11 @@ The release workflow
    without it,
 5. builds the server's container image and shakes hands with it, and runs the checks of `ci.yml`,
 6. **only on a tag, and if all of that went well**: attaches the files to the release
-   (`scripts/release.sh`), then pushes the image.
+   (`scripts/release.sh`), then pushes the image to ghcr.io, then copies it to Docker Hub.
 
 Without a tag it is a trial, with a version like `0.0.0-test.g1a2b3c4`. The archives are at the
-bottom of the run's page, for signed-in GitHub users, and the last job prints what it would have
-done.
+bottom of the run's page, for signed-in GitHub users, the `publish` job prints what it would have
+done, and the last one checks the settings for Docker Hub.
 
 The version in the repository only shows in local builds. To change it: `scripts/version.sh 0.2.0`.
 

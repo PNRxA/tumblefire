@@ -106,13 +106,14 @@ To run a server, take `tumblefire-server` from the releases page, or Docker:
 docker run -d -p 7777:7777 ghcr.io/pnrxa/tumblefire-server
 ```
 
-It is a single program with no state and little appetite. Options, deployment and TLS for `wss://`:
-**[docs/server.md](docs/server.md)**.
+It is a single program with no state and little appetite. Options, deployment, Unraid and TLS for
+`wss://`: **[docs/server.md](docs/server.md)**.
 
 ## Release it
 
 [Draft a new release](https://github.com/PNRxA/tumblefire/releases/new), type a new tag such as
 `v0.2.0`, and publish. GitHub builds everything and attaches the downloads some 25 minutes later.
+The server's image goes to ghcr.io and, once set up, to Docker Hub.
 Details: **[docs/releasing.md](docs/releasing.md)**.
 
 ## Build it

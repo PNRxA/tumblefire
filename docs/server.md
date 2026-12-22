@@ -17,7 +17,16 @@ Then open the port in the firewall (and forward it, behind a home router), and t
 enter `ws://<your address>:7777` as the server in the game's settings. Clients and server should
 be of the same version; a server turns away clients with a different protocol.
 
-The image is for x86_64. On other machines, build it there.
+The same image is on two registries, with a tag per version (`0.2.0`) and `latest` for the newest
+that is not a prerelease:
+
+```sh
+docker pull ghcr.io/pnrxa/tumblefire-server
+docker pull DOCKERHUB_NAMESPACE/tumblefire-server   # replace with the project's Docker Hub account
+```
+
+It is for x86_64 (`linux/amd64`) only. On other machines, build it there. It logs to stdout, runs as
+any user (`--user`), and writes nothing, so it needs no volume and works with `--read-only`.
 
 | Flag | Environment | Default | |
 |---|---|---|---|
@@ -37,6 +46,45 @@ ones.
 
 The flags are only what rooms start with: whoever has been in a room longest is its host and can
 change its settings (mode, teams, bots, maps, whether it is public, ...).
+
+## Running on Unraid
+
+There is a [template](../unraid/tumblefire-server.xml). In Unraid's terminal, with the project's
+Docker Hub account in place of `someuser`:
+
+```sh
+cd /boot/config/plugins/dockerMan/templates-user
+wget -O my-tumblefire-server.xml https://raw.githubusercontent.com/PNRxA/tumblefire/main/unraid/tumblefire-server.xml
+sed -i s/DOCKERHUB_NAMESPACE/someuser/ my-tumblefire-server.xml
+```
+
+Then **Docker > Add Container**, select `tumblefire-server` under **Template**, and **Apply**.
+
+Without the template, fill in the same page by hand:
+
+- **Repository**: `someuser/tumblefire-server`, or `ghcr.io/pnrxa/tumblefire-server`
+- **Network Type**: `Bridge`
+- **Add another Path, Port, Variable... > Port**: container port `7777`, host port `7777` or any
+  other that is free, TCP
+- the same with **Variable**, for whatever you want to change: a name from the *Environment* column
+  above, such as `TUMBLEFIRE_BOT_FILL`. Leave out the others, as an empty value is not a default.
+
+It needs no paths and has no web page.
+
+**To play**, everybody opens **Settings** in the game and types `ws://SERVER-IP:7777` into
+**Server**, with Unraid's address and the host port. `SERVER-IP` alone means the same for port 7777.
+
+**Over the internet**, either
+
+- forward the TCP port in the router to Unraid. Players enter `ws://<your public address>:7777`; or
+- use a reverse proxy with a certificate, such as SWAG or Nginx Proxy Manager. Point it at
+  `http://SERVER-IP:7777` with websockets allowed (see [TLS](#tls)), set `TUMBLEFIRE_TRUST_PROXY` to
+  `true` (see [limits](#limits)), and do not forward port 7777 itself. Players enter
+  `wss://play.example.com`.
+
+**Updates**: *Check for Updates* on the Docker page follows the `latest` tag, so it offers each new
+release, but no prereleases. Updating ends running matches. Players need the matching version of the
+game; to stay on one, put its tag into the repository, such as `:0.2.0`.
 
 ## Limits
 

@@ -14,7 +14,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/tumblefire-server /usr/local/bin/
 
 FROM debian:bookworm-slim
-LABEL org.opencontainers.image.source="https://github.com/PNRxA/tumblefire" \
+ARG VERSION=dev
+# `source` also links the package on ghcr.io to the repository.
+LABEL org.opencontainers.image.title="Tumblefire server" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.documentation="https://github.com/PNRxA/tumblefire/blob/main/docs/server.md" \
+      org.opencontainers.image.source="https://github.com/PNRxA/tumblefire" \
       org.opencontainers.image.description="Tumblefire dedicated server"
 RUN useradd --system --no-create-home tumblefire
 COPY --from=build /usr/local/bin/tumblefire-server /usr/local/bin/
