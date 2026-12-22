@@ -1,20 +1,33 @@
 use clap::Parser;
 use tokio::net::TcpListener;
-use tumblefire_server::{RoomSettings, serve};
+use tumblefire_server::{RoomSettings, serve_until};
 
-/// Tumblefire dedicated server
+/// Tumblefire dedicated server.
+///
+/// Speaks plain websocket (ws://). For wss://, run it behind a proxy that terminates TLS. Set
+/// RUST_LOG (e.g. "tumblefire_server=debug") for more or less logging.
 #[derive(Parser)]
+#[command(version)]
 struct Args {
-    #[arg(long, default_value_t = 7777)]
+    #[arg(long, env = "TUMBLEFIRE_PORT", default_value_t = 7777)]
     port: u16,
-    #[arg(long, default_value = "0.0.0.0")]
+    /// Address to listen on; use 127.0.0.1 behind a proxy on the same machine
+    #[arg(long, visible_alias = "bind", env = "TUMBLEFIRE_HOST", default_value = "0.0.0.0")]
     host: String,
-    /// Bots top every room up to this many players
-    #[arg(long, default_value_t = 4)]
+    /// Bots top new rooms up to this many players (0 = no bots)
+    #[arg(long, env = "TUMBLEFIRE_BOT_FILL", default_value_t = 3,
+          value_parser = clap::value_parser!(u8).range(0..=7))]
     bot_fill: u8,
+    /// Round wins that win a match
+    #[arg(long, env = "TUMBLEFIRE_POINTS_TO_WIN", default_value_t = 5,
+          value_parser = clap::value_parser!(u8).range(1..=50))]
+    points_to_win: u8,
     /// Upper limit on simultaneous rooms
-    #[arg(long, default_value_t = 200)]
+    #[arg(long, env = "TUMBLEFIRE_MAX_ROOMS", default_value_t = 200)]
     max_rooms: usize,
+    /// Upper limit on simultaneous connections
+    #[arg(long, env = "TUMBLEFIRE_MAX_CONNECTIONS", default_value_t = 2000)]
+    max_connections: usize,
 }
 
 #[tokio::main]
@@ -26,10 +39,29 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     tracing::info!("listening on ws://{}", listener.local_addr()?);
-    let settings = RoomSettings { bot_fill: args.bot_fill, max_rooms: args.max_rooms };
-    tokio::select! {
-        _ = serve(listener, settings) => {}
-        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
-    }
+    let settings = RoomSettings {
+        bot_fill: args.bot_fill,
+        points_to_win: args.points_to_win,
+        max_rooms: args.max_rooms,
+        max_connections: args.max_connections,
+        ..Default::default()
+    };
+    serve_until(listener, settings, stop_signal()).await;
     Ok(())
+}
+
+/// Ctrl-C, or SIGTERM from a service manager or container runtime.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
