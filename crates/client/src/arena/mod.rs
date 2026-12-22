@@ -225,7 +225,7 @@ impl Arena {
         for event in events {
             self.react(view, event);
         }
-        let plays = |id| view.roster.get(id).is_some_and(|r| !r.spectator);
+        let plays = |id: &PlayerId| view.roster.get(id).is_some_and(|r| !r.spectator);
         self.blobs.retain(|id, _| plays(id));
         self.props.update(view, &frame.props, self.terrain.palette.line, dt);
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
