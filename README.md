@@ -11,6 +11,8 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
 - **[8 maps](docs/maps.md)**, from lava lakes to a pinball table.
 - **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
   seats and make room when people arrive.
+- **Up to four on one couch**, with a gamepad each (or one of you on mouse and keyboard), offline
+  or together in a room on a server. Press A to join in, whenever you like.
 - **Online or offline**, on Linux, Windows and macOS, with mouse and keyboard or a gamepad.
 
 | | |
@@ -48,6 +50,13 @@ GitHub login). Or [build it yourself](#build-it).
 | Emotes | 1 2 3 4 | d-pad |
 | Scores | Tab | View / Back |
 | Pause | Esc | Menu / Start |
+| Join on the same screen | Enter | A or Menu / Start |
+| Drop out | pause menu | hold View / Back for a second |
+
+All of this except joining and dropping out can be changed under **Settings > Change controls**, as
+well as the dead zones, the aiming speed, and which stick does what.
+
+If a gamepad runs out of battery, its player has 20 seconds to reconnect it or to pick up another.
 
 ## Rules
 

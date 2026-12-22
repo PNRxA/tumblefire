@@ -45,8 +45,9 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
 | `--local` | straight into an offline game |
 | `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `pause` or `scoreboard` |
-| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause` or `scoreboard` |
+| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; `pad1:` and so on say which (pretended) gamepad: `3:pad1:join,4:+pad1:stick@80x-60,9:pad1:unplug`; everything it can do: `Press::parse` in `input.rs` |
+| `--couch=3` | that many players on this screen from the start, on pretended gamepads; bots with `--autoplay` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |

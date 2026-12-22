@@ -276,7 +276,9 @@ impl Layout {
             _ => (458.0, 16.0),
         };
         let left = (W - n as f32 * (w + gap) + gap) / 2.0;
-        let column = |i: usize| rect(left + i as f32 * (w + gap), 226.0, w, 726.0);
+        // Two times three cards are not that high.
+        let (y, h) = if n == 2 { (258.0, 570.0) } else { (226.0, 726.0) };
+        let column = |i: usize| rect(left + i as f32 * (w + gap), y, w, h);
         Self { columns: (0..n).map(column).collect(), tiles: n > 2 }
     }
 
@@ -295,7 +297,7 @@ impl Layout {
         }
         let step = (c.size.x - 24.0) / n;
         let k = ((step - 14.0) / cards::CARD.x).min(1.08);
-        let mid = c.position + v2(12.0 + step * (i + 0.5), 80.0 + (c.size.y - 90.0) / 2.0);
+        let mid = c.position + v2(12.0 + step * (i + 0.5), 80.0 + (c.size.y - 96.0) / 2.0);
         Rect2::new(mid - cards::CARD * k / 2.0, cards::CARD * k)
     }
 }
@@ -417,8 +419,11 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
         }
         if offer.offer.more > 0 {
             let more = format!("{} more after this", offer.offer.more);
-            let at = v2(area.center().x, area.end().y - 2.0);
-            pen.text(&more, at, display(20.0, rgb(YELLOW)).outline(4.0));
+            let style = display(20.0, rgb(INK));
+            let size = v2(pen.width(&more, style) + 32.0, 34.0);
+            let at = v2(area.center().x, area.end().y);
+            pen.round(Rect2::new(at - size / 2.0, size), 17.0, color);
+            pen.text(&more, at, style);
         }
         return;
     }

@@ -36,3 +36,14 @@ score, statistics and cards. The private token from the first welcome turns it b
 - **Bots** turn what they see of the simulation into the same input frames that people send.
 - **Godot** holds a single node. The scene is built and drawn in Rust; the only assets are fonts,
   sounds and the icon.
+
+## Several players on one screen
+
+`couch.rs` decides who sits in which of the four seats, and with what device. Every seat is an
+ordinary member of the room with its own connection (`Link` in `session.rs`); offline, these are
+places in the same `LocalRoom`. The picture comes from one of them, the *feed*. The others only
+contribute what is private, such as card offers and what the server made of their inputs, and keep
+the last public events, so that another one can take over without a gap when the feed's player
+leaves. Each has its own `Predictor`. Neither the server nor the protocol knows about couches.
+
+What to press is up to `controls.rs`; `input.rs` turns events into deeds and input per device.

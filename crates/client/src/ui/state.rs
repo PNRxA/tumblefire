@@ -600,7 +600,13 @@ impl HudState {
             Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None, doubt: None };
         (local.offer, local.cursor) = (Some(new), None);
         if let Some((id, text)) = news {
-            let who = couch.then(|| self.who(id));
+            // They may not have been introduced yet.
+            let who = self.roster.get(&id).map(Who::from).unwrap_or_else(|| Who {
+                id,
+                name: format!("Player {}", slot + 1),
+                look: PlayerLook::default(),
+            });
+            let who = couch.then_some(who);
             self.toast(ToastKind::Cards, who, text);
         }
         self.sounds.push("card_reveal");
