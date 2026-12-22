@@ -357,6 +357,8 @@ pub struct Finish {
     copies: Vec<Rid>,
     /// Number of the latest set of strips.
     take: u32,
+    /// Where those are: from the top, and how tall.
+    slipped: Vec<(f32, f32)>,
     damage: Damage,
     shown: Option<(f32, bool)>,
 }
@@ -391,7 +393,15 @@ impl Finish {
             .collect();
         let grain = ColorRect::new_alloc();
         add(grain.clone().upcast(), Pass::Grain);
-        Self { grain, tape, copies, take: 0, damage: Damage::default(), shown: None }
+        Self {
+            grain,
+            tape,
+            copies,
+            take: 0,
+            slipped: vec![],
+            damage: Damage::default(),
+            shown: None,
+        }
     }
 
     /// See [`Damage::update`]. `keep` are parts of the height of the screen that stay in place.
@@ -406,7 +416,9 @@ impl Finish {
             }
         }
         let take = (self.damage.time * 24.0) as u32;
-        if now.0 > 0.01 && self.take != take {
+        // What must stay in place moves, and may get to where a strip is.
+        let in_the_way = self.slipped.iter().any(|&(y, h)| is_kept(keep, y, h));
+        if now.0 > 0.01 && (self.take != take || in_the_way) {
             self.take = take;
             self.slip(now.0, keep);
         }
@@ -419,8 +431,9 @@ impl Finish {
         rs.canvas_item_clear(item);
         let size = self.tape.get_size();
         let mut copies = self.copies.iter();
-        let kept = |y: f32, h: f32| keep.iter().any(|k| y < k.1 && y + h > k.0);
-        for (y, h, far) in strips(damage, self.take).filter(|s| !kept(s.0, s.1)) {
+        self.slipped.clear();
+        for (y, h, far) in strips(damage, self.take).filter(|s| !is_kept(keep, s.0, s.1)) {
+            self.slipped.push((y, h));
             let r = Rect2::new(Vector2::new(0.0, y * size.y), Vector2::new(size.x, h * size.y));
             if let Some(&copy) = copies.next() {
                 // A little more, as reading it blends neighbouring pixels.
@@ -440,6 +453,11 @@ impl Drop for Finish {
         let mut rs = RenderingServer::singleton();
         self.copies.iter().for_each(|&item| rs.free_rid(item));
     }
+}
+
+/// Whether a strip would touch one of the parts of the screen that stay in place.
+fn is_kept(keep: &[(f32, f32)], y: f32, h: f32) -> bool {
+    keep.iter().any(|k| y < k.1 && y + h > k.0)
 }
 
 /// How many strips there can be.
