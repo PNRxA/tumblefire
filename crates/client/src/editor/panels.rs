@@ -750,17 +750,30 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     let cell = rect(x, y, w, 42.0);
     let me = id("fill");
     let n = desk.ed.map().spawns.len();
-    let label = if n < MIN_SPAWNS { "PLACE MISSING SPAWN POINTS" } else { "TWO MORE SPAWN POINTS" };
+    let errors = desk.report.notes.iter().filter(|n| n.error).flat_map(|n| n.items.iter());
+    let bad: super::model::Selection =
+        errors.copied().filter(|i| matches!(i, Item::Spawn(_))).collect();
+    let label = if !bad.is_empty() {
+        "FIND BETTER SPAWN POINTS"
+    } else if n < MIN_SPAWNS {
+        "PLACE MISSING SPAWN POINTS"
+    } else {
+        "TWO MORE SPAWN POINTS"
+    };
     if y + 42.0 < r.position.y + r.size.y {
         if desk.im.text_button(
             pen,
             me,
             cell,
-            if n < MIN_SPAWNS { ORANGE } else { PLUM },
+            if n < MIN_SPAWNS || !bad.is_empty() { ORANGE } else { PLUM },
             n < MAX_SPAWNS,
             label,
         ) {
-            desk.ed.fill_spawns();
+            if bad.is_empty() {
+                desk.ed.fill_spawns();
+            } else {
+                desk.ed.replace_spawns(&bad);
+            }
         }
         desk.im.explain(
             me,

@@ -430,6 +430,12 @@ pub fn find_spawns(map: &MapDef, n: usize, mirror: bool) -> Vec<Vec2> {
     let fine: Vec<Vec2> = candidates
         .into_iter()
         .filter(|&p| {
+            // Nobody wants to be whisked away at once.
+            let ends = map.portals.iter().flat_map(|q| q.ends.iter().map(|e| (e.pos, q.half)));
+            let pads = map.bounce_pads.iter().map(|b| (b.pos, b.half.x));
+            if ends.chain(pads).any(|(at, half)| at.distance(p) < half + 0.8) {
+                return false;
+            }
             let mut probe = map.clone();
             probe.joints.clear();
             probe.spawns = vec![p];

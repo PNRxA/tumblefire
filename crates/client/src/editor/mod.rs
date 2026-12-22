@@ -304,6 +304,7 @@ fn draw(desk: &mut Desk, pen: &mut Pen) {
     // One that has just been opened waits for the next frame, or it would get the same click.
     if !open {
         desk.im.enabled = true;
+        desk.im.no_tip();
         shelf::dialog(desk, pen);
     }
     shelf::toast(desk, pen);

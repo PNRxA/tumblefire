@@ -173,7 +173,8 @@ fn card(
         Some(t) => pen.image(t, photo),
         None => {
             pen.fill(photo, rgb(NIGHT));
-            sign(pen, "hourglass", photo.position + photo.size / 2.0, 22.0, rgb(GREY), rgb(NIGHT));
+            let icon = if chip.is_some_and(|c| c.1 == RED) { "skull" } else { "hourglass" };
+            sign(pen, icon, photo.position + photo.size / 2.0, 22.0, rgb(GREY), rgb(NIGHT));
         }
     }
     let y = photo.position.y + photo.size.y + 23.0;

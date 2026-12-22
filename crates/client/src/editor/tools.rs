@@ -557,6 +557,8 @@ impl Editor {
                 for (x, y) in [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, 0), (1, 0), (0, -1), (0, 1)]
                 {
                     let fits = match (x, y) {
+                        (_, 0) if roomy => half.y > reach * 2.2,
+                        (0, _) if roomy => half.x > reach * 2.2,
                         (_, 0) => wide || (tiny && half.x >= half.y),
                         (0, _) => tall || (tiny && half.y > half.x),
                         _ => roomy,
@@ -1123,6 +1125,21 @@ impl Editor {
     }
 
     /// Adds spawn points until there are enough.
+    /// Finds other places for spawn points that are not good.
+    pub fn replace_spawns(&mut self, bad: &Selection) {
+        self.finish_gesture();
+        let mut map = self.map().clone();
+        let before = map.spawns.len();
+        let bad: Selection = bad.iter().copied().filter(|i| matches!(i, Item::Spawn(_))).collect();
+        model::remove(&mut map, &bad);
+        let lost = before - map.spawns.len();
+        map.spawns.extend(palette::find_spawns(&map, lost, self.mirror));
+        if map.spawns.len() < before {
+            self.say = Some("There is not enough floor for all spawn points".into());
+        }
+        self.doc.change(None, map);
+        self.doc.select(Selection::new());
+    }
     pub fn fill_spawns(&mut self) {
         self.finish_gesture();
         let have = self.map().spawns.len();

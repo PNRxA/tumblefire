@@ -733,3 +733,16 @@ fn unknown_maps_are_made_fit() {
         assert_eq!(same, map);
     }
 }
+
+#[test]
+fn blocked_spawns_find_other_places() {
+    let mut e = Editor::new(palette::blank());
+    let at = e.map().spawns[0];
+    let mut map = e.map().clone();
+    model::insert(&mut map, &Make::Crate.draft(e.map(), at, at, false));
+    e.doc.change(None, map);
+    let bad = check(e.map()).first_error().expect("it is blocked").items.clone();
+    e.replace_spawns(&bad);
+    assert!(check(e.map()).playable());
+    assert_eq!(e.map().spawns.len(), palette::blank().spawns.len());
+}

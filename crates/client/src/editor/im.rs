@@ -81,6 +81,13 @@ impl Im {
         self.next_blocks.clear();
         self.enabled = true;
         self.tip = self.tip.take().filter(|t| t.at.contains_point(self.mouse));
+        if self.down {
+            self.tip = None;
+        }
+    }
+    /// Something opens on top.
+    pub fn no_tip(&mut self) {
+        self.tip = None;
     }
     /// Draws the tooltip on top of everything.
     pub fn end(&mut self, pen: &mut Pen) {

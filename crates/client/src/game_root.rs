@@ -164,6 +164,12 @@ impl INode2D for GameRoot {
         let start = match &self.args.connect {
             _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
             _ if self.args.local => Some(Target::Offline),
+            // For when the map is to be played online.
+            Some(url) if self.screen == Some(Page::Workshop) => {
+                let url = url.clone();
+                self.ui().ctx.shared.borrow_mut().settings.server = url;
+                None
+            }
             Some(url) => Some(Target::Server { url: url.clone(), room }),
             None if in_game => Some(Target::Demo(Scenario::Round)),
             None => None,
