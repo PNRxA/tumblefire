@@ -16,7 +16,7 @@ pub mod blob;
 pub mod brush;
 mod bullets;
 pub mod demo;
-mod layers;
+pub mod layers;
 mod props;
 mod reactions;
 pub mod tags;
@@ -273,8 +273,8 @@ impl Arena {
         let splashes = self.particles.update(dt, |p| terrain.solid(p));
         for s in splashes {
             let seed = (self.particles.rng.unit() * 1e6) as u32;
-            let at = s.pos - s.normal * 2.0;
-            self.stains.goo(&self.terrain.pieces, s.piece, at, s.size * 1.5, s.color, seed);
+            let r = (s.size * 0.95).max(5.0);
+            self.stains.goo(&self.terrain.pieces, s.piece, s.pos, s.normal, r, s.color, seed);
         }
     }
 
@@ -356,7 +356,16 @@ impl Arena {
             };
             if blob.alive {
                 let you = id == view.you;
-                tags::paint_status(blob, &p.state, &entry.name, you, t, over, &mut self.text);
+                tags::paint_status(
+                    blob,
+                    &p.state,
+                    &entry.name,
+                    you,
+                    -terrain.half.y,
+                    t,
+                    over,
+                    &mut self.text,
+                );
                 tags::paint_offscreen(blob, terrain.half, over);
             }
         }

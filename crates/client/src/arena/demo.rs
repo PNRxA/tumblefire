@@ -2,7 +2,8 @@
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
 //! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`), `calm` (no
-//! extra events), `closing` (sudden death) and `finale` (every death ends a round).
+//! extra events), `closing` (sudden death), `finale` (every death ends a round) and `flow` (runs
+//! through the phases of a match, for the sounds that go with them).
 
 use crate::net::{Backend, NetEvent};
 use godot::classes::Os;
@@ -23,6 +24,7 @@ pub struct Demo {
     calm: bool,
     closing: bool,
     finale: bool,
+    flow: bool,
     /// Explosive bullets seen, so that their hits can blow up.
     bullets: BTreeMap<BulletId, BulletFlags>,
 }
@@ -66,6 +68,7 @@ impl Demo {
             calm: has("calm"),
             closing: has("closing"),
             finale: has("finale"),
+            flow: has("flow"),
             bullets: BTreeMap::new(),
         }
     }
@@ -110,10 +113,55 @@ impl Demo {
         out.extend(extra);
     }
 
+    /// The phase to pretend to be in, and whether it has just begun.
+    fn phase(&self) -> (PhaseInfo, bool) {
+        let phases = [
+            (Phase::Countdown, 180),
+            (Phase::Playing, 420),
+            (Phase::RoundEnd, 150),
+            (Phase::CardPick, 240),
+            (Phase::MatchEnd, 420),
+        ];
+        let mut t = self.tick as u16 % phases.iter().map(|p| p.1).sum::<u16>();
+        for (phase, ticks) in phases {
+            if t < ticks {
+                return (PhaseInfo { phase, round: 2, ticks_left: Some(ticks - t) }, t == 0);
+            }
+            t -= ticks;
+        }
+        unreachable!("t is less than the sum")
+    }
+
+    fn flow_events(&self) -> Vec<GameEvent> {
+        let (info, begun) = self.phase();
+        if info.phase == Phase::Playing && info.ticks_left == Some(180) {
+            return vec![GameEvent::SuddenDeath];
+        }
+        if !begun {
+            return vec![];
+        }
+        let mut out = vec![GameEvent::PhaseChanged(info)];
+        out.extend(match info.phase {
+            Phase::RoundEnd => {
+                Some(GameEvent::RoundEnded { winner: Some(self.me), scores: vec![(self.me, 4)] })
+            }
+            Phase::CardPick => Some(GameEvent::CardOffered(CardOffer {
+                offer_id: 1,
+                cards: vec![],
+                ticks_left: 240,
+                catch_up: false,
+                more: 0,
+            })),
+            Phase::MatchEnd => Some(GameEvent::MatchEnded { standings: vec![] }),
+            _ => None,
+        });
+        out
+    }
+
     fn extra_events(&self, players: &[PlayerState]) -> Vec<GameEvent> {
         let t = self.tick;
         let mut out = vec![];
-        if t % 67 == 0 {
+        if t.is_multiple_of(67) {
             out.push(GameEvent::BouncePadUsed { pad: (t / 67 % 2) as u8, id: None });
         }
         let alive: Vec<_> = players.iter().filter(|p| p.alive()).collect();
@@ -121,13 +169,13 @@ impl Demo {
             return out;
         }
         let someone = alive[(t / 7) as usize % alive.len()];
-        if t % 53 == 0 {
+        if t.is_multiple_of(53) {
             out.push(GameEvent::Emote { id: someone.id, emote: (t / 53) as u8 });
         }
-        if t % 110 == 0 {
+        if t.is_multiple_of(110) {
             out.push(GameEvent::Healed { id: someone.id, amount: 20 });
         }
-        if t % 90 == 0 {
+        if t.is_multiple_of(90) {
             let at = vec2((t as f32 * 0.37).sin() * 11.0, (t as f32 * 0.23).cos() * 5.0);
             out.push(GameEvent::Explosion { pos: at.into(), radius: 2.0.into(), owner: None });
         }
@@ -175,9 +223,14 @@ impl Backend for Demo {
             let mut events = vec![];
             let mut tick = 0;
             let mut snapshot = self.room.snapshot_for(self.me);
+            if self.flow {
+                snapshot.phase = self.phase().0;
+                events = self.flow_events();
+                tick = snapshot.tick;
+            }
             if !self.calm {
                 tick = snapshot.tick;
-                events = self.extra_events(&snapshot.players);
+                events.extend(self.extra_events(&snapshot.players));
             }
             for msg in self.room.drain_outbox(self.me) {
                 match msg {

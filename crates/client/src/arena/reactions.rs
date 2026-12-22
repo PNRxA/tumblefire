@@ -225,10 +225,10 @@ impl Arena {
 
     /// The big lingering splat, on whatever terrain is close to a popped blob.
     fn splatter(&mut self, at: Vector2, radius: f32, color: Color) {
-        for (i, near, dist) in self.terrain.near(at, radius * 2.6) {
-            let size = radius * (1.9 - dist / (radius * 2.6)).clamp(0.8, 1.7);
+        for (i, near, normal, dist) in self.terrain.near(at, radius * 2.6) {
+            let size = radius * (1.25 - dist / (radius * 2.6)).clamp(0.45, 1.1);
             let seed = (self.particles.rng.unit() * 1e6) as u32;
-            self.stains.goo(&self.terrain.pieces, i, near, size, color, seed);
+            self.stains.goo(&self.terrain.pieces, i, near, normal, size, color, seed);
         }
     }
 }

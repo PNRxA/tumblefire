@@ -129,21 +129,21 @@ impl Terrain {
         self.pads.iter_mut().for_each(|p| p.since_used += dt);
     }
 
-    /// Terrain piece containing a point, and the outward normal there.
-    pub fn solid(&self, p: Vector2) -> Option<(usize, Vector2)> {
+    /// Terrain piece containing a point, the closest point on its surface, and the normal there.
+    pub fn solid(&self, p: Vector2) -> Option<(usize, Vector2, Vector2)> {
         self.pieces.iter().enumerate().find_map(|(i, s)| {
             let (d, normal) = s.distance(p);
-            (d < 0.0).then_some((i, normal))
+            (d < 0.0).then_some((i, p - normal * d, normal))
         })
     }
 
-    /// Pieces within `reach`: index, closest surface point, and distance.
-    pub fn near(&self, p: Vector2, reach: f32) -> Vec<(usize, Vector2, f32)> {
+    /// Pieces within `reach`: index, closest surface point, its normal, and distance.
+    pub fn near(&self, p: Vector2, reach: f32) -> Vec<(usize, Vector2, Vector2, f32)> {
         let pieces = self.pieces.iter().enumerate();
         pieces
             .filter_map(|(i, s)| {
                 let (d, normal) = s.distance(p);
-                (d < reach).then(|| (i, p - normal * d, d.max(0.0)))
+                (d < reach).then(|| (i, p - normal * d, normal, d.max(0.0)))
             })
             .collect()
     }
@@ -404,7 +404,7 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
             continue;
         }
         b.poly(&strip(LINE + thick), cap);
-        if theme != Theme::Foundry && !ball && half.y > 16.0 {
+        if theme != Theme::Foundry && !ball && half.y > 20.0 {
             // scalloped lower edge
             let count = (len / 27.0) as i32;
             for k in 0..count {
@@ -822,8 +822,9 @@ mod tests {
     fn solid_follows_moving_pieces() {
         let mut t = Terrain::new(&map());
         let at = v2(0.0, -20.0);
-        let (piece, normal) = t.solid(at).unwrap();
+        let (piece, surface, normal) = t.solid(at).unwrap();
         assert!(piece == 1 && normal.y < -0.9);
+        assert!((surface.y + 30.0).abs() < 0.01);
         t.update(1.0, 0.016);
         assert!(t.solid(at).is_none());
         assert_eq!(t.solid(v2(240.0, 0.0)).map(|s| s.0), Some(1));

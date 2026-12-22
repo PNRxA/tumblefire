@@ -1,0 +1,374 @@
+//! Which sounds, announcements and music go with what happens in the game.
+
+use crate::audio::{Audio, Music};
+use crate::view::{Frame, View};
+use std::collections::{BTreeMap, BTreeSet};
+use tumblefire_core::protocol::*;
+use tumblefire_core::stats::Stats;
+use tumblefire_core::{TICK_RATE, Vec2};
+
+/// Other players' guns and footsteps, relative to one's own.
+const OTHERS: f32 = 0.72;
+/// Knock-outs this close together count as simultaneous.
+const DOUBLE_SECONDS: f64 = 0.3;
+/// Unimportant announcements are at least this far apart.
+const CHATTER_SECONDS: f64 = 4.0;
+
+// Announcement priorities.
+const CHATTER: u8 = 1;
+const NEWS: u8 = 2;
+const URGENT: u8 = 3;
+
+#[derive(Default)]
+pub struct Cues {
+    time: f64,
+    /// Last whole second announced by a beep.
+    beep: u32,
+    ready_said: bool,
+    /// Knock-outs waiting to see whether more follow.
+    knockouts: Option<Knockouts>,
+    last_chatter: f64,
+    /// Cues that would otherwise repeat every tick: earliest next time.
+    not_before: BTreeMap<(&'static str, PlayerId), f64>,
+    status: BTreeMap<PlayerId, StatusFlags>,
+    pulse_waiting: bool,
+    humans: BTreeSet<PlayerId>,
+    /// Where an explosive barrel has just burst.
+    barrel: Option<(Vec2, f64)>,
+    /// A line for later: when, which, how important.
+    later: Option<(f64, &'static str, u8)>,
+}
+
+struct Knockouts {
+    since: f64,
+    count: u32,
+    ring_out: bool,
+    /// Decided the round.
+    last: bool,
+}
+
+/// The gun sound for a shot, by what it fires and how fast.
+fn gun(kind: BulletFlags, pellets: u8, interval: f32) -> &'static str {
+    if kind.contains(BulletFlags::EXPLOSIVE) {
+        "gun_launcher"
+    } else if pellets >= 3 {
+        "gun_shotgun"
+    } else if kind.contains(BulletFlags::HEAVY) {
+        "gun_heavy"
+    } else if kind.intersects(
+        BulletFlags::HOMING | BulletFlags::ICE | BulletFlags::LEECH | BulletFlags::PIERCING,
+    ) {
+        "gun_energy"
+    } else if interval < 0.19 {
+        "gun_rapid"
+    } else {
+        "gun_pea"
+    }
+}
+
+fn is_metal(kind: PropKind) -> bool {
+    !matches!(kind, PropKind::Crate | PropKind::Plank)
+}
+
+impl Cues {
+    /// Call after [`View::advance`], with the events it returned.
+    pub fn update(
+        &mut self,
+        audio: &mut Audio,
+        view: &View,
+        frame: &Frame,
+        events: &[GameEvent],
+        dt: f64,
+    ) {
+        self.time += dt;
+        for event in events {
+            self.react(audio, view, frame, event);
+        }
+        self.watch(audio, view, frame);
+        self.announce(audio);
+
+        audio.set_music(match view.phase.phase {
+            Phase::Warmup | Phase::Countdown | Phase::Playing | Phase::RoundEnd => Music::Battle,
+            Phase::CardPick => Music::CardPick,
+            Phase::MatchEnd => Music::Victory,
+        });
+        let lava = view.map.def.hazards.iter().any(|h| h.kind == HazardKind::Lava);
+        audio.set_ambience(true, lava);
+        self.humans = view.roster.values().filter(|r| !r.bot).map(|r| r.id).collect();
+    }
+
+    /// Things that are states rather than events.
+    fn watch(&mut self, audio: &mut Audio, view: &View, frame: &Frame) {
+        for p in frame.players.iter().filter(|p| p.state.alive()) {
+            let before = self.status.insert(p.state.id, p.state.status).unwrap_or_default();
+            let new = p.state.status - before;
+            for (flag, id) in [
+                (StatusFlags::POISONED, "status_poison"),
+                (StatusFlags::BURNING, "status_burn"),
+                (StatusFlags::SLOWED, "status_freeze"),
+                (StatusFlags::REGENERATING, "status_heal"),
+            ] {
+                if new.contains(flag) {
+                    audio.play(id, Some(p.pos));
+                }
+            }
+            if p.state.id == view.you {
+                let waiting = !p.state.pulse_cooldown.is_zero();
+                if self.pulse_waiting && !waiting {
+                    audio.play("pulse_ready", None);
+                }
+                self.pulse_waiting = waiting;
+            }
+        }
+        if let (Phase::Countdown, Some(ticks)) = (view.phase.phase, view.phase.ticks_left) {
+            let second = (ticks as u32).div_ceil(TICK_RATE);
+            if second != self.beep && (1..=3).contains(&second) {
+                audio.play("countdown_beep", None);
+            }
+            self.beep = second;
+            if second <= 1 && !self.ready_said {
+                self.ready_said = true;
+                audio.say("vo_ready", CHATTER);
+            }
+        }
+    }
+
+    fn announce(&mut self, audio: &mut Audio) {
+        if let Some((_, line, priority)) = self.later.filter(|l| self.time >= l.0) {
+            audio.say(line, priority);
+            self.later = None;
+        }
+        let Some(k) = self.knockouts.take_if(|k| self.time - k.since > DOUBLE_SECONDS) else {
+            return;
+        };
+        let line = match k {
+            Knockouts { count: 2.., .. } => "vo_double_knockout",
+            Knockouts { ring_out: true, .. } => "vo_ring_out",
+            _ => "vo_knockout",
+        };
+        if k.last || k.count > 1 || self.time - self.last_chatter > CHATTER_SECONDS {
+            self.last_chatter = self.time;
+            audio.say(line, if k.last { NEWS } else { CHATTER });
+        }
+    }
+
+    /// Whether a repeating cue may sound again, and if so, not for another `every` seconds.
+    fn now(&mut self, what: &'static str, id: PlayerId, every: f64) -> bool {
+        let next = self.not_before.entry((what, id)).or_default();
+        let ok = self.time >= *next;
+        if ok {
+            *next = self.time + every;
+        }
+        ok
+    }
+
+    fn react(&mut self, audio: &mut Audio, view: &View, frame: &Frame, event: &GameEvent) {
+        let own = |id: PlayerId| if id == view.you { 1.0 } else { OTHERS };
+        let place = |id: PlayerId| frame.players.iter().find(|p| p.state.id == id).map(|p| p.pos);
+        let playing = view.phase.phase == Phase::Playing;
+        match event {
+            // ---- blobs
+            &GameEvent::ShotFired { id, pos, kind, pellets, .. } => {
+                let stats = view.roster.get(&id).map(|r| Stats::from_cards(&r.cards));
+                let interval = stats.map_or(1.0, |s| s.fire_interval);
+                audio.play_with(gun(kind, pellets, interval), Some(pos.get()), own(id), 1.0);
+            }
+            &GameEvent::Jumped { id, pos, kind } => {
+                let (sound, pitch) = match kind {
+                    JumpKind::Ground => ("blob_jump", 1.0),
+                    JumpKind::Wall => ("blob_wall_jump", 1.0),
+                    JumpKind::Air => ("blob_jump", 1.25),
+                };
+                audio.play_with(sound, Some(pos.get()), own(id), pitch);
+            }
+            &GameEvent::Landed { id, pos, speed } if speed > 3 => {
+                let hard = (speed as f32 / 18.0).min(1.3);
+                audio.play_with("blob_land", Some(pos.get()), hard * own(id), 1.15 - 0.2 * hard);
+            }
+            &GameEvent::PulseUsed { id, pos, .. } => {
+                audio.play_with("pulse", Some(pos.get()), own(id), 1.0);
+            }
+            &GameEvent::ReloadStarted { id, .. } if id == view.you => {
+                audio.play("reload_start", None)
+            }
+            &GameEvent::ReloadFinished { id } if id == view.you => audio.play("reload_done", None),
+            &GameEvent::Damaged { id, kind, amount, pos, .. } if amount > 0 => {
+                let (sound, gain, pitch, every) = match kind {
+                    DamageKind::Lava => ("lava_burn", 1.0, 1.0, 0.35),
+                    DamageKind::Saw => ("saw_hit", 1.0, 1.0, 0.25),
+                    DamageKind::Spikes => ("saw_hit", 0.7, 1.35, 0.3),
+                    DamageKind::Crush => ("bullet_hit_blob", 1.2, 0.7, 0.1),
+                    DamageKind::Fire => ("status_burn", 0.5, 1.2, 0.8),
+                    DamageKind::Poison => ("status_poison", 0.5, 1.1, 0.8),
+                    DamageKind::SuddenDeath => ("lava_burn", 0.8, 0.8, 0.4),
+                    // These already make a noise of their own.
+                    DamageKind::Bullet
+                    | DamageKind::Explosion
+                    | DamageKind::Pulse
+                    | DamageKind::RingOut => return,
+                };
+                if self.now(sound, id, every) {
+                    audio.play_with(sound, Some(pos.get()), gain, pitch);
+                }
+            }
+            &GameEvent::Healed { id, amount } if amount > 0 => {
+                if self.now("status_heal", id, 0.5) {
+                    audio.play_with("status_heal", place(id), own(id), 1.0);
+                }
+            }
+            &GameEvent::Died { cause, pos, .. } => {
+                let ring_out = cause == DamageKind::RingOut;
+                let sound = if ring_out { "blob_ringout" } else { "blob_death" };
+                audio.play(sound, Some(pos.get()));
+                if playing {
+                    let k = self.knockouts.get_or_insert(Knockouts {
+                        since: self.time,
+                        count: 0,
+                        ring_out,
+                        last: false,
+                    });
+                    k.count += 1;
+                    k.ring_out &= ring_out;
+                }
+            }
+            &GameEvent::Spawned { id, pos, kind, .. } => {
+                let gain = if kind == SpawnKind::DropIn { 1.0 } else { 0.7 * own(id) };
+                audio.play_with("blob_spawn", Some(pos.get()), gain, 1.0);
+                self.status.remove(&id);
+            }
+            &GameEvent::Emote { id, .. } => audio.play("emote_pop", place(id)),
+
+            // ---- bullets
+            &GameEvent::BulletBounced { pos, .. } => audio.play("bullet_bounce", Some(pos.get())),
+            &GameEvent::BulletHit { pos, target, .. } => {
+                let (sound, gain) = match target {
+                    HitTarget::Player(_) => ("bullet_hit_blob", 1.0),
+                    HitTarget::Prop(id) => match view.prop_defs.get(&id) {
+                        Some(def) if is_metal(def.kind) => ("bullet_hit_metal", 1.0),
+                        _ => ("bullet_hit_wood", 1.0),
+                    },
+                    HitTarget::World => match view.map.def.theme {
+                        Theme::Foundry | Theme::Neon | Theme::Glacier => ("bullet_hit_metal", 0.6),
+                        Theme::Dusk | Theme::Meadow | Theme::Desert => ("bullet_hit_wood", 0.6),
+                    },
+                    HitTarget::Bullet(_) => ("bullet_deflect", 0.6),
+                };
+                audio.play_with(sound, Some(pos.get()), gain, 1.0);
+            }
+            &GameEvent::BulletExpired { pos, .. } => audio.play("bullet_fizzle", Some(pos.get())),
+            &GameEvent::BulletDeflected { pos, .. } => {
+                audio.play("bullet_deflect", Some(pos.get()))
+            }
+
+            // ---- world
+            &GameEvent::Explosion { pos, radius, .. } => {
+                let (at, r) = (pos.get(), radius.get());
+                let barrel =
+                    self.barrel.take_if(|b| self.time - b.1 < 0.2 && b.0.distance(at) < 1.0);
+                let sound = match barrel {
+                    Some(_) => "explosion_barrel",
+                    None if r >= 2.0 => "explosion_big",
+                    None => "explosion_small",
+                };
+                audio.play_with(sound, Some(at), (0.6 + r * 0.25).min(1.2), 1.0);
+            }
+            &GameEvent::PropDestroyed { id, pos, .. } => {
+                let at = pos.get();
+                let kind = view.prop_defs.get(&id).map_or(PropKind::Crate, |d| d.kind);
+                match kind {
+                    PropKind::Crate | PropKind::Plank => audio.play("crate_break", Some(at)),
+                    PropKind::ExplosiveBarrel => self.barrel = Some((at, self.time)),
+                    PropKind::Boulder => audio.play_with("crate_break", Some(at), 1.0, 0.7),
+                    _ => audio.play_with("metal_impact", Some(at), 1.5, 0.8),
+                }
+            }
+            &GameEvent::PropImpact { id, pos, speed } if speed >= 4 => {
+                let kind = view.prop_defs.get(&id).map_or(PropKind::Crate, |d| d.kind);
+                let sound = if is_metal(kind) { "metal_impact" } else { "wood_impact" };
+                let hard = (speed as f32 / 14.0).min(1.2);
+                let pitch = if kind == PropKind::Boulder { 0.6 } else { 1.1 - 0.15 * hard };
+                audio.play_with(sound, Some(pos.get()), hard, pitch);
+            }
+            GameEvent::PropSpawned { def, .. } => {
+                audio.play_with("blob_spawn", Some(def.pos), 0.4, 0.8);
+            }
+            &GameEvent::BouncePadUsed { pad, .. } => {
+                let at = view.map.def.bounce_pads.get(pad as usize).map(|p| p.pos);
+                audio.play("bounce_pad", at);
+            }
+
+            // ---- people
+            GameEvent::PlayerJoined(r) if !r.bot => {
+                audio.play("player_join", None);
+                audio.say("vo_new_challenger", CHATTER);
+            }
+            GameEvent::PlayerLeft { id } if self.humans.contains(id) => {
+                audio.play("player_leave", None);
+            }
+
+            // ---- match
+            GameEvent::PhaseChanged(p) => match p.phase {
+                Phase::Countdown => {
+                    (self.beep, self.ready_said) = (0, false);
+                    self.knockouts = None;
+                    let goal = view.room.points_to_win;
+                    let close = view.roster.values().any(|r| r.score + 1 == goal);
+                    if close && goal > 1 {
+                        audio.say("vo_match_point", NEWS);
+                    } else if p.round > 1 {
+                        audio.say("vo_next_round", CHATTER);
+                    }
+                }
+                Phase::Playing => {
+                    audio.play("countdown_go", None);
+                    audio.say("vo_tumble", NEWS);
+                }
+                _ => {}
+            },
+            GameEvent::RoundEnded { winner, .. } => {
+                let won = *winner == Some(view.you);
+                audio.play(if won { "round_win" } else { "round_lose" }, None);
+                if let Some(k) = &mut self.knockouts {
+                    k.last = true;
+                }
+            }
+            GameEvent::CardOffered(offer) if !offer.catch_up => {
+                self.later = Some((self.time + 0.4, "vo_pick_a_card", NEWS));
+            }
+            GameEvent::SuddenDeath => {
+                audio.say("vo_sudden_death", URGENT);
+                audio.play_with("explosion_big", None, 0.7, 0.6);
+            }
+            GameEvent::MatchEnded { .. } => {
+                // The victory track opens with a fanfare of its own.
+                self.later = Some((self.time + 0.9, "vo_winner", URGENT));
+            }
+
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guns_sound_like_what_they_fire() {
+        assert_eq!(gun(BulletFlags::empty(), 1, 0.28), "gun_pea");
+        assert_eq!(gun(BulletFlags::empty(), 1, 0.1), "gun_rapid");
+        assert_eq!(gun(BulletFlags::POISON, 6, 0.4), "gun_shotgun");
+        assert_eq!(gun(BulletFlags::EXPLOSIVE | BulletFlags::HEAVY, 6, 0.4), "gun_launcher");
+        assert_eq!(gun(BulletFlags::ICE, 1, 0.3), "gun_energy");
+    }
+
+    #[test]
+    fn repeating_cues_are_spaced_out() {
+        let mut c = Cues::default();
+        assert!(c.now("lava_burn", 1, 0.35));
+        assert!(!c.now("lava_burn", 1, 0.35));
+        assert!(c.now("lava_burn", 2, 0.35));
+        c.time = 0.4;
+        assert!(c.now("lava_burn", 1, 0.35));
+    }
+}

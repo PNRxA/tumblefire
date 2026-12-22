@@ -17,26 +17,35 @@ pub fn paint(b: &mut Brush, glow: &mut Brush, arena: Vector2, closing: f32, t: f
     // Each side as a strip with a jagged inner edge, in a frame where the wall is above.
     for side in 0..4 {
         let xf = Xf::new(v2(0.0, 0.0), side as f32 * FRAC_PI_2);
+        // Mitred at the corners, so that the sides neither overlap nor leave gaps.
         let ends = side % 2 == 1;
-        let (near, half, deep) =
-            if ends { (safe.x, safe.y, far.x) } else { (safe.y, safe.x, far.y) };
-        // The top and bottom strips own the corners.
-        let half = if ends { half } else { far.x };
-        let n = (half * 2.0 / 34.0).ceil().max(2.0) as i32;
-        let step = half * 2.0 / n as f32;
+        let ((near, half), (deep, far_half)) = if ends {
+            ((safe.x, safe.y), (far.x, far.y))
+        } else {
+            ((safe.y, safe.x), (far.y, far.x))
+        };
+        let n = ((half * 2.0 / 34.0) as i32).max(1) * 2;
         let edge = |i: i32| {
-            let x = -half + i as f32 * step;
+            let x = (i as f32 / n as f32 * 2.0 - 1.0) * half;
+            if i == 0 || i == n {
+                return v2(x, -near);
+            }
             let spike = if i % 2 == 0 { 0.0 } else { 15.0 };
             let boil = ((x * 0.021 + t * 2.3).sin() + (x * 0.047 - t * 3.1).sin()) * 4.0;
             v2(x, -(near + 8.0 + boil - spike))
         };
+        let outer = |i: i32, depth: f32| {
+            let u = i as f32 / n as f32 * 2.0 - 1.0;
+            v2(u * (half + (far_half - half) * depth), -(near + (deep - near) * depth))
+        };
+        let soft = 70.0 / (deep - near);
         for i in 0..n {
             let (l, r) = (edge(i), edge(i + 1));
-            let (tl, tr) = (v2(l.x, -deep), v2(r.x, -deep));
+            let (ml, mr) = (outer(i, soft), outer(i + 1, soft));
+            let (tl, tr) = (outer(i, 1.0), outer(i + 1, 1.0));
             let hot = mix(dark, fade(bright, 0.85), 0.4);
-            let mid = |p: Vector2| v2(p.x, p.y - 70.0);
-            b.gradient_quad([mid(l), mid(r), r, l].map(|p| xf.p(p)), [dark, dark, hot, hot]);
-            b.gradient_quad([tl, tr, mid(r), mid(l)].map(|p| xf.p(p)), [dark; 4]);
+            b.gradient_quad([ml, mr, r, l].map(|p| xf.p(p)), [dark, dark, hot, hot]);
+            b.gradient_quad([tl, tr, mr, ml].map(|p| xf.p(p)), [dark; 4]);
             b.line(xf.p(l), xf.p(r), 6.0, rgb(0x2a0716));
             b.line(xf.p(l), xf.p(r), 3.0, lighter(bright, 0.35));
             glow.line(xf.p(l), xf.p(r), 26.0, fade(bright, 0.12 + 0.05 * (t * 6.0).sin()));

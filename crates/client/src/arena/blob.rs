@@ -335,9 +335,7 @@ impl Blob {
                 let xf = Xf::at(pos + v2(0.0, y + (1.0 - k) * 30.0)).scale(1.0, 0.28);
                 let halo =
                     circle_points(zero, r * k).into_iter().map(|p| xf.p(p)).collect::<Vec<_>>();
-                for i in 0..halo.len() {
-                    b.line(halo[i], halo[(i + 1) % halo.len()], 3.0, fade(rgb(0xc9a4ff), a));
-                }
+                b.stroke(&halo, 3.0, fade(rgb(0xc9a4ff), a), true);
             }
         }
         if has(StatusFlags::SHIELDED) {
@@ -346,10 +344,8 @@ impl Blob {
             let hex: Vec<_> =
                 (0..6).map(|i| pos + dir(t * 0.5 + i as f32 * TAU / 6.0) * r * 1.5).collect();
             b.poly(&hex, fade(c, 0.13));
-            for i in 0..6 {
-                b.line(hex[i], hex[(i + 1) % 6], 4.0, fade(c, 0.85));
-                glow.line(hex[i], hex[(i + 1) % 6], 9.0, fade(c, 0.25));
-            }
+            b.stroke(&hex, 4.0, fade(c, 0.85), true);
+            glow.stroke(&hex, 11.0, fade(c, 0.3), true);
         }
         if self.shield {
             let c = rgb(0xeaf6ff);
@@ -574,12 +570,12 @@ impl Blob {
             6 => {
                 // halo
                 let y = -0.42 + 0.04 * (self.age * 3.0).sin();
-                let ring: Vec<_> = (0..=20)
+                let ring: Vec<_> = (0..20)
                     .map(|i| dir(i as f32 * TAU / 20.0))
                     .map(|d| xf.p(v2(d.x * 0.46, y + d.y * 0.13)))
                     .collect();
-                b.polyline(&ring, 9.0, line);
-                b.polyline(&ring, 5.0, rgb(0xffe98a));
+                b.stroke(&ring, 9.0, line, true);
+                b.stroke(&ring, 5.0, rgb(0xffe98a), true);
             }
             7 => {
                 // antennae

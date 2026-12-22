@@ -166,15 +166,6 @@ impl Brush {
         }
     }
 
-    /// Convex polygon without a soft edge, for pieces that must join seamlessly.
-    pub fn flat_fan(&mut self, pts: &[Vector2], color: Color) {
-        let base = self.points.len() as i32;
-        pts.iter().for_each(|&p| _ = self.vertex(p, color));
-        for i in 1..(pts.len() as i32 - 1) {
-            self.indices.extend([base, base + i, base + i + 1]);
-        }
-    }
-
     pub fn poly(&mut self, pts: &[Vector2], color: Color) {
         self.poly_with(pts, |_| color);
     }
@@ -282,22 +273,48 @@ impl Brush {
         if len < 0.05 {
             return self.circle(a, wa.max(wb) * 0.5, color);
         }
-        let u = along / len;
-        let side = v2(-u.y, u.x);
         if wa.max(wb) < 3.5 {
+            let side = v2(-along.y, along.x) / len;
             let (wa, wb) = (side * (wa * 0.5), side * (wb * 0.5));
             return self.poly(&[a + wa, b + wb, b - wb, a - wa], color);
         }
-        let start = side.y.atan2(side.x);
-        let caps = |w: f32| ((segments(w * 0.5) / 2) as usize).max(3);
-        let mut pts = Vec::with_capacity(24);
-        pts.extend(arc_points(start, PI, caps(wa), true).map(|d| a + d * (wa * 0.5)));
-        pts.extend(arc_points(start + PI, PI, caps(wb), true).map(|d| b + d * (wb * 0.5)));
-        self.poly(&pts, color);
+        self.poly(&tapered_capsule(a, b, wa * 0.5, wb * 0.5), color);
     }
+    /// Line with joined corners. Ends are round if it is opaque.
     pub fn polyline(&mut self, pts: &[Vector2], width: f32, color: Color) {
-        for w in pts.windows(2) {
-            self.line(w[0], w[1], width, color);
+        self.stroke(pts, width, color, false);
+    }
+    pub fn stroke(&mut self, pts: &[Vector2], width: f32, color: Color, closed: bool) {
+        let n = pts.len();
+        if n < 2 {
+            return;
+        }
+        let clear = Color { a: 0.0, ..color };
+        let (inner, outer) = ((width * 0.5 - FEATHER * 0.5).max(0.0), (width + FEATHER) * 0.5);
+        let base = self.points.len() as i32;
+        for i in 0..n {
+            let (a, c) = if closed {
+                (pts[(i + n - 1) % n], pts[(i + 1) % n])
+            } else {
+                (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)])
+            };
+            let mut m = miter(a, pts[i], c);
+            if !closed && (i == 0 || i == n - 1) {
+                m *= 0.5; // there is only one edge
+            }
+            for (d, c) in [(outer, clear), (inner, color), (-inner, color), (-outer, clear)] {
+                self.vertex(pts[i] + m * d, c);
+            }
+        }
+        for i in 0..(if closed { n } else { n - 1 }) as i32 {
+            let (a, b) = (base + i * 4, base + (i + 1) % n as i32 * 4);
+            for k in 0..3 {
+                self.quad(a + k, b + k, b + k + 1, a + k + 1);
+            }
+        }
+        if !closed && width > 2.0 && color.a > 0.95 {
+            self.circle(pts[0], width * 0.5, color);
+            self.circle(pts[n - 1], width * 0.5, color);
         }
     }
     /// Soft-edged strip through points with a full width and colour each. For trails.
@@ -340,6 +357,20 @@ fn arc_points(from: f32, sweep: f32, n: usize, end: bool) -> impl Iterator<Item 
 
 pub fn circle_points(c: Vector2, r: f32) -> Vec<Vector2> {
     arc_points(0.0, TAU, segments(r), false).map(|d| c + d * r).collect()
+}
+
+/// Everything within `r` of a line segment.
+pub fn capsule(a: Vector2, b: Vector2, r: f32) -> Vec<Vector2> {
+    if a.distance_to(b) < 0.05 { circle_points(a, r) } else { tapered_capsule(a, b, r, r) }
+}
+fn tapered_capsule(a: Vector2, b: Vector2, ra: f32, rb: f32) -> Vec<Vector2> {
+    let along = b - a;
+    let start = along.x.atan2(-along.y);
+    let caps = |r: f32| (segments(r) / 2).max(3);
+    let mut pts = Vec::with_capacity(24);
+    pts.extend(arc_points(start, PI, caps(ra), true).map(|d| a + d * ra));
+    pts.extend(arc_points(start + PI, PI, caps(rb), true).map(|d| b + d * rb));
+    pts
 }
 
 /// Positive when the points run clockwise on screen (y down).

@@ -23,6 +23,7 @@ pulses, R reloads.
 | `--local` | force offline |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | generate input |
+| `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
 | `--quit-after=<s>` | quit after this long |
 

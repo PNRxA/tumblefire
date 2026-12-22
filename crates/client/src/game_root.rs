@@ -1,5 +1,7 @@
 use crate::arena::{self, Arena, demo::Demo};
 use crate::args::Args;
+use crate::audio::Audio;
+use crate::cues::Cues;
 use crate::net::{Backend, Local, NetEvent, Remote};
 use crate::view::{Frame, View};
 use godot::classes::{INode2D, Input, Node2D, Os, ThemeDb};
@@ -21,6 +23,8 @@ pub struct GameRoot {
     frame: Frame,
     /// Created once in the tree.
     arena: Option<Arena>,
+    audio: Option<Audio>,
+    cues: Cues,
     /// Shown while there is no view, or after losing the connection.
     status: String,
     seq: u32,
@@ -37,6 +41,8 @@ impl INode2D for GameRoot {
             view: None,
             frame: Frame::default(),
             arena: None,
+            audio: None,
+            cues: Cues::default(),
             status: "connecting...".into(),
             seq: 0,
             elapsed: 0.0,
@@ -68,6 +74,7 @@ impl INode2D for GameRoot {
         }
         self.args = args;
         self.arena = Some(Arena::new(self.to_gd().upcast()));
+        self.audio = Some(Audio::new(self.to_gd().upcast()));
     }
 
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
@@ -100,14 +107,16 @@ impl INode2D for GameRoot {
             }
         }
         let aim = self.local_aim();
-        let arena = self.arena.as_mut().expect("created in ready");
+        let (Some(arena), Some(audio)) = (&mut self.arena, &mut self.audio) else { return };
         if let Some(view) = &mut self.view {
             let events = view.advance(dt);
             self.frame = view.frame();
             arena.update(dt, view, &self.frame, &events, aim);
+            self.cues.update(audio, view, &self.frame, &events, dt);
         } else {
             arena.hide();
         }
+        audio.update(dt);
         self.base_mut().queue_redraw();
         self.harness();
     }

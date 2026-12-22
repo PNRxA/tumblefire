@@ -45,7 +45,7 @@ impl Tags {
             n.age = n.age.min(0.05);
             return;
         }
-        let side = if self.numbers.len() % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if self.numbers.len().is_multiple_of(2) { 1.0 } else { -1.0 };
         self.numbers.push(Number { pos, vel: v2(side * 45.0, -190.0), age: 0.0, amount, of, heal });
     }
     pub fn emote(&mut self, id: PlayerId, emote: u8) {
@@ -188,19 +188,26 @@ pub fn icon(b: &mut Brush, xf: &Xf, emote: u8) {
     }
 }
 
-/// Name, health and, for the local player, ammunition, reload and pulse.
+/// Name, health and, for the local player, ammunition, reload and pulse. `top` is the upper edge
+/// of the arena.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_status(
     blob: &Blob,
     s: &PlayerState,
     name: &str,
     you: bool,
+    top: f32,
     time: f32,
     b: &mut Brush,
     text: &mut Text,
 ) {
     let (r, pos) = (blob.radius, blob.pos);
     let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
-    let bar = pos - v2(0.0, r + 24.0 + headroom);
+    let mut bar = pos - v2(0.0, r + 24.0 + headroom);
+    // Below the blob when there is no room above, but not for one that is out of sight anyway.
+    if bar.y < top + 40.0 && pos.y > top {
+        bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
+    }
     let w = if you { 40.0 } else { 33.0 };
     let h = if you { 5.5 } else { 4.5 };
     let block = |b: &mut Brush, from: f32, to: f32, c: Color, grow: f32| {
@@ -228,6 +235,7 @@ pub fn paint_status(
         let fresh = (1.0 - (blob.since_spawn - 1.6).max(0.0)).clamp(0.0, 1.0);
         let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
         let k = 1.0 + 0.9 * fresh;
+        let y = y.max(top + 18.0);
         let arrow = |grow: f32| {
             [v2(-10.0 - grow, -9.0 - grow), v2(10.0 + grow, -9.0 - grow), v2(0.0, 6.0 + grow * 1.5)]
                 .map(|p| v2(pos.x, y - 8.0 * fresh) + p * k)

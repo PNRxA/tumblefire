@@ -3,9 +3,8 @@
 use crate::arena::brush::*;
 use crate::arena::terrain::Piece;
 use godot::builtin::{Color, Vector2};
-use std::f32::consts::TAU;
 
-const CAPACITY: usize = 90;
+const CAPACITY: usize = 70;
 
 struct Stain {
     piece: usize,
@@ -24,59 +23,67 @@ impl Stains {
         self.stains.clear();
     }
 
-    /// Splat of `radius` pixels on a piece of terrain.
+    /// Coats the surface at `at` with goo: a puddle about `radius` pixels thick, with drips.
+    /// `normal` points out of the terrain.
+    #[allow(clippy::too_many_arguments)]
     pub fn goo(
         &mut self,
         pieces: &[Piece],
         piece: usize,
         at: Vector2,
+        normal: Vector2,
         radius: f32,
         color: Color,
         seed: u32,
     ) {
-        // A few soft lobes of uneven length.
-        let bulge = |i: u32| hash(seed * 17 + i % 6);
-        let lobes = |grow: f32| -> Vec<Vector2> {
-            (0..30)
-                .map(|i| {
-                    let (lobe, t) = (i / 5, (i % 5) as f32 / 5.0);
-                    let t = t * t * (3.0 - 2.0 * t);
-                    let k = bulge(lobe) * (1.0 - t) + bulge(lobe + 1) * t;
-                    let wave = 0.12 * (i as f32 * TAU / 5.0).cos();
-                    dir(i as f32 * TAU / 30.0) * (radius * (0.6 + 0.55 * k + wave) + grow)
-                })
-                .collect()
-        };
-        let layers = [(lobes(2.5), darker(color, 0.5)), (lobes(0.0), color)];
-        self.add(pieces, piece, at, &layers);
+        let along = v2(-normal.y, normal.x);
+        let r = |i: u32| hash(seed * 17 + i);
+        let mut parts = vec![(at, at, radius * 0.75)];
+        for i in 0..4 {
+            let x = (i as f32 - 1.5) * radius * (0.62 + 0.2 * r(i));
+            let lump = at + along * x;
+            parts.push((lump, lump, radius * (0.28 + 0.3 * r(i + 5))));
+            if radius > 9.0 && r(i + 9) > 0.35 {
+                let drip = lump - normal * radius * (0.5 + 0.9 * r(i + 13));
+                parts.push((lump, drip, radius * (0.12 + 0.12 * r(i + 17))));
+            }
+        }
+        let dark = darker(color, 0.5);
+        self.add(pieces, piece, |out| {
+            for (a, z, r) in &parts {
+                out.push((capsule(*a, *z, r + 2.6), dark));
+            }
+            for (a, z, r) in &parts {
+                out.push((capsule(*a, *z, *r), color));
+            }
+        });
     }
 
     pub fn soot(&mut self, pieces: &[Piece], at: Vector2, radius: f32) {
-        let ring = |r: f32| circle_points(v2(0.0, 0.0), r);
         let c = Color::from_rgba(0.03, 0.02, 0.05, 0.22);
-        let layers = [(ring(radius), c), (ring(radius * 0.74), c), (ring(radius * 0.45), c)];
         for i in 0..pieces.len() {
-            self.add(pieces, i, at, &layers);
+            self.add(pieces, i, |out| {
+                out.extend([1.0, 0.74, 0.45].map(|k| (circle_points(at, radius * k), c)));
+            });
         }
     }
 
+    /// Adds convex shapes given in arena pixels, clipped to a piece.
     fn add(
         &mut self,
         pieces: &[Piece],
         piece: usize,
-        at: Vector2,
-        layers: &[(Vec<Vector2>, Color)],
+        shapes: impl Fn(&mut Vec<(Vec<Vector2>, Color)>),
     ) {
         let Some(p) = pieces.get(piece) else { return };
-        let center = p.to_local(at);
         // Keep the terrain's outline visible.
         let hull = inset(p.local_outline(), 4.0);
+        let mut out = vec![];
+        shapes(&mut out);
         let mut mesh = Brush::default();
-        for (shape, color) in layers {
-            for i in 0..shape.len() {
-                let tri = [center, center + shape[i], center + shape[(i + 1) % shape.len()]];
-                mesh.flat_fan(&clip(&tri, &hull), *color);
-            }
+        for (shape, color) in out {
+            let local: Vec<_> = shape.iter().map(|&q| p.to_local(q)).collect();
+            mesh.poly(&clip(&local, &hull), color);
         }
         if mesh.indices.is_empty() {
             return;
@@ -108,12 +115,12 @@ mod tests {
             MapDef { statics: vec![StaticDef::block(1.0, 0.0, 2.0, 1.0)], ..Default::default() };
         let terrain = Terrain::new(&map);
         let mut stains = Stains::default();
-        stains.goo(&terrain.pieces, 0, v2(0.0, -30.0), 40.0, Color::RED, 1);
+        stains.goo(&terrain.pieces, 0, v2(0.0, -30.0), v2(0.0, -1.0), 40.0, Color::RED, 1);
         stains.soot(&terrain.pieces, v2(500.0, 0.0), 40.0);
         assert_eq!(stains.stains.len(), 1);
         let mut b = Brush::default();
         stains.paint(&terrain.pieces, &mut b);
         assert!(!b.points.is_empty());
-        assert!(b.points.iter().all(|p| p.x > 3.5 && p.x < 116.5 && p.y > -26.5 && p.y < 26.5));
+        assert!(b.points.iter().all(|p| p.x > 3.0 && p.x < 117.0 && p.y > -27.0 && p.y < 27.0));
     }
 }

@@ -177,11 +177,12 @@ impl Particles {
         }
     }
 
-    /// `solid` finds the terrain piece containing a point, and the surface normal there.
+    /// `solid` finds the terrain piece containing a point, the closest point on its surface, and
+    /// the normal there.
     pub fn update(
         &mut self,
         dt: f32,
-        solid: impl Fn(Vector2) -> Option<(usize, Vector2)>,
+        solid: impl Fn(Vector2) -> Option<(usize, Vector2, Vector2)>,
     ) -> Vec<Splash> {
         let mut splashes = vec![];
         self.pool.retain_mut(|p| {
@@ -194,9 +195,9 @@ impl Particles {
             p.pos += p.vel * dt;
             p.rot += p.spin * dt;
             if p.kind == Kind::Goo
-                && let Some((piece, normal)) = solid(p.pos)
+                && let Some((piece, pos, normal)) = solid(p.pos)
             {
-                let (pos, size, color) = (p.pos, p.size.0, p.color.0);
+                let (size, color) = (p.size.0, p.color.0);
                 splashes.push(Splash { piece, pos, normal, size, color });
                 return false;
             }
@@ -327,7 +328,7 @@ mod tests {
     fn goo_splashes_on_terrain() {
         let mut ps = Particles::default();
         ps.add(Particle::new(Kind::Goo, v2(0.0, 0.0)).vel(v2(0.0, 100.0)).life(9.0));
-        let floor = |p: Vector2| (p.y > 50.0).then_some((3, v2(0.0, -1.0)));
+        let floor = |p: Vector2| (p.y > 50.0).then_some((3, p, v2(0.0, -1.0)));
         let hits: Vec<_> = (0..60).flat_map(|_| ps.update(0.01, floor)).collect();
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].piece, ps.len()), (3, 0));

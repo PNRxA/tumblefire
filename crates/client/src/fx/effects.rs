@@ -280,7 +280,7 @@ pub fn spawn(ps: &mut Particles, at: Vector2, color: Color) {
     let c = lighter(color, 0.5);
     ps.add(Particle::new(Kind::GlowRing, at).size(110.0, 26.0).life(0.35).color(color));
     ps.add(Particle::new(Kind::Ring, at).size(20.0, 78.0).life(0.4).color(c).delay(0.1));
-    ps.add(Particle::new(Kind::Glow, at).size(200.0, 80.0).life(0.4).color(color));
+    ps.add(Particle::new(Kind::Glow, at).size(150.0, 60.0).life(0.3).color(fade(color, 0.6)));
     ps.burst(10, |g| {
         let d = g.dir();
         let p = Particle::new(Kind::Star, at + d * 24.0).vel(d * g.range(90.0, 240.0));

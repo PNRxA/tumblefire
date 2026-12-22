@@ -24,9 +24,6 @@ pub fn material(kind: PropKind) -> [Color; 2] {
         PropKind::Boulder => [rgb(0x9c9088), rgb(0x6d625e)],
     }
 }
-pub fn is_wood(kind: PropKind) -> bool {
-    matches!(kind, PropKind::Crate | PropKind::Plank)
-}
 
 struct Sprite {
     /// How broken the mesh looks, 0..=3.
@@ -121,15 +118,15 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
         PropKind::ChainLink => {
             // Oval ring; the hole shows what is behind.
             let w = short.max(6.0);
-            let ring: Vec<_> = (0..=20)
+            let ring: Vec<_> = (0..20)
                 .map(|i| {
                     let d = dir(i as f32 * TAU / 20.0);
                     mid + u * d.x * (long - w * 0.2).max(w) + side * d.y * w * 0.8
                 })
                 .collect();
-            b.polyline(&ring, w * 0.75 + 5.0, line);
-            b.polyline(&ring, w * 0.75, dark);
-            b.polyline(&ring, w * 0.3, light);
+            b.stroke(&ring, w * 0.75 + 5.0, line, true);
+            b.stroke(&ring, w * 0.75, dark, true);
+            b.stroke(&ring, w * 0.3, light, true);
             return b;
         }
         PropKind::Crate => {
@@ -326,7 +323,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
         for i in 0..stage as u32 * 2 {
             let k = seed * 31 + i * 13;
             let a = hash(k) * TAU;
-            let mut at = mid + v2(a.cos() * half.x, a.sin() * half.y) * 0.98;
+            let mut at = mid + v2(a.cos() * half.x, a.sin() * half.y) * 0.86;
             let mut heading = a + PI + hash(k + 1) - 0.5;
             let mut width = 4.5;
             for j in 0..3 {
@@ -334,7 +331,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 if distance_to(&inner, next).0 > -2.0 {
                     break;
                 }
-                if distance_to(&hull, at).0 < 0.0 {
+                if distance_to(&inner, at).0 < -2.0 {
                     b.taper(at, next, width, width * 0.6, crack);
                 }
                 (at, width) = (next, width * 0.6);
