@@ -140,6 +140,8 @@ pub struct Diagnostics {
     /// Ticks simulated for the latest snapshot, and how long that took, in microseconds.
     pub replayed: u32,
     pub micros: f32,
+    /// Ticks simulated so far, for whatever reason.
+    pub steps: u32,
 }
 
 fn fade(place: &mut Place, k: f32) {
@@ -269,6 +271,7 @@ impl Predictor {
         }
         self.sim.set_frozen(self.me, tick <= self.frozen_until);
         self.sim.step();
+        self.stats.steps += 1;
         let events = self.sim.drain_events();
         let live = tick > self.reported;
         self.reported = self.reported.max(tick);

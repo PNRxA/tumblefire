@@ -1,4 +1,6 @@
-//! `cargo test --release -p tumblefire-core --test perf -- --nocapture` prints the numbers.
+//! `cargo test --release -p tumblefire-core --test perf -- --nocapture` prints the numbers. What is
+//! tested is the amount of work, since the time depends on what else the machine does; with
+//! `TIMED=1` in the environment, the time as well.
 
 use std::time::Instant;
 use tumblefire_core::cards::CARDS;
@@ -77,7 +79,7 @@ fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
         let at = sim.map().def.spawns[id as usize];
         sim.spawn_blob(id, at, 0, SpawnKind::RoundStart);
     }
-    let (mut times, mut bullets, mut props, mut gadgets) = (vec![], 0, 0, 0);
+    let (mut times, mut work, mut bullets, mut props, mut gadgets) = (vec![], vec![], 0, 0, 0);
     for tick in 1..=900_u32 {
         for id in 0..8_u8 {
             let aim = Vec2::from_angle(tick as f32 * 0.07 + id as f32) * 10.0;
@@ -95,6 +97,7 @@ fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
         sim.step();
         times.push(start.elapsed().as_secs_f64() * 1e3);
         sim.drain_events();
+        work.push(sim.workload());
         bullets += sim.bullets().len();
         props += sim.props().len();
         gadgets = gadgets.max(sim.gadget_states().len());
@@ -107,9 +110,16 @@ fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
     println!(
         "{bullets} bullets, {props} props, up to {gadgets} gadgets: mean {mean:.3} median {median:.3} p99 {p99:.3} max {max:.3} ms"
     );
+    work.sort();
+    let most = work[work.len() - 1];
+    println!("at most {most} things to deal with");
     assert!(bullets >= enough && props >= crates, "not much of a worst case");
-    // Generous, since tests share the machine; unoptimised builds get more. The mean would also
-    // count the times when it was somebody else's turn.
+    assert!(most < 350, "{most} things to deal with in a tick");
+    if std::env::var_os("TIMED").is_none() {
+        return;
+    }
+    // Unoptimised builds get more. The mean would also count the times when it was somebody
+    // else's turn.
     let limit = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
     assert!(median < limit, "{median} ms");
 }

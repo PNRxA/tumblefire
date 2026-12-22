@@ -306,7 +306,8 @@ fn headline(card: &CardDef, events: &[GameEvent], n: usize) {
     }
 }
 
-/// The worst that eight players could bring: ticks stay short, snapshots stay small.
+/// The worst that eight players could bring: ticks have little to do, snapshots stay small. With
+/// `TIMED=1` in the environment, ticks have to be short as well.
 #[test]
 fn extreme_builds_stay_cheap() {
     let hose = [("Garden Hose", 1), ("Mitosis", 2), ("Rubber Rounds", 4), ("Popcorn", 3)];
@@ -337,6 +338,7 @@ fn extreme_builds_stay_cheap() {
             RoomConfig { bot_fill: 8, attract: true, seed: i as u64, ..Default::default() };
         let mut room = Room::new(config);
         let ids: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
+        let mut work = vec![];
         let (mut times, mut largest, mut most_events) = (vec![], 0, 0);
         let mut phase = Phase::Warmup;
         while times.len() < 40 * TICK_RATE as usize {
@@ -353,6 +355,7 @@ fn extreme_builds_stay_cheap() {
             }
             if phase == Phase::Playing {
                 times.push(time);
+                work.push(room.sim().workload());
                 largest = largest.max(encode(&room.snapshot_for(ids[0])).len());
                 let events = encode(&room.last_events().to_vec()).len();
                 most_events = most_events.max(events);
@@ -365,9 +368,15 @@ fn extreme_builds_stay_cheap() {
             "build {i}: mean {mean:.2} p99 {p99:.2} max {:.2} ms, snapshot {largest} B, events {most_events} B",
             times[times.len() - 1]
         );
+        work.sort();
+        let most = work[work.len() - 1];
+        println!("at most {most} things to deal with");
         assert!(largest < 4096, "{largest} bytes");
-        let limit = if cfg!(debug_assertions) { 25.0 } else { 3.0 };
-        assert!(mean < limit, "{mean} ms");
+        assert!(most < 300, "{most} things to deal with in a tick");
+        if std::env::var_os("TIMED").is_some() {
+            let limit = if cfg!(debug_assertions) { 25.0 } else { 3.0 };
+            assert!(mean < limit, "{mean} ms");
+        }
     }
 }
 

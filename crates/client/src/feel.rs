@@ -153,6 +153,10 @@ struct Played {
     /// Median time to digest a snapshot, microseconds. (Not the mean, which says more about what
     /// else the machine is doing.)
     micros: f32,
+    /// Ticks simulated again per snapshot: 95%, max.
+    replayed: [f32; 2],
+    /// Ticks simulated by the client per tick of the game, all in all.
+    steps: f32,
     /// How far behind the newest snapshot the rest of the arena is, in ticks, per frame.
     behind: Vec<f64>,
     shown: Vec<Option<Shown>>,
@@ -221,7 +225,7 @@ fn play(case: &Case, link: Link) -> Played {
     let mut physics = 0.4 * DT as f64;
     let mut shown = vec![];
     let mut seq = 0;
-    let mut micros = vec![];
+    let (mut micros, mut replayed, mut steps) = (vec![], vec![], 0);
     let mut behind = vec![];
     let mut deeds = vec![];
     for _ in 0..(case.seconds * link.fps) as u32 {
@@ -260,12 +264,19 @@ fn play(case: &Case, link: Link) -> Played {
             }
         }));
         behind.extend(session.view.as_ref().map(|v| v.behind()));
-        micros.extend(predictor(&session).map(|p| p.stats.micros));
+        if let Some(p) = predictor(&session) {
+            micros.push(p.stats.micros);
+            replayed.push(p.stats.replayed as f32);
+            steps = p.stats.steps;
+        }
     }
     micros.sort_by(f32::total_cmp);
+    let [_, often, _, most] = percentiles(replayed);
     let mut w = world.borrow_mut();
     Played {
         micros: micros.get(micros.len() / 2).copied().unwrap_or(0.0),
+        replayed: [often, most],
+        steps: steps as f32 / w.truth.len().max(1) as f32,
         behind,
         shown,
         truth: std::mem::take(&mut w.truth),
@@ -702,10 +713,15 @@ fn every_map_is_fine() {
         assert!(error[0] < 0.3, "{}: {error:?}", case.name);
         assert!(calm[0] < 0.08, "{}: {calm:?}", case.name);
         assert!(played.share(|s| !s.predicted) < 0.1, "{}", case.name);
-        // Generous, since tests share the machine and are hardly optimised.
-        let micros = played.micros;
-        println!("{}: {micros} us per snapshot", case.name);
-        assert!(micros < 3000.0, "{}: {micros} us per snapshot", case.name);
+        // What it costs, counted in ticks, as the time depends on what else the machine does. A
+        // snapshot is as old as the way there and back, and not simulated more than once.
+        let Played { micros, replayed, steps, .. } = played;
+        println!("{}: {micros} us per snapshot, {replayed:?} ticks, {steps} in all", case.name);
+        assert!(replayed[1] <= 14.0, "{}: {replayed:?} ticks per snapshot", case.name);
+        assert!(steps < 8.0, "{}: {steps} ticks simulated per tick", case.name);
+        if std::env::var_os("TIMED").is_some() {
+            assert!(micros < 3000.0, "{}: {micros} us per snapshot", case.name);
+        }
     }
 }
 

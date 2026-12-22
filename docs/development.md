@@ -49,6 +49,15 @@ How the controls feel can be measured: `cargo test -p tumblefire-client feel_rep
 --nocapture` plays scripted and bot matches over pretended connections, and prints how far the
 picture is from the truth (`LAG=80,20` for only that connection).
 
+Tests count work (ticks simulated, things in the arena) instead of looking at the clock, or they
+would fail whenever the machine is busy. Limits on the time are checked on request; do that on an
+idle machine after changing something in the simulation or the prediction:
+
+```sh
+TIMED=1 cargo test --release -p tumblefire-core --test perf --test cards -- --nocapture --test-threads 1
+TIMED=1 cargo test --release -p tumblefire-client every_map_is_fine -- --nocapture
+```
+
 ## Client options
 
 They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --local`.
