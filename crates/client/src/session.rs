@@ -88,6 +88,7 @@ pub struct Session {
     pub age: f64,
 }
 
+#[expect(clippy::large_enum_variant, reason = "nearly all of them are snapshots")]
 pub enum News {
     /// Somebody is in. May come again, if the server had to start over with them. `fresh`: so
     /// did the view.

@@ -87,7 +87,7 @@ impl Terrain {
                 health: 1.0,
                 door: map.plates.iter().enumerate().find_map(|(k, plate)| {
                     let door = plate.doors.iter().find(|d| d.piece as usize == i)?;
-                    Some((k, door.clone()))
+                    Some((k, *door))
                 }),
                 gone: false,
                 left: None,

@@ -178,6 +178,7 @@ pub struct InputFrame {
 // ---------------------------------------------------------------- server -> client
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[expect(clippy::large_enum_variant, reason = "nearly all messages are snapshots")]
 pub enum ServerMsg {
     /// Must stay the first variant with this layout: it is how other versions learn they are
     /// incompatible. The connection closes after an error, except for `BadRequest`.
