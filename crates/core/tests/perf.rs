@@ -101,13 +101,15 @@ fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
     }
     times.sort_by(f64::total_cmp);
     let mean = times.iter().sum::<f64>() / times.len() as f64;
+    let median = times[times.len() / 2];
     let (p99, max) = (times[times.len() * 99 / 100], times[times.len() - 1]);
     let (bullets, props) = (bullets / 900, props / 900);
     println!(
-        "{bullets} bullets, {props} props, up to {gadgets} gadgets: mean {mean:.3} p99 {p99:.3} max {max:.3} ms"
+        "{bullets} bullets, {props} props, up to {gadgets} gadgets: mean {mean:.3} median {median:.3} p99 {p99:.3} max {max:.3} ms"
     );
     assert!(bullets >= enough && props >= crates, "not much of a worst case");
-    // Generous, since tests share the machine; unoptimised builds get more.
+    // Generous, since tests share the machine; unoptimised builds get more. The mean would also
+    // count the times when it was somebody else's turn.
     let limit = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
-    assert!(mean < limit, "{mean} ms");
+    assert!(median < limit, "{median} ms");
 }

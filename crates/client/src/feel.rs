@@ -144,14 +144,15 @@ struct Shown {
     seq: u32,
     since: f64,
     predicted: bool,
-    /// The player's own.
-    bullets: Vec<Vec2>,
+    /// The player's own, and how fast they are.
+    bullets: Vec<(Vec2, f32)>,
     /// Somebody else.
     other: Option<Vec2>,
 }
 
 struct Played {
-    /// Mean time to digest a snapshot, microseconds.
+    /// Median time to digest a snapshot, microseconds. (Not the mean, which says more about what
+    /// else the machine is doing.)
     micros: f32,
     /// How far behind the newest snapshot the rest of the arena is, in ticks, per frame.
     behind: Vec<f64>,
@@ -221,7 +222,7 @@ fn play(case: &Case, link: Link) -> Played {
     let mut physics = 0.4 * DT as f64;
     let mut shown = vec![];
     let mut seq = 0;
-    let mut micros = 0.0;
+    let mut micros = vec![];
     let mut behind = vec![];
     let mut deeds = vec![];
     for _ in 0..(case.seconds * link.fps) as u32 {
@@ -255,16 +256,17 @@ fn play(case: &Case, link: Link) -> Played {
                     .bullets
                     .iter()
                     .filter(|b| b.state.owner == me)
-                    .map(|b| b.pos)
+                    .map(|b| (b.pos, b.state.vel.get().length()))
                     .collect(),
             }
         }));
         behind.extend(session.view.as_ref().map(|v| v.behind()));
-        micros += predictor(&session).map_or(0.0, |p| p.stats.micros);
+        micros.extend(predictor(&session).map(|p| p.stats.micros));
     }
+    micros.sort_by(f32::total_cmp);
     let mut w = world.borrow_mut();
     Played {
-        micros: micros / shown.len() as f32,
+        micros: micros.get(micros.len() / 2).copied().unwrap_or(0.0),
         behind,
         shown,
         truth: std::mem::take(&mut w.truth),
@@ -568,14 +570,14 @@ fn taps() -> [Case; 2] {
 
 /// Bullets that were not where one could have flown from in the previous frame, neither from the
 /// blob nor from the place of another one: how many, of how many shown.
-fn bullet_jumps(played: &Played, speed: f32) -> (usize, usize) {
-    let step = 0.3 + speed * played.dt as f32;
+fn bullet_jumps(played: &Played) -> (usize, usize) {
     let (mut jumps, mut all) = (0, 0);
     for pair in played.shown.windows(2) {
         let [Some(a), Some(b)] = pair else { continue };
-        for at in &b.bullets {
+        for (at, speed) in &b.bullets {
             all += 1;
-            let near = |from: &Vec2| from.distance(*at) < step;
+            let step = 0.3 + 1.05 * speed * played.dt as f32;
+            let near = |from: &(Vec2, f32)| from.0.distance(*at) < step;
             jumps += !(a.bullets.iter().any(near) || a.pos.distance(*at) < step + 0.8) as usize;
         }
     }
@@ -701,10 +703,10 @@ fn every_map_is_fine() {
         assert!(error[0] < 0.3, "{}: {error:?}", case.name);
         assert!(calm[0] < 0.08, "{}: {calm:?}", case.name);
         assert!(played.share(|s| !s.predicted) < 0.1, "{}", case.name);
-        // Generous, since tests share the machine, and with another chance for the same reason.
-        let again = || play(&case, link("80,20")).micros;
+        // Generous, since tests share the machine and are hardly optimised.
         let micros = played.micros;
-        assert!(micros < 3000.0 || again() < 3000.0, "{}: {micros} us per snapshot", case.name);
+        println!("{}: {micros} us per snapshot", case.name);
+        assert!(micros < 3000.0, "{}: {micros} us per snapshot", case.name);
     }
 }
 
@@ -721,7 +723,7 @@ fn bullets_leave_at_once_and_fly_on() {
     let frames =
         played.shown[second..].iter().position(|s| !s.as_ref().unwrap().bullets.is_empty());
     assert!(frames.unwrap() <= 1, "{frames:?}");
-    let (jumps, all) = bullet_jumps(&played, 31.0);
+    let (jumps, all) = bullet_jumps(&played);
     assert!(all > 500 && jumps * 200 < all, "{jumps} of {all}");
 }
 
@@ -739,7 +741,7 @@ fn bullets_do_not_fly_through_people() {
         for s in played.shown.iter().flatten() {
             all += s.bullets.len();
             let target = s.other.expect("one hit is not enough");
-            beyond += s.bullets.iter().filter(|b| b.x > target.x + 0.8).count();
+            beyond += s.bullets.iter().filter(|b| b.0.x > target.x + 0.8).count();
         }
         assert!(all > 1, "{lag}: {all}");
         assert!(beyond == 0, "{lag}: {beyond} of {all}");
@@ -779,7 +781,7 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     for (name, f) in kinds {
         let [shown, real] = [0, 1].map(|i| played.deeds[i].iter().filter(|e| f(e)).count() as i32);
         // Being stunned, shoved or pulled along by one's own tongue is news to the client.
-        let calm = case.their_cards.is_empty() && !case.cards.contains(&"Frog Tongue");
+        let calm = case.their_cards.is_empty();
         let slack = if calm { 1 + real / 25 } else { 2 + real / 8 };
         if (shown - real).abs() > slack {
             out.push(format!("{shown} {name} instead of {real}"));
@@ -789,11 +791,7 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     if left > 0 {
         out.push(format!("{left} bullets left behind"));
     }
-    let owned = case.cards.iter().map(|n| CARDS.iter().find(|c| c.name == *n).unwrap().id);
-    let stats = Stats::from_cards(&owned.collect::<Vec<_>>());
-    // Some get faster and faster on their way; this is as fast as the rules let them become.
-    let fastest = if stats.accelerate > 0.0 { 64.0 } else { stats.bullet_speed };
-    let (jumps, all) = bullet_jumps(&played, fastest);
+    let (jumps, all) = bullet_jumps(&played);
     if jumps * 25 > all && jumps > 20 {
         out.push(format!("{jumps} jumps in {all} sightings of bullets"));
     }
@@ -914,7 +912,7 @@ fn feel_report() {
         }
         let shooting = cases().into_iter().find(|c| c.name == "own recoil").unwrap();
         let played = play(&shooting, link);
-        let (jumps, all) = bullet_jumps(&played, 31.0);
+        let (jumps, all) = bullet_jumps(&played);
         println!("{jumps} jumps in {all} sightings of own bullets");
         for (every, fps) in [(2, 60.0), (1, 60.0), (2, 144.0), (2, 30.0)] {
             let p = play(&shooting, Link { every, fps, ..link });
