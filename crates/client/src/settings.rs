@@ -18,6 +18,8 @@ pub struct Settings {
     pub shake: f32,
     pub fullscreen: bool,
     pub vsync: bool,
+    /// Show the own blob ahead of the server's word; see `predict.rs`.
+    pub prediction: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             shake: 1.0,
             fullscreen: false,
             vsync: true,
+            prediction: true,
         }
     }
 }
@@ -69,6 +72,7 @@ impl Settings {
                 "screen_shake" => unit(&mut s.shake),
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
+                "prediction" => flag(&mut s.prediction),
                 _ => {}
             }
         }
@@ -79,11 +83,12 @@ impl Settings {
         let PlayerLook { color, face, hat } = self.look;
         format!(
             "[player]\nname=\"{}\"\ncolor={color}\nface={face}\nhat={hat}\n\n\
-             [network]\nserver=\"{}\"\n\n\
+             [network]\nserver=\"{}\"\nprediction={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nvoice={:.2}\n\n\
              [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\n",
             escape(&self.name),
             escape(&self.server),
+            self.prediction,
             self.master,
             self.music,
             self.sfx,
@@ -136,6 +141,7 @@ mod tests {
             music: 0.25,
             fullscreen: true,
             vsync: false,
+            prediction: false,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

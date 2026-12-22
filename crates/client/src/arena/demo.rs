@@ -216,12 +216,14 @@ impl Backend for Demo {
             if !events.is_empty() {
                 out.push(NetEvent::Message(ServerMsg::Events(EventBatch { tick, events })));
             }
-            if self.room.snapshot_due() {
-                self.dress_snapshot(&mut snapshot);
-                out.push(NetEvent::Message(ServerMsg::Snapshot(snapshot)));
-            }
+            self.dress_snapshot(&mut snapshot);
+            out.push(NetEvent::Message(ServerMsg::Snapshot(snapshot)));
         }
         out
+    }
+
+    fn now(&self) -> Option<f64> {
+        Some(self.room.sim().tick() as f64 - 1.0 + self.backlog / DT as f64)
     }
 }
 

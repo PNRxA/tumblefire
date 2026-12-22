@@ -6,6 +6,7 @@
 //! * `bullet` is projectile flight and hit resolution. Bullets are not rapier bodies: they sweep
 //!   through the world by themselves, which makes piercing, bouncing and sticking exact.
 //! * `damage` is health, status effects, death and explosions.
+//! * `predict` lets clients carry on from a snapshot by themselves.
 //! * `hazard` is everything the arena itself does: hazards, pads, collisions, sudden death.
 
 mod blob;
@@ -13,10 +14,12 @@ mod bullet;
 mod damage;
 mod hazard;
 mod level;
+mod predict;
 
 pub use blob::Blob;
 pub use bullet::Bullet;
 pub use level::{Prop, collider};
+pub use predict::Moment;
 
 use crate::protocol::*;
 use crate::stats::Stats;
@@ -106,6 +109,8 @@ pub struct Sim {
     explosions: Vec<(u32, Explosion)>,
     events: Vec<GameEvent>,
     rng: StdRng,
+    /// See [`Sim::for_prediction`].
+    predicting: bool,
     /// Reported in `Died` events; whoever drives the sim does the actual respawning.
     pub respawn_ticks: Option<u16>,
 }
@@ -127,6 +132,7 @@ impl Sim {
             explosions: vec![],
             events: vec![],
             rng: StdRng::seed_from_u64(seed),
+            predicting: false,
             respawn_ticks: None,
         };
         sim.build_level(map);
@@ -177,7 +183,9 @@ impl Sim {
         self.remember_velocities();
         let contacts = Contacts::default();
         self.world.step_with_events(&level::OneWayHook, &contacts);
-        self.resolve_impacts(contacts.take());
+        if !self.predicting {
+            self.resolve_impacts(contacts.take());
+        }
         self.advance_bullets();
 
         for &id in &ids {
@@ -189,6 +197,9 @@ impl Sim {
         self.squeeze(&ids);
         self.run_explosions();
         self.limit_velocities(&ids);
+        if self.predicting {
+            return;
+        }
         self.ring_out(&ids);
         self.drop_lost_props();
         self.resupply();

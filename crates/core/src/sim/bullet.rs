@@ -126,7 +126,9 @@ impl Sim {
                 returning: false,
                 stats: stats.clone(),
             };
-            self.insert_bullet(bullet);
+            if !self.predicting {
+                self.insert_bullet(bullet);
+            }
         }
         self.events.push(GameEvent::ShotFired {
             id: owner,
@@ -176,7 +178,7 @@ impl Sim {
     }
 
     /// First thing a ball hits on its way: what, when, and the surface normal.
-    fn sweep(
+    pub(super) fn sweep(
         &self,
         pos: Vec2,
         vel: Vec2,

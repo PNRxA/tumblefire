@@ -534,7 +534,7 @@ fn recoil_moves_the_shooter() {
 }
 
 #[test]
-fn empty_guns_click_now_and_then() {
+fn empty_guns_click() {
     let mut t = Test::new(arena(), &[(vec2(0.0, STAND), Stats::default())]);
     let dry = |t: &Test| t.count(|e| matches!(e, GameEvent::DryFire { id: 0 }));
     let aim = vec2(5.0, -5.0);
@@ -547,12 +547,11 @@ fn empty_guns_click_now_and_then() {
     assert_eq!(dry(&t), 0);
     t.input(0, 0.0, aim, Buttons::empty());
     t.run(1);
-    // Hammering it for half a second is not, but has its limits.
-    for _ in 0..15 {
+    for _ in 0..3 {
         t.tap(0, aim, Buttons::FIRE);
         t.run(1);
     }
-    assert!((2..=3).contains(&dry(&t)), "{}", dry(&t));
+    assert_eq!(dry(&t), 3, "once per press");
 }
 
 #[test]

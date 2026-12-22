@@ -219,7 +219,11 @@ impl Cues {
                 audio.play("reload_start", None)
             }
             &GameEvent::ReloadFinished { id } if id == view.you => audio.play("reload_done", None),
-            &GameEvent::DryFire { id } if id == view.you => audio.play("gun_empty", None),
+            &GameEvent::DryFire { id } if id == view.you => {
+                if self.now("gun_empty", id, 0.12) {
+                    audio.play("gun_empty", None);
+                }
+            }
             &GameEvent::Damaged { id, kind, amount, pos, .. } if amount > 0 => {
                 let (sound, gain, pitch, every) = match kind {
                     DamageKind::Lava => ("lava_burn", 1.0, 1.0, 0.35),

@@ -170,7 +170,8 @@ impl Sim {
     /// Who set the prop in motion, if that was recently.
     pub(super) fn prop_culprit(&self, id: PropId) -> Option<PlayerId> {
         let (by, tick) = self.props.get(&id)?.touched_by?;
-        (self.tick - tick < KILL_CREDIT_TICKS && self.blobs.contains_key(&by)).then_some(by)
+        (self.tick.saturating_sub(tick) < KILL_CREDIT_TICKS && self.blobs.contains_key(&by))
+            .then_some(by)
     }
 
     /// Hurts a blob that was hit by a prop. `prop_speed` is the prop's share of the `total`
