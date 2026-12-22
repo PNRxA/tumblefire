@@ -5,7 +5,7 @@
 //!        session events -> arena effects and sound, HUD state -> interface, drawing
 //! ```
 
-use crate::app::{Flow, Stage, Target};
+use crate::app::{Flow, Remedy, Stage, Target};
 use crate::arena::{self, Arena};
 use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
@@ -22,6 +22,7 @@ use godot::classes::{
 };
 use godot::global::Error;
 use godot::prelude::*;
+use std::hash::{BuildHasher, RandomState};
 use tumblefire_core::Vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::RoomConfig;
@@ -87,7 +88,9 @@ impl INode2D for GameRoot {
             godot_warn!("{e}");
         }
         input::register_actions();
-        let settings = if args.automated() { Settings::default() } else { load_settings() };
+        let (settings, new) = if args.automated() { Default::default() } else { load_settings() };
+        // A name that was made up is there to stay.
+        self.save_in = new.then_some(0.0);
         let me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
@@ -319,6 +322,13 @@ impl GameRoot {
         self.flow.stage() == Stage::Playing && self.flow.offline() && self.ui().page().is_some()
     }
 
+    /// Where to look for rooms: the server that just turned us down, or the configured one.
+    fn server(&mut self) -> String {
+        let configured = self.ui().ctx.shared.borrow().settings.server.clone();
+        let trying = self.flow.stage() == Stage::Lost;
+        self.flow.url().filter(|_| trying).map_or(configured, String::from)
+    }
+
     fn start(&mut self, target: Target) {
         self.flow.start(target.clone());
         self.connect(target);
@@ -331,7 +341,8 @@ impl GameRoot {
             let ui = self.ui.as_ref().expect("created in ready");
             let s = &ui.ctx.shared.borrow().settings;
             let name = self.args.name.clone().unwrap_or_else(|| s.name.clone());
-            Hello { version: PROTOCOL_VERSION, name, look: s.look, room }
+            let (look, rejoin) = (s.look, self.flow.rejoin());
+            Hello { version: PROTOCOL_VERSION, name, look, room, rejoin }
         };
         let (net, description): (Box<dyn Backend>, _) = match target {
             Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => {
@@ -381,7 +392,7 @@ impl GameRoot {
             match news {
                 News::Joined(welcome) => {
                     godot_print!("joined room {} as player {}", welcome.room.code, welcome.you);
-                    self.flow.joined(&welcome.room.code);
+                    self.flow.joined(&welcome.room.code, welcome.rejoin);
                     let shared = self.ui().ctx.shared.clone();
                     let hud = &mut shared.borrow_mut().hud;
                     match hud {
@@ -413,7 +424,12 @@ impl GameRoot {
                         Some(target) => self.connect(target),
                         None => {
                             self.close_session();
-                            self.ui().reset(Some(Page::Lost));
+                            if let Remedy::EnterCode(_) = self.flow.remedy {
+                                self.ui().reset(Some(Page::Menu));
+                                self.ui().open(Page::Join);
+                            } else {
+                                self.ui().reset(Some(Page::Lost));
+                            }
                         }
                     }
                     self.update_music();
@@ -450,7 +466,7 @@ impl GameRoot {
             Action::Sound(id) => self.audio().play_ui(id),
             Action::PlayOffline => self.start(Target::Offline),
             Action::PlayOnline(room) => {
-                let url = self.ui().ctx.shared.borrow().settings.server.clone();
+                let url = self.server();
                 self.start(Target::Server { url, room });
             }
             Action::Open(page) => self.ui().open(page),
@@ -551,6 +567,9 @@ impl GameRoot {
     // ------------------------------------------------------------ interface
 
     fn update_ui(&mut self, dt: f64) {
+        if self.flow.stage() == Stage::Lost && self.ui().page() == Some(Page::Menu) {
+            self.flow.leave(); // by way of the "join" page
+        }
         let playing = self.flow.stage() == Stage::Playing;
         // Let something happen first, so that there is something behind the page.
         if playing && self.session.as_ref().is_some_and(|s| s.age > 1.0) {
@@ -567,14 +586,18 @@ impl GameRoot {
             && (input::held(input::SCOREBOARD) || self.args.screen == Some(Page::Scoreboard));
         let (stage, reconnecting, reason) =
             (self.flow.stage(), self.flow.reconnecting, self.flow.reason.clone());
+        let (dropped, remedy) = (self.flow.dropped, self.flow.remedy.clone());
+        let server = self.server();
         let pad = self.input.pad_aim;
         {
             let mut s = self.ui().ctx.shared.borrow_mut();
             s.stage = stage;
             s.reconnecting = reconnecting;
             if stage != Stage::Menu {
-                s.reason = reason;
+                (s.reason, s.dropped) = (reason, dropped);
             }
+            s.remedy = remedy;
+            s.server = server;
             s.ping = ping.map(|p| p.round() as u32);
             s.offline = offline;
             s.scoreboard = show_board;
@@ -591,7 +614,9 @@ impl GameRoot {
             Some(page) => {
                 if page == Page::Lost {
                     let reason = "Cannot reach play.example.com:7777 (nothing is listening there).";
-                    self.ui().ctx.shared.borrow_mut().reason = reason.into();
+                    let shared = self.ui().ctx.shared.clone();
+                    let mut shared = shared.borrow_mut();
+                    (shared.reason, shared.dropped) = (reason.into(), true);
                 }
                 if page == Page::Connecting {
                     self.ui().ctx.shared.borrow_mut().target = "ws://play.example.com:7777".into();
@@ -647,7 +672,10 @@ fn settings_path() -> String {
     ProjectSettings::singleton().globalize_path(SETTINGS_FILE).to_string()
 }
 
-fn load_settings() -> Settings {
+/// Also returns whether they should be saved.
+fn load_settings() -> (Settings, bool) {
     // Not having any yet is normal.
-    std::fs::read_to_string(settings_path()).map(|t| Settings::parse(&t)).unwrap_or_default()
+    let saved = std::fs::read_to_string(settings_path()).ok();
+    let random = RandomState::new().hash_one(0);
+    Settings::load(saved.as_deref(), random)
 }

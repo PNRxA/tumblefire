@@ -122,6 +122,8 @@ pub struct HudState {
     /// Name of the current map.
     pub map: String,
     pub roster: Roster,
+    /// People who left, as far as we saw it. They have the same id if they return.
+    gone: BTreeMap<PlayerId, String>,
     pub phase: PhaseInfo,
     /// Seconds until the phase times out.
     pub phase_left: Option<f64>,
@@ -156,6 +158,7 @@ impl HudState {
             room: w.room.clone(),
             map: w.map.def.name.clone(),
             roster: w.roster.iter().map(|r| (r.id, r.clone())).collect(),
+            gone: BTreeMap::new(),
             phase: w.phase,
             phase_left: seconds(w.phase.ticks_left),
             banner: None,
@@ -188,6 +191,7 @@ impl HudState {
         fresh.toasts = std::mem::take(&mut self.toasts);
         fresh.feed = std::mem::take(&mut self.feed);
         fresh.states = std::mem::take(&mut self.states);
+        fresh.gone = std::mem::take(&mut self.gone);
         fresh.never_spawned = self.never_spawned;
         if fresh.phase.phase == self.phase.phase && fresh.phase.round == self.phase.round {
             fresh.banner = self.banner.take();
@@ -357,12 +361,18 @@ impl HudState {
         match event {
             GameEvent::PlayerJoined(r) => {
                 self.roster.insert(r.id, r.clone());
-                self.toast(ToastKind::Join, Some(r.into()), "joined");
+                // Ids are used again eventually, by somebody else.
+                let back = self.gone.remove(&r.id).is_some_and(|name| name == r.name);
+                let text = if back { "is back" } else { "joined" };
+                self.toast(ToastKind::Join, Some(r.into()), text);
                 self.sounds.push("player_join");
             }
             GameEvent::PlayerLeft { id } => {
                 let who = self.who(*id);
-                if self.roster.remove(id).is_some() {
+                if let Some(r) = self.roster.remove(id) {
+                    if !r.bot {
+                        self.gone.insert(*id, r.name);
+                    }
                     self.toast(ToastKind::Leave, Some(who), "left");
                     self.sounds.push("player_leave");
                 }
@@ -562,6 +572,7 @@ mod tests {
 
     fn welcome(phase: Phase) -> Welcome {
         Welcome {
+            rejoin: RejoinToken::default(),
             version: PROTOCOL_VERSION,
             you: 1,
             tick: 0,
@@ -699,6 +710,17 @@ mod tests {
         // Unknown ids are not announced.
         h.apply(&GameEvent::PlayerLeft { id: 77 });
         assert_eq!(h.toasts.len(), 1);
+    }
+
+    #[test]
+    fn old_friends_are_recognised() {
+        let mut h = hud(Phase::Playing);
+        h.apply(&GameEvent::PlayerLeft { id: 2 });
+        h.apply(&GameEvent::PlayerLeft { id: 3 });
+        h.apply(&GameEvent::PlayerJoined(entry(2, "Pip")));
+        h.apply(&GameEvent::PlayerJoined(entry(3, "Eve")));
+        let texts: Vec<_> = h.toasts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["left", "left", "is back", "joined"]);
     }
 
     #[test]

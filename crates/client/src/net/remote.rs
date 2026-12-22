@@ -261,6 +261,7 @@ mod tests {
             name: "Ada".into(),
             look: PlayerLook::default(),
             room: RoomSelector::Quick,
+            rejoin: None,
         }
     }
 
