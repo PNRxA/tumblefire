@@ -80,7 +80,8 @@ fn cards_tell_the_truth() {
 /// Numbers in the middle of a sentence, for the behaviours that have a field of their own.
 #[test]
 fn prose_tells_the_truth() {
-    let claims: &[(&str, &str, fn(&Stats) -> f32)] = &[
+    type Claim = (&'static str, &'static str, fn(&Stats) -> f32);
+    let claims: &[Claim] = &[
         ("Stubborn Streak", "45% less", |s| s.sturdy * 100.0),
         ("Tourist Trap", "by 15", |s| s.travel_heal),
         ("Battering Lamb", "40 damage", |s| s.ram),

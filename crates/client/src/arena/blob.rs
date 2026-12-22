@@ -22,6 +22,8 @@ pub struct Look {
     pub face: u8,
     pub hat: u8,
     pub gun: Gun,
+    /// See the card.
+    pub moons: u8,
 }
 
 /// Derived from the owner's stats, so that cards show.
@@ -45,7 +47,13 @@ impl Look {
             rapid: s.fire_interval < 0.19 || s.burst > 0,
             accent: kind_color(s.bullet_kind, color),
         };
-        Self { color, face: entry.look.face % FACES, hat: entry.look.hat % HATS, gun }
+        Self {
+            color,
+            face: entry.look.face % FACES,
+            hat: entry.look.hat % HATS,
+            gun,
+            moons: s.moons,
+        }
     }
 }
 
@@ -79,9 +87,15 @@ pub struct Blob {
     /// Time since it was put into the arena.
     pub since_spawn: f32,
     seed: u32,
+    /// 1 while hanging from the ceiling, i.e. where gravity is reversed.
+    flipped: f32,
 }
 
 impl Blob {
+    /// A picture of a blob that does nothing but breathe.
+    pub fn cutout(id: PlayerId, look: Look, pos: Vector2, radius: f32, age: f32) -> Self {
+        Self { pos, radius, age, aim: -0.4, alive: true, ..Self::new(id, look) }
+    }
     pub fn new(id: PlayerId, look: Look) -> Self {
         Self {
             look,
@@ -105,14 +119,20 @@ impl Blob {
             age: id as f32 * 3.7,
             since_spawn: 0.0,
             seed: id as u32 * 131 + 7,
+            flipped: 0.0,
         }
     }
 
-    pub fn update(&mut self, p: &PlayerView, dt: f32, rng: &mut Rng) {
+    /// A fresh start, also for those who never died.
+    pub fn respawned(&mut self) {
+        (self.since_spawn, self.squash, self.hp_trail) = (0.0, (-0.3, 0.0), 1.0);
+        (self.flash, self.wince, self.happy) = (0.0, 0.0, false);
+    }
+
+    pub fn update(&mut self, p: &PlayerView, flipped: bool, dt: f32, rng: &mut Rng) {
         let s = &p.state;
         if s.alive() && !self.alive {
-            (self.since_spawn, self.squash, self.hp_trail) = (0.0, (-0.3, 0.0), 1.0);
-            (self.flash, self.wince, self.happy) = (0.0, 0.0, false);
+            self.respawned();
         }
         self.alive = s.alive();
         self.pos = px(p.pos);
@@ -126,6 +146,8 @@ impl Blob {
         self.status = s.status;
         self.shield = s.flags.contains(PlayerFlags::SPAWN_SHIELD);
 
+        let turn = if flipped { 1.0 } else { 0.0 };
+        self.flipped += (turn - self.flipped).clamp(-dt * 6.0, dt * 6.0);
         self.age += dt;
         self.since_spawn += dt;
         self.flash = (self.flash - dt * 6.0).max(0.0);
@@ -166,6 +188,11 @@ impl Blob {
         self.flash = 1.0;
         self.wince = 0.16 + (amount / 100.0).min(0.35);
         self.squash.1 += 2.5;
+    }
+
+    /// The point it stands on.
+    pub fn foot(&self) -> Vector2 {
+        self.pos + v2(0.0, if self.flipped > 0.5 { -0.9 } else { 0.9 } * self.radius)
     }
 
     /// Where bullets leave the gun.
@@ -267,8 +294,14 @@ impl Blob {
         if speed < 60.0 {
             q += 0.018 * (t * 4.0).sin(); // breathing
         }
-        let base = Xf::at(pos + v2(0.0, q.max(0.0) * r)).scale(1.0 + q * 0.8, 1.0 - q);
-        let body = base.rotate(along).scale(stretch, 1.0 / stretch).rotate(-along).scale(r, r);
+        let tilt = self.flipped * PI;
+        let stand = pos - dir(tilt - PI / 2.0) * (q.max(0.0) * r);
+        let base = Xf::at(stand).rotate(tilt).scale(1.0 + q * 0.8, 1.0 - q);
+        let body = base
+            .rotate(along - tilt)
+            .scale(stretch, 1.0 / stretch)
+            .rotate(tilt - along)
+            .scale(r, r);
         let zero = v2(0.0, 0.0);
         let one = v2(1.0, 1.0);
 
@@ -315,7 +348,8 @@ impl Blob {
             }
         }
 
-        self.paint_face(b, &body, line);
+        // The face stays upright, unlike the hat.
+        self.paint_face(b, &body.rotate(-tilt), line);
         self.paint_hat(b, &base, q, line);
         self.paint_gun(b, line);
 

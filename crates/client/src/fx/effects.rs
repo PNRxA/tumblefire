@@ -418,6 +418,59 @@ pub fn impact_flavour(ps: &mut Particles, at: Vector2, kind: BulletFlags) {
     }
 }
 
+/// Something goes into or comes out of a portal.
+pub fn portal(ps: &mut Particles, at: Vector2, facing: Vector2, color: Color) {
+    let angle = facing.y.atan2(facing.x);
+    let c = lighter(color, 0.4);
+    ps.add(Particle::new(Kind::GlowRing, at).size(20.0, 96.0).life(0.3).color(color));
+    ps.add(Particle::new(Kind::Glow, at).size(150.0, 60.0).life(0.25).color(fade(color, 0.8)));
+    ps.burst(14, |g| {
+        let p = Particle::new(Kind::Spark, at).vel(g.cone(angle, 0.7) * g.range(200.0, 700.0));
+        p.size(5.0, 1.0).life(g.range(0.18, 0.36)).color(c).forces(0.0, 2.0)
+    });
+}
+
+/// Something breaks the surface of the water, moving with `vel`.
+pub fn splash(ps: &mut Particles, at: Vector2, vel: Vector2) {
+    let strength = (vel.length() / 700.0).clamp(0.3, 1.2);
+    let c = rgb(0xbfeaff);
+    ps.burst((22.0 * strength) as usize, |g| {
+        let up = g.range(150.0, 520.0) * strength;
+        let p = Particle::new(Kind::Dot, at + v2(g.range(-22.0, 22.0), 0.0));
+        p.vel(v2(g.range(-230.0, 230.0) * strength + vel.x * 0.2, -up))
+            .size(g.range(3.5, 8.0), 1.5)
+            .life(g.range(0.35, 0.7))
+            .color(fade(c, 0.9))
+            .forces(1300.0, 0.6)
+    });
+    ps.add(Particle::new(Kind::Ring, at).size(12.0, 60.0 * strength + 20.0).life(0.35).color(c));
+}
+
+/// Two places trade what is in them.
+pub fn swap(ps: &mut Particles, a: Vector2, b: Vector2) {
+    let c = rgb(0x35e0c8);
+    for at in [a, b] {
+        ps.add(Particle::new(Kind::GlowRing, at).size(90.0, 20.0).life(0.3).color(c));
+        ps.add(Particle::new(Kind::Ring, at).size(14.0, 80.0).life(0.4).color(c));
+    }
+    let way = b - a;
+    ps.burst(26, |g| {
+        let from = g.unit();
+        let d = if g.unit() < 0.5 { 1.0 } else { -1.0 };
+        let p = Particle::new(Kind::Star, a + way * from + g.dir() * 9.0).vel(way * d * 0.9);
+        p.size(g.range(6.0, 11.0), 1.0).life(g.range(0.2, 0.45)).color(c).spin(g.unit(), 8.0)
+    });
+}
+
+/// Syrup lands.
+pub fn splat(ps: &mut Particles, at: Vector2, radius: f32, color: Color) {
+    ps.burst(18, |g| {
+        let p = Particle::new(Kind::Goo, at).vel(g.dir() * g.range(120.0, 420.0));
+        p.size(g.range(5.0, 11.0), 3.0).life(0.7).color(color).forces(1100.0, 0.5)
+    });
+    ps.add(Particle::new(Kind::Ring, at).size(20.0, radius).life(0.3).color(color));
+}
+
 pub fn ember(ps: &mut Particles, at: Vector2) {
     ps.burst(1, |g| {
         let p = Particle::new(Kind::Dot, at).vel(v2(g.range(-30.0, 30.0), g.range(-190.0, -70.0)));

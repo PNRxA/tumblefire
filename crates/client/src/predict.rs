@@ -54,6 +54,8 @@ const STRAIN_WINDOW: f32 = 25.0;
 /// Props whose surface is this close to that of the blob are shown as predicted, and those
 /// further than the second number away are not, m.
 const BUBBLE: (f32, f32) = (0.3, 1.5);
+/// Whoever moves further than this in a tick has gone through a portal, m.
+const LEAP: f32 = 1.5;
 /// Predicted events are matched with the server's if they are at most this many ticks apart.
 const MATCH_TICKS: u32 = 12;
 
@@ -127,6 +129,9 @@ fn apart(a: Place, b: Place) -> Place {
     (a.0 - b.0, turn(b.1, a.1))
 }
 fn between(a: Place, b: Place, t: f32) -> Place {
+    if a.0.distance(b.0) > LEAP {
+        return b;
+    }
     (a.0.lerp(b.0, t), lerp_angle(a.1, b.1, t))
 }
 
@@ -480,6 +485,7 @@ impl Predictor {
         }
         frame.own_tick = frame.present;
 
+        frame.crumbles = self.sim.crumble_states();
         let (a, b) = self.latest().expect("there is a place");
         p.vel = a.vel().lerp(b.vel(), self.fraction());
         if let Some(s) = self.sim.player_states().into_iter().find(|s| s.id == self.me) {
@@ -535,7 +541,8 @@ fn predictable(event: &GameEvent, me: PlayerId) -> bool {
         | GameEvent::ReloadFinished { id }
         | GameEvent::ShotFired { id, .. }
         | GameEvent::DryFire { id }
-        | GameEvent::BouncePadUsed { id: Some(id), .. } => id == me,
+        | GameEvent::BouncePadUsed { id: Some(id), .. }
+        | GameEvent::Teleported { id: Some(id), .. } => id == me,
         _ => false,
     }
 }

@@ -2,6 +2,7 @@
 //! edges one can fall off.
 
 use super::brush::*;
+use super::elements;
 use super::theme::{DANGER, FIRE, INK, Palette, STEEL, palette};
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -20,6 +21,12 @@ pub struct Piece {
     pos: Vec2,
     rot: f32,
     motion: Option<MotionDef>,
+    belt: f32,
+    crumble: Option<CrumbleDef>,
+    /// Not there at the moment.
+    gone: bool,
+    /// Seconds until it falls, or comes back.
+    left: Option<f32>,
     pub xf: Xf,
 }
 
@@ -57,10 +64,19 @@ impl Terrain {
             .map(|(i, s)| Piece {
                 outline: outline(&s.shape),
                 reach: outline(&s.shape).iter().map(|p| p.length()).fold(0.0, f32::max),
-                mesh: platform(s, map.theme, &palette, i as u32),
+                mesh: if s.crumble.is_some() {
+                    let cloud = map.theme == Theme::Cloudtop;
+                    elements::crumbling(&outline(&s.shape), cloud, &palette, i as u32 * 77)
+                } else {
+                    platform(s, map.theme, &palette, i as u32)
+                },
                 pos: s.pos,
                 rot: s.rot,
                 motion: s.motion,
+                belt: s.belt,
+                crumble: s.crumble,
+                gone: false,
+                left: None,
                 xf: Xf::new(px(s.pos), s.rot),
             })
             .collect();
@@ -113,7 +129,12 @@ impl Terrain {
     }
 
     /// `t` is the map's motion clock.
-    pub fn update(&mut self, t: f32, dt: f32) {
+    pub fn update(&mut self, t: f32, crumbles: &[CrumbleState], dt: f32) {
+        for (i, p) in self.pieces.iter_mut().enumerate().filter(|(_, p)| p.crumble.is_some()) {
+            let state = crumbles.iter().find(|c| c.index as usize == i);
+            p.gone = state.is_some_and(|s| s.gone);
+            p.left = state.map(|s| s.ticks as f32 * tumblefire_core::DT);
+        }
         for p in &mut self.pieces {
             if let Some(m) = p.motion {
                 let (pos, rot) = m.pose(p.pos, p.rot, t);
@@ -133,7 +154,7 @@ impl Terrain {
     pub fn solid(&self, p: Vector2) -> Option<(usize, Vector2, Vector2)> {
         self.pieces.iter().enumerate().find_map(|(i, s)| {
             let (d, normal) = s.distance(p);
-            (d < 0.0).then_some((i, p - normal * d, normal))
+            (d < 0.0 && !s.gone).then_some((i, p - normal * d, normal))
         })
     }
 
@@ -143,7 +164,7 @@ impl Terrain {
         pieces
             .filter_map(|(i, s)| {
                 let (d, normal) = s.distance(p);
-                (d < reach).then(|| (i, p - normal * d, normal, d.max(0.0)))
+                (d < reach && !s.gone).then(|| (i, p - normal * d, normal, d.max(0.0)))
             })
             .collect()
     }
@@ -184,7 +205,7 @@ impl Terrain {
         for p in &self.pieces {
             if p.motion.is_some() {
                 self.paint_rail(p, shadow);
-            } else {
+            } else if p.crumble.is_none() {
                 p.paint(shadow, b);
             }
         }
@@ -195,9 +216,16 @@ impl Terrain {
             }
         }
     }
-    pub fn paint_moving(&self, shadow: &mut Brush, b: &mut Brush) {
-        for p in self.pieces.iter().filter(|p| p.motion.is_some()) {
-            p.paint(shadow, b);
+    pub fn paint_moving(&self, shadow: &mut Brush, b: &mut Brush, t: f32) {
+        for p in &self.pieces {
+            if p.crumble.is_some() {
+                p.paint_crumbling(shadow, b, self.palette.cap_light, t);
+            } else if p.motion.is_some() {
+                p.paint(shadow, b);
+            }
+            if p.belt != 0.0 {
+                elements::paint_belt(b, &p.outline, &p.xf, p.belt, self.palette.line, t);
+            }
         }
     }
 
@@ -324,6 +352,31 @@ impl Piece {
     pub fn local_outline(&self) -> &[Vector2] {
         &self.outline
     }
+    /// Shakes before it goes, and leaves a dotted outline that fills up until it is back.
+    fn paint_crumbling(&self, shadow: &mut Brush, b: &mut Brush, line: Color, t: f32) {
+        let Some(def) = self.crumble else { return };
+        if self.gone {
+            let k = 1.0 - (self.left.unwrap_or(0.0) / def.gone.max(0.1)).clamp(0.0, 1.0);
+            let world = self.xf.all(&inset(&self.outline, 3.0));
+            for (i, &a) in world.iter().enumerate() {
+                let z = world[(i + 1) % world.len()];
+                let n = ((z - a).length() / 16.0).ceil().max(1.0) as i32;
+                for j in 0..n {
+                    let at = a + (z - a) * (j as f32 / n as f32);
+                    b.circle(at, 1.5 + 2.5 * k * k, fade(line, 0.25 + 0.45 * k * k));
+                }
+            }
+            return;
+        }
+        let Some(left) = self.left else { return self.paint(shadow, b) };
+        let k = 1.0 - (left / def.delay.max(0.1)).clamp(0.0, 1.0);
+        let shake = v2((t * 71.0).sin(), (t * 93.0).cos()) * (1.0 + 3.5 * k);
+        let xf = self.xf.moved(shake + v2(0.0, 4.0 * k));
+        let cast: Vec<_> = self.outline.iter().map(|&p| xf.p(p) + SHADOW).collect();
+        shadow.poly(&cast, shade());
+        let heat = k * (0.35 + 0.25 * (t * 30.0).sin());
+        b.append_tinted(&self.mesh, xf, rgb(0xff7a4a), heat);
+    }
     fn paint(&self, shadow: &mut Brush, b: &mut Brush) {
         let world: Vec<_> = self.outline.iter().map(|&p| self.xf.p(p) + SHADOW).collect();
         shadow.poly(&world, shade());
@@ -406,7 +459,7 @@ fn platform(s: &StaticDef, theme: Theme, p: &Palette, seed: u32) -> Brush {
             continue;
         }
         b.poly(&strip(LINE + thick), cap);
-        if theme != Theme::Foundry && !ball && deep > 40.0 {
+        if !matches!(theme, Theme::Foundry | Theme::Orbit) && !ball && deep > 40.0 {
             // scalloped lower edge
             let count = (len / 27.0) as i32;
             for k in 0..count {
@@ -488,7 +541,7 @@ fn details(
         return;
     }
     match theme {
-        Theme::Foundry => {
+        Theme::Foundry | Theme::Orbit => {
             let panels = (half.x / 75.0).round().max(1.0) as i32;
             for i in 1..panels {
                 let x = mid.x - half.x + 2.0 * half.x * i as f32 / panels as f32;
@@ -562,7 +615,7 @@ fn growth(
     seed: u32,
 ) {
     match theme {
-        Theme::Meadow => {
+        Theme::Meadow | Theme::Cloudtop => {
             for k in 0..(len / 34.0) as u32 {
                 let x = 12.0 + (len - 24.0) * hash(seed + k * 3);
                 let foot = a + u * x - up * 3.0;
@@ -601,6 +654,41 @@ fn growth(
                 b.poly(&inset(&xf.all(&hat), -2.5), p.line);
                 b.poly(&xf.all(&hat), p.accent);
                 b.circle(xf.p(v2(-2.0, -4.0)), 1.8, Color::WHITE);
+            }
+        }
+        Theme::Lagoon => {
+            for k in 0..(len / 120.0) as u32 {
+                let foot = a + u * (18.0 + (len - 36.0) * hash(seed + k * 3)) - up * 2.0;
+                if hash(seed + k * 5) < 0.5 {
+                    // a tuft of dune grass
+                    for (lean, h) in [(-0.7, 16.0), (-0.25, 23.0), (0.2, 21.0), (0.65, 14.0)] {
+                        let tip = foot + up * h + u * (lean * 16.0);
+                        b.taper(foot + u * (lean * 7.0), tip, 5.0, 1.2, rgb(0x5fae6b));
+                    }
+                } else {
+                    // a shell
+                    let xf = Xf::at(foot + up * 3.0);
+                    for i in 0..5 {
+                        let spread = (i as f32 - 2.0) * 0.45;
+                        let tip = up.rotated(spread) * 11.0;
+                        b.taper(xf.origin(), xf.origin() + tip, 5.0, 8.5, p.line);
+                    }
+                    for i in 0..5 {
+                        let spread = (i as f32 - 2.0) * 0.45;
+                        let tip = up.rotated(spread) * 10.0;
+                        let c = if i % 2 == 0 { rgb(0xffb9a3) } else { rgb(0xffe0d0) };
+                        b.taper(xf.origin(), xf.origin() + tip, 2.5, 5.5, c);
+                    }
+                }
+            }
+        }
+        Theme::Orbit => {
+            // Position lights.
+            for x in [16.0, len - 16.0].iter().take(if len > 90.0 { 2 } else { 0 }) {
+                let foot = a + u * *x;
+                b.line(foot - up * 2.0, foot + up * 9.0, 6.0, p.line);
+                b.circle(foot + up * 10.0, 6.0, p.line);
+                b.circle(foot + up * 10.0, 4.0, p.accent);
             }
         }
         _ => {}
@@ -837,7 +925,7 @@ mod tests {
         let (piece, surface, normal) = t.solid(at).unwrap();
         assert!(piece == 1 && normal.y < -0.9);
         assert!((surface.y + 30.0).abs() < 0.01);
-        t.update(1.0, 0.016);
+        t.update(1.0, &[], 0.016);
         assert!(t.solid(at).is_none());
         assert_eq!(t.solid(v2(240.0, 0.0)).map(|s| s.0), Some(1));
     }

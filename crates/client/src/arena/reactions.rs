@@ -2,6 +2,7 @@
 
 use super::Arena;
 use super::brush::*;
+use super::elements;
 use super::props;
 use super::theme::*;
 use crate::fx::effects;
@@ -39,7 +40,9 @@ impl Arena {
             }
             &GameEvent::BulletHit { bullet, pos, normal, target, consumed } => {
                 let (at, normal) = (px(pos.get()), normal.get());
-                let (kind, c) = self.bullets.info(bullet).unwrap_or_default();
+                // Some hit in the very snapshot they were fired in, and are never seen.
+                let unseen = (BulletFlags::empty(), Color::WHITE);
+                let (kind, c) = self.bullets.info(bullet).unwrap_or(unseen);
                 match target {
                     HitTarget::World => {
                         let chips =
@@ -121,6 +124,10 @@ impl Arena {
             }
             &GameEvent::Spawned { id, pos, kind, .. } => {
                 let at = px(pos.get());
+                // The winner of the last round has never been dead.
+                if let Some(blob) = self.blobs.get_mut(&id) {
+                    blob.respawned();
+                }
                 match kind {
                     SpawnKind::DropIn => effects::drop_in(ps, at, color(id)),
                     SpawnKind::RoundStart | SpawnKind::Respawn => effects::spawn(ps, at, color(id)),
@@ -136,7 +143,7 @@ impl Arena {
                 let at = px(pos.get());
                 let Some(blob) = self.blobs.get_mut(&id) else { return };
                 blob.jumped();
-                let foot = at + v2(0.0, blob.radius * 0.9);
+                let foot = at + blob.foot() - blob.pos;
                 match kind {
                     JumpKind::Ground => effects::dust(ps, foot, dust, 0.15),
                     JumpKind::Air => {
@@ -155,7 +162,8 @@ impl Arena {
                 blob.landed(speed as f32);
                 let strength = ((speed as f32 - 5.0) / 20.0).clamp(0.0, 1.0);
                 if speed > 4 {
-                    effects::dust(ps, px(pos.get()) + v2(0.0, blob.radius * 0.9), dust, strength);
+                    let foot = px(pos.get()) + blob.foot() - blob.pos;
+                    effects::dust(ps, foot, dust, strength);
                 }
                 if own(id) && speed > 14 {
                     self.shake.add(0.12 + 0.15 * strength);
@@ -229,6 +237,83 @@ impl Arena {
                 self.shake.add(0.2);
             }
             GameEvent::SuddenDeath => self.shake.add(0.6),
+
+            &GameEvent::Teleported { id, portal, end } => {
+                let Some(def) = view.map.def.portals.get(portal as usize) else { return };
+                let c = elements::portal_color(portal as usize);
+                for e in &def.ends {
+                    effects::portal(ps, px(e.pos), elements::facing(e), c);
+                }
+                let _ = end;
+                self.elements.used(portal as usize);
+                if let Some(blob) = id.and_then(|id| self.blobs.get_mut(&id)) {
+                    blob.jumped();
+                }
+            }
+            &GameEvent::BulletTeleported { bullet, from, to } => {
+                let c = self.bullets.info(bullet).map_or(Color::WHITE, |b| b.1);
+                for at in [from, to] {
+                    effects::sparks(ps, px(at.get()), 0.0, c, 5);
+                }
+            }
+            &GameEvent::PlatformCrumbling { index } => {
+                if let Some((mid, half)) = elements::extent(&self.terrain, index as usize) {
+                    for k in [-0.6, 0.0, 0.6] {
+                        effects::dust(ps, mid + half * v2(k, 1.0), dust, 0.25);
+                    }
+                }
+            }
+            &GameEvent::PlatformFell { index } => {
+                if let Some((mid, half)) = elements::extent(&self.terrain, index as usize) {
+                    let p = &self.terrain.palette;
+                    let bits = if view.map.def.theme == Theme::Cloudtop {
+                        [rgb(0xf4fbff), rgb(0xb9d9f2)]
+                    } else {
+                        [p.cap, p.body[0]]
+                    };
+                    effects::debris(ps, mid, half, 0.0, bits);
+                    self.shake.add(0.06);
+                }
+            }
+            &GameEvent::PlatformBack { index } => {
+                if let Some((mid, _)) = elements::extent(&self.terrain, index as usize) {
+                    effects::spawn(ps, mid, self.terrain.palette.cap_light);
+                }
+            }
+            &GameEvent::GadgetPlaced(g) => {
+                let at = px(g.pos.get());
+                let r = g.radius.get() * PIXELS_PER_METRE;
+                match g.kind {
+                    GadgetKind::Mine => effects::dust(ps, at, dust, 0.3),
+                    GadgetKind::Decoy => effects::spawn(ps, at, color(g.owner)),
+                    GadgetKind::Well => effects::pulse(ps, at, r, rgb(0xa36bff), true),
+                    GadgetKind::Molasses => effects::splat(ps, at, r, rgb(0xe8962e)),
+                }
+            }
+            &GameEvent::GadgetGone { pos, .. } => {
+                effects::dust(ps, px(pos.get()), Color::WHITE, 0.4);
+            }
+            &GameEvent::Swapped { a, from_a, b, from_b } => {
+                effects::swap(ps, px(from_a.get()), px(from_b.get()));
+                for id in [a, b] {
+                    if let Some(blob) = self.blobs.get_mut(&id) {
+                        blob.jumped();
+                    }
+                }
+                self.shake.add(if own(a) || own(b) { 0.25 } else { 0.05 });
+            }
+            &GameEvent::Yanked { id, .. } => {
+                if let Some(blob) = self.blobs.get_mut(&id) {
+                    blob.jumped();
+                    effects::dust(ps, blob.foot(), dust, 0.6);
+                }
+                if own(id) {
+                    self.shake.add(0.2);
+                }
+            }
+            &GameEvent::PropPrimed { id, ticks } => {
+                self.props.prime(id, ticks as f32 * tumblefire_core::DT);
+            }
 
             GameEvent::PlayerJoined(_)
             | GameEvent::RosterUpdated(_)

@@ -8,6 +8,7 @@
 //! * [`layers`] - uploading brushes and text to the engine.
 //! * [`theme`], [`backdrop`], [`terrain`], [`props`], [`blob`], [`bullets`], [`tags`], [`zone`] -
 //!   how each kind of thing looks.
+//! * [`elements`] - zones, portals, belts, crumbling platforms, and what cards leave about.
 //! * [`reactions`] - which effects each game event causes.
 //! * [`demo`] - `--fx-demo`, a staged match that shows everything.
 
@@ -16,6 +17,7 @@ pub mod blob;
 pub mod brush;
 mod bullets;
 pub mod demo;
+mod elements;
 pub mod layers;
 mod props;
 mod reactions;
@@ -32,6 +34,7 @@ use crate::view::{Frame, View};
 use blob::{Blob, Look};
 use brush::{Brush, PIXELS_PER_METRE, px, v2};
 use bullets::Bullets;
+use elements::Elements;
 use godot::prelude::*;
 use layers::{Layer, Text};
 use props::Props;
@@ -74,6 +77,7 @@ pub struct Arena {
     blobs: BTreeMap<PlayerId, Blob>,
     bullets: Bullets,
     props: Props,
+    elements: Elements,
     particles: Particles,
     stains: Stains,
     tags: Tags,
@@ -150,6 +154,7 @@ impl Arena {
             blobs: BTreeMap::new(),
             bullets: Bullets::default(),
             props: Props::default(),
+            elements: Elements::default(),
             particles: Particles::default(),
             stains: Stains::default(),
             tags: Tags::default(),
@@ -194,11 +199,13 @@ impl Arena {
             self.load(&view.map.def);
         }
 
-        self.terrain.update(view.map.time_at(frame.present), dt);
+        self.terrain.update(view.map.time_at(frame.present), &frame.crumbles, dt);
+        self.elements.update(dt);
         self.update_blobs(view, frame, local_aim, dt);
         for event in events {
             self.react(view, event);
         }
+        self.blobs.retain(|id, _| view.roster.contains_key(id));
         self.props.update(view, &frame.props, self.terrain.palette.line, dt);
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.update(&frame.bullets, color, dt, &mut self.particles);
@@ -210,6 +217,7 @@ impl Arena {
 
     fn load(&mut self, map: &MapDef) {
         self.terrain = Terrain::new(map);
+        self.elements = Elements::new(map);
         self.particles.clear();
         self.stains.clear();
         self.bullets.clear();
@@ -231,7 +239,6 @@ impl Arena {
     }
 
     fn update_blobs(&mut self, view: &View, frame: &Frame, local_aim: Option<Vec2>, dt: f32) {
-        self.blobs.retain(|id, _| view.roster.contains_key(id));
         for p in &frame.players {
             let id = p.state.id;
             let Some(entry) = view.roster.get(&id) else { continue };
@@ -243,7 +250,12 @@ impl Arena {
             {
                 p.aim = (point - p.pos).normalize_or(Vec2::from_angle(p.aim)).angle();
             }
-            blob.update(&p, dt, &mut self.particles.rng);
+            let around =
+                view.map.def.ambience(p.pos, p.state.radius.get(), view.map.time_at(frame.present));
+            blob.update(&p, around.gravity < 0.0, dt, &mut self.particles.rng);
+            if blob.alive && self.elements.splashes(id, around.water) {
+                effects::splash(&mut self.particles, blob.pos, blob.vel);
+            }
             if blob.alive {
                 blob.emit(dt, &mut self.particles);
             }
@@ -320,25 +332,38 @@ impl Arena {
         backdrop::paint_moving(moving, view.map.def.theme, &terrain.palette, t);
 
         terrain.paint_pits(shadow, t);
+        let clock = view.map.time_at(frame.present);
+        elements::paint_zones(shadow, glow, &view.map.def, clock, t);
         terrain.paint_hazards(shadow, glow, view.map.time_at(frame.present));
 
         // Painter's order, all in one mesh.
         let mut cast = Brush::default();
-        terrain.paint_moving(shadow, main);
+        terrain.paint_moving(shadow, main, clock);
         self.stains.paint(&terrain.pieces, main);
+        elements::paint_portals(main, glow, &view.map.def, &self.elements.portals, t);
         terrain.paint_pads(&mut cast, main, glow, t);
+        let look = |id| self.blobs.get(&id).map(|b| b.look);
+        elements::paint_gadgets(&frame.gadgets, look, shadow, main, glow, t);
         self.props.paint(view, frame, &mut cast, main, glow, t);
         self.bullets.paint_trails(main, glow);
         let alive = |own: bool| {
             let blobs = self.blobs.iter();
             blobs.filter(move |(id, b)| b.alive && (**id == view.you) == own)
         };
-        for (_, blob) in alive(false).chain(alive(true)) {
+        for b in frame.bullets.iter().filter(|b| b.state.kind.contains(BulletFlags::TETHER)) {
+            if let Some(owner) = self.blobs.get(&b.state.owner).filter(|o| o.alive) {
+                elements::paint_tongue(main, owner.pos, px(b.pos), t);
+            }
+        }
+        for (&id, blob) in alive(false).chain(alive(true)) {
+            let own = id == view.you;
             blob.paint(&mut cast, main, glow);
+            elements::paint_moons(main, id, blob, if own { frame.own_tick } else { frame.tick });
         }
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.paint(&frame.bullets, color, main, glow);
         self.particles.draw(main, glow);
+        elements::paint_water(main, glow, &view.map.def, t);
         shadow.append(&cast, brush::Xf::IDENTITY);
 
         if frame.closing > 0.0 {

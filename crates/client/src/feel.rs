@@ -98,6 +98,8 @@ impl Backend for Server {
                 GameEvent::BulletHit { target: HitTarget::Player(id), .. } => id == w.me,
                 GameEvent::Explosion { pos, .. } => near(pos, 5.0),
                 GameEvent::PulseUsed { id, pos, .. } => id != w.me && near(pos, 4.0),
+                GameEvent::Yanked { id, .. } => id == w.me,
+                GameEvent::Swapped { a, b, .. } => a == w.me || b == w.me,
                 _ => false,
             };
             if w.room.last_events().iter().any(knocked) {

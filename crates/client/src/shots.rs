@@ -79,7 +79,9 @@ impl Shots {
             let vel = Vec2::from_angle(dir.get() + slot * stats.spread) * stats.bullet_speed;
             // As far as anybody will want to know.
             let time = 1.0;
-            let clear = sim.clear_path(muzzle, vel * time, stats.bullet_radius);
+            let ghost = kind.contains(BulletFlags::GHOST);
+            let clear =
+                if ghost { 1.0 } else { sim.clear_path(muzzle, vel * time, stats.bullet_radius) };
             *count = (*count + 1) % 0x1000;
             Pellet {
                 id: None,

@@ -66,6 +66,71 @@ pub fn paint_far(b: &mut Brush, theme: Theme, p: &Palette) {
             }
             ridge(b, p.far, lighter(p.far, 0.1), |x| 330.0 + hills(x, 0.004, 26.0, 2.0));
         }
+        Theme::Lagoon => {
+            stars(b, 50, -200.0);
+            sun(b, v2(330.0, 150.0), 120.0, rgb(0xff9a6b), rgb(0xffe0a3));
+            // The sea, with the sun in it.
+            let horizon = 190.0;
+            let (light, deep) = (rgb(0xc98a72), darker(p.mid, 0.1));
+            b.gradient_quad(
+                [v2(-W, horizon), v2(W, horizon), v2(W, H), v2(-W, H)],
+                [light, light, deep, deep],
+            );
+            for i in 0..16 {
+                let y = horizon + 6.0 + (i * i) as f32 * 1.7;
+                let w = 118.0 * (0.4 + 0.7 * hash(i + 3)) * (1.0 - i as f32 * 0.03);
+                let at = v2(330.0 + (hash(i + 9) - 0.5) * 50.0, y);
+                b.line(at - v2(w, 0.0), at + v2(w, 0.0), 5.0, fade(rgb(0xffe0a3), 0.5));
+            }
+            for (x, w, h) in [(-640.0, 300.0, 120.0), (-180.0, 130.0, 46.0), (850.0, 210.0, 90.0)] {
+                let hump: Vec<_> = (0..=20)
+                    .map(|i| {
+                        let k = i as f32 / 10.0 - 1.0;
+                        v2(
+                            x + k * w,
+                            horizon + 4.0 - h * (1.0 - k * k) * (1.0 + 0.2 * (k * 5.0).sin()),
+                        )
+                    })
+                    .collect();
+                b.poly_with(&hump, |q| mix(p.far, light, ((q.y - 100.0) / 260.0).clamp(0.0, 0.5)));
+            }
+        }
+        Theme::Orbit => {
+            b.glow(v2(-350.0, -150.0), 760.0, fade(rgb(0x7a4ad6), 0.28));
+            b.glow(v2(560.0, 340.0), 820.0, fade(rgb(0x2f7bd0), 0.24));
+            stars(b, 190, 600.0);
+            // The planet, half in the dark.
+            let (at, r) = (v2(430.0, 130.0), 260.0);
+            let xf = Xf::new(at, -0.32);
+            let ring = |b: &mut Brush, from: f32, to: f32| {
+                for (k, w, c) in [(1.55, 26.0, 0xd9b98a), (1.78, 12.0, 0xb58f7a)] {
+                    let pts: Vec<_> = (0..=30)
+                        .map(|i| from + (to - from) * i as f32 / 30.0)
+                        .map(|a| xf.p(v2(a.cos() * r * k, a.sin() * r * k * 0.24)))
+                        .collect();
+                    b.stroke(&pts, w, fade(rgb(c), 0.75), false);
+                }
+            };
+            ring(b, PI, TAU);
+            b.glow(at, r * 1.7, fade(rgb(0x74c7ff), 0.3));
+            let disc = circle_points(at, r);
+            b.poly(&disc, rgb(0x3f78b8));
+            for (y, h, c) in [(-0.62, 0.13, 0x6fb0d8), (-0.2, 0.2, 0x5595cb), (0.32, 0.1, 0x86c3dd)]
+            {
+                let band = xf.all(&rect_points(v2(0.0, y * r), v2(r * 1.2, h * r)));
+                b.poly(&clip(&disc, &band), rgb(c));
+            }
+            b.poly_with(&disc, |q| {
+                let k = ((q - at).dot(v2(0.8, 0.6)) / r * 0.7 + 0.35).clamp(0.0, 0.85);
+                fade(rgb(0x070818), k)
+            });
+            ring(b, 0.0, PI);
+        }
+        Theme::Cloudtop => {
+            sun(b, v2(-520.0, -270.0), 95.0, rgb(0xffe9a0), rgb(0xfffbe0));
+            puffs(b, p.far, 330.0, 120.0, 13, 3);
+            puffs(b, p.mid, 430.0, 105.0, 15, 40);
+        }
     }
 }
 
@@ -122,6 +187,60 @@ pub fn paint_near(b: &mut Brush, theme: Theme, p: &Palette) {
                 let y = 490.0 + hills(x, 0.005, 40.0, 1.0);
                 cactus(b, v2(x, y), 50.0 + hash(i + 4) * 60.0, p.near);
             }
+        }
+        Theme::Lagoon => {
+            // Beaches in the corners, with palms leaning over the water.
+            for (s, k) in [(-1.0, 0), (1.0, 1)] {
+                let line =
+                    |x: f32| 390.0 + (1.0 - (x / 520.0).min(1.0)).powi(2) * -150.0 + x * 0.28;
+                let mut shore = vec![v2(s * W, H)];
+                shore.extend((0..=16).map(|i| {
+                    let x = i as f32 * 42.0;
+                    v2(s * (W - x), line(x).min(H))
+                }));
+                b.poly(&shore, p.near);
+                for i in 0..4 {
+                    let x = 60.0 + 150.0 * i as f32 + 60.0 * hash(i + k * 9);
+                    let foot = v2(s * (W - x), line(x) + 12.0);
+                    palm(b, foot, 250.0 - 34.0 * i as f32 + 50.0 * hash(i + k), -s, p.near);
+                }
+            }
+        }
+        Theme::Orbit => {
+            // The station: trusses above and below, a dish and lit windows.
+            for (y, h, c) in [(-470.0, 42.0, p.near), (500.0, 60.0, p.mid)] {
+                for e in [-h, h] {
+                    b.line(v2(-W, y + e), v2(W, y + e), 11.0, c);
+                }
+                for i in 0..24 {
+                    let x = -W + i as f32 * 90.0;
+                    b.line(v2(x, y - h), v2(x + 45.0, y + h), 7.0, c);
+                    b.line(v2(x + 45.0, y + h), v2(x + 90.0, y - h), 7.0, c);
+                }
+            }
+            for (x, w, h) in [(-820.0, 170.0, 200.0), (760.0, 120.0, 150.0)] {
+                let hull = rounded(&rect_points(v2(x, 560.0), v2(w, h)), 46.0);
+                b.poly(&hull, p.near);
+                b.poly(
+                    &rounded(&rect_points(v2(x, 560.0 - h + 16.0), v2(w - 44.0, 5.0)), 5.0),
+                    lighter(p.near, 0.14),
+                );
+                for i in 0..(w / 26.0) as u32 {
+                    let at = v2(x - w + 40.0 + i as f32 * 48.0, 560.0 - h * 0.62);
+                    if at.x < x + w - 20.0 && hash(i + w as u32) > 0.25 {
+                        b.circle(at, 11.0, darker(p.near, 0.4));
+                        b.circle(at, 8.0, fade(rgb(0xffd98a), 0.75));
+                    }
+                }
+            }
+            let dish = v2(-820.0, 320.0);
+            b.line(dish, v2(-820.0, 380.0), 12.0, p.near);
+            b.arc(dish - v2(-20.0, 42.0), 62.0, 13.0, 0.5, 2.5, p.near);
+            b.line(dish - v2(-10.0, 0.0), dish + v2(34.0, -62.0), 5.0, p.near);
+        }
+        Theme::Cloudtop => {
+            puffs(b, p.near, 520.0, 120.0, 12, 80);
+            puffs(b, lighter(p.near, 0.4), 590.0, 90.0, 15, 120);
         }
     }
     vignette(b);
@@ -181,6 +300,69 @@ pub fn paint_moving(b: &mut Brush, theme: Theme, p: &Palette, t: f32) {
             motes(b, 50, t, v2(70.0, 6.0), |i, _| {
                 (1.3 + hash(i) * 2.2, fade(p.cap_light, 0.18 + 0.2 * hash(i + 3)))
             });
+        }
+        Theme::Lagoon => {
+            clouds(b, rgb(0xffb48f), 0.2, t, 5);
+            // Glitter on the water.
+            for i in 0..60 {
+                let y = 200.0 + 330.0 * hash(i + 14).powi(2);
+                let near = (y - 190.0) / 330.0;
+                let x = wrap(hash(i + 31) * 2.0 * W + t * (3.0 + 9.0 * near));
+                let a = (t * (0.8 + hash(i)) + i as f32).sin().max(0.0) * 0.45;
+                let w = 6.0 + 26.0 * near;
+                b.line(v2(x - w, y), v2(x + w, y), 1.5 + 2.5 * near, fade(rgb(0xffe6b8), a));
+            }
+            // A sail going by, and gulls.
+            let at = v2(wrap(-300.0 + t * 11.0), 214.0 + (t * 0.9).sin() * 2.0);
+            let hull = [v2(-34.0, 0.0), v2(38.0, 0.0), v2(24.0, 13.0), v2(-24.0, 13.0)];
+            b.poly(&hull.map(|q| q + at), rgb(0x5a3040));
+            b.poly(
+                &[v2(-2.0, -4.0), v2(-2.0, -74.0), v2(32.0, -4.0)].map(|q| q + at),
+                rgb(0xffeed8),
+            );
+            b.poly(
+                &[v2(-7.0, -4.0), v2(-7.0, -60.0), v2(-28.0, -4.0)].map(|q| q + at),
+                rgb(0xf0a07a),
+            );
+            birds(b, t, fade(rgb(0xfff0dc), 0.8), 5);
+        }
+        Theme::Orbit => {
+            for i in 0..9 {
+                // tumbling rocks
+                let depth = 0.4 + 0.6 * hash(i + 2);
+                let x = wrap(hash(i + 60) * 2.0 * W - t * 14.0 * depth);
+                let y = -380.0 + 640.0 * hash(i + 70) + (t * 0.3 + i as f32).sin() * 10.0;
+                let (r, turn) = (34.0 * depth, t * (hash(i + 5) - 0.5) + i as f32);
+                let rock: Vec<_> = (0..9)
+                    .map(|k| {
+                        let reach = r * (0.75 + 0.35 * hash(i * 9 + k));
+                        v2(x, y) + dir(turn + k as f32 * TAU / 9.0) * reach
+                    })
+                    .collect();
+                b.poly(&rock, p.far);
+                b.poly(&clip_half(&rock, v2(x, y), v2(0.6, 0.8)), darker(p.far, 0.3));
+                b.circle(v2(x, y) + dir(turn) * r * 0.35, r * 0.16, darker(p.far, 0.4));
+            }
+            // Something falls past now and then.
+            let run = (t * 0.13).fract() * 6.0;
+            if run < 1.0 {
+                let lap = (t * 0.13) as u32;
+                let from = v2(-900.0 + 1200.0 * hash(lap), -560.0 + 200.0 * hash(lap + 9));
+                let at = from + v2(900.0, 420.0) * run;
+                let a = (run * (1.0 - run) * 4.0).min(1.0);
+                b.taper(at - v2(170.0, 79.0), at, 0.5, 5.0, fade(Color::WHITE, 0.8 * a));
+            }
+        }
+        Theme::Cloudtop => {
+            clouds(b, Color::WHITE, 0.4, t, 7);
+            for i in 0..3 {
+                let x = wrap(-700.0 + i as f32 * 760.0 + t * (8.0 + i as f32 * 3.0));
+                let y = -190.0 + hash(i + 30) * 260.0 + (t * 0.6 + i as f32 * 2.0).sin() * 14.0;
+                let pairs = [[0xe8695f, 0xffe3b0], [0x5a7fd6, 0xe9f2ff], [0xf0b04a, 0xfff1c4]];
+                let stripes = pairs[i as usize % 3].map(rgb);
+                balloon(b, v2(x, y), 42.0 + hash(i) * 22.0, stripes);
+            }
+            birds(b, t, fade(rgb(0x2b4a78), 0.7), 6);
         }
     }
 }
@@ -270,6 +452,59 @@ fn mesa(b: &mut Brush, top: Vector2, half: f32, color: Color) {
         let y = top.y + 26.0 + i as f32 * 44.0;
         let k = half * (1.0 + 0.35 * (y - top.y) / (foot - top.y));
         b.line(v2(top.x - k, y), v2(top.x + k, y), 7.0, fade(lighter(color, 0.2), 0.5));
+    }
+}
+
+/// A bank of cumulus: everything below a row of circles.
+fn puffs(b: &mut Brush, color: Color, y: f32, r: f32, n: u32, seed: u32) {
+    let step = 2.0 * W / (n - 1) as f32;
+    let at = |i: u32| v2(-W + i as f32 * step, y + 55.0 * (hash(seed + i) - 0.5));
+    let size = |i: u32| r * (0.75 + 0.6 * hash(seed + i * 3));
+    for i in 0..n {
+        b.circle(at(i) - v2(0.0, 5.0), size(i), lighter(color, 0.35));
+    }
+    for i in 0..n {
+        b.circle(at(i), size(i), color);
+        b.circle(at(i) - v2(size(i) * 0.25, size(i) * 0.3), size(i) * 0.55, lighter(color, 0.16));
+    }
+    let low = mix(color, Color::WHITE, 0.25);
+    b.gradient_quad([v2(-W, y), v2(W, y), v2(W, H), v2(-W, H)], [color, color, low, low]);
+}
+
+fn birds(b: &mut Brush, t: f32, color: Color, n: u32) {
+    for i in 0..n {
+        let x = wrap(-200.0 + i as f32 * 46.0 + 400.0 * hash(i / 3) + t * 24.0);
+        let y = -300.0 + 130.0 * hash(i / 3 + 5) + 26.0 * hash(i + 8) + (t + i as f32).sin() * 6.0;
+        let flap = (t * 5.0 + i as f32 * 1.3).sin() * 6.0;
+        for s in [-1.0, 1.0] {
+            let elbow = v2(x + 8.0 * s, y - 5.0 - flap * 0.5);
+            b.line(v2(x, y), elbow, 3.2, color);
+            b.line(elbow, v2(x + 18.0 * s, y - 1.0 + flap * 0.4), 2.4, color);
+        }
+    }
+}
+
+fn palm(b: &mut Brush, foot: Vector2, h: f32, lean: f32, color: Color) {
+    let at = |k: f32| foot + v2(lean * h * 0.42 * k * k, -h * k);
+    let n = 9;
+    for i in 0..n {
+        let (k, l) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+        b.line(at(k), at(l), h * 0.06 * (1.3 - 0.6 * k), color);
+    }
+    let top = at(1.0);
+    for (a, len) in
+        [(-3.0, 0.4), (-2.4, 0.42), (-1.75, 0.34), (-1.2, 0.36), (-0.6, 0.43), (0.0, 0.4)]
+    {
+        // Fronds that droop, with ragged lower edges.
+        let point = |k: f32| top + dir(a) * (h * len * k) + v2(0.0, h * 0.24 * k * k);
+        for i in 0..6 {
+            let (k, l) = (i as f32 / 6.0, (i + 1) as f32 / 6.0);
+            b.taper(point(k), point(l), h * 0.05 * (1.1 - k), h * 0.05 * (1.05 - l), color);
+            b.taper(point(l), point(l) + v2(0.0, h * 0.09 * (1.2 - l)), h * 0.03, 1.0, color);
+        }
+    }
+    for x in [-1.0, 1.0] {
+        b.circle(top + v2(x * h * 0.03, h * 0.035), h * 0.032, darker(color, 0.2));
     }
 }
 

@@ -25,6 +25,10 @@ pub struct Cues {
     time: f64,
     /// Last whole second announced by a beep.
     beep: u32,
+    /// As of the event being looked at; `View` is already past all of them.
+    phase: Option<Phase>,
+    /// Who is in the water.
+    wet: BTreeSet<PlayerId>,
     ready_said: bool,
     /// Knock-outs waiting to see whether more follow.
     knockouts: Option<Knockouts>,
@@ -111,6 +115,9 @@ impl Cues {
         dt: f64,
     ) {
         self.time += dt;
+        if self.phase.is_none() {
+            self.phase = Some(phase_before(view, events));
+        }
         for event in events {
             self.react(audio, view, frame, event);
         }
@@ -140,6 +147,23 @@ impl Cues {
                 if new.contains(flag) {
                     audio.play(id, Some(p.pos));
                 }
+            }
+            let water = view.map.def.ambience(p.pos, p.state.radius.get(), 0.0).water;
+            let was = self.wet.contains(&p.state.id);
+            if was != (water > if was { 0.02 } else { 0.25 }) {
+                if was {
+                    self.wet.remove(&p.state.id);
+                } else {
+                    self.wet.insert(p.state.id);
+                }
+                let gain = 0.5 + p.vel.length() * 0.05;
+                audio.play_with(
+                    "blob_land",
+                    Some(p.pos),
+                    gain.min(1.2),
+                    if was { 1.6 } else { 0.6 },
+                );
+                audio.play_with("bullet_fizzle", Some(p.pos), gain.min(1.0), 0.6);
             }
             if p.state.id == view.you {
                 let waiting = !p.state.pulse_cooldown.is_zero();
@@ -194,7 +218,10 @@ impl Cues {
     fn react(&mut self, audio: &mut Audio, view: &View, frame: &Frame, event: &GameEvent) {
         let own = |id: PlayerId| if id == view.you { 1.0 } else { OTHERS };
         let place = |id: PlayerId| frame.players.iter().find(|p| p.state.id == id).map(|p| p.pos);
-        let playing = view.phase.phase == Phase::Playing;
+        if let GameEvent::PhaseChanged(p) = event {
+            self.phase = Some(p.phase);
+        }
+        let playing = self.phase == Some(Phase::Playing);
         match event {
             // ---- blobs
             &GameEvent::ShotFired { id, pos, kind, pellets, .. } => {
@@ -231,6 +258,7 @@ impl Cues {
                     DamageKind::Lava => ("lava_burn", 1.0, 1.0, 0.35),
                     DamageKind::Saw => ("saw_hit", 1.0, 1.0, 0.25),
                     DamageKind::Spikes => ("saw_hit", 0.7, 1.35, 0.3),
+                    DamageKind::Ram => ("bullet_hit_blob", 1.2, 0.55, 0.1),
                     DamageKind::Crush => ("bullet_hit_blob", 1.2, 0.7, 0.1),
                     DamageKind::Fire => ("status_burn", 0.5, 1.2, 0.8),
                     DamageKind::Poison => ("status_poison", 0.5, 1.1, 0.8),
@@ -282,12 +310,14 @@ impl Cues {
                         material_sounds(def.map_or(Material::Wood, |d| d.material))[0]
                     }
                     HitTarget::World => match view.map.def.theme {
-                        Theme::Foundry | Theme::Neon | Theme::Glacier => {
+                        Theme::Foundry | Theme::Neon | Theme::Glacier | Theme::Orbit => {
                             ("bullet_hit_metal", 0.6, 1.0)
                         }
-                        Theme::Dusk | Theme::Meadow | Theme::Desert => {
-                            ("bullet_hit_wood", 0.6, 1.0)
-                        }
+                        Theme::Dusk
+                        | Theme::Meadow
+                        | Theme::Desert
+                        | Theme::Lagoon
+                        | Theme::Cloudtop => ("bullet_hit_wood", 0.6, 1.0),
                     },
                     HitTarget::Bullet(_) => ("bullet_deflect", 0.6, 1.0),
                 };
@@ -344,6 +374,53 @@ impl Cues {
                 let at = view.map.def.bounce_pads.get(pad as usize).map(|p| p.pos);
                 audio.play("bounce_pad", at);
             }
+            &GameEvent::Teleported { id, portal, end } => {
+                let ends = view.map.def.portals.get(portal as usize).map(|p| &p.ends);
+                let at = ends.and_then(|e| e.get(end as usize)).map(|e| e.pos);
+                let gain = id.map_or(0.45, own);
+                audio.play_with("gun_energy", at, 0.8 * gain, 0.55);
+                audio.play_with("pulse_ready", at, 0.7 * gain, 1.4);
+            }
+            &GameEvent::BulletTeleported { to, .. } => {
+                audio.play_with("pulse_ready", Some(to.get()), 0.25, 1.9);
+            }
+            &GameEvent::PlatformCrumbling { index } => {
+                let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
+                audio.play_with("wood_impact", at, 0.7, 1.3);
+            }
+            &GameEvent::PlatformFell { index } => {
+                let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
+                let cloud = view.map.def.theme == Theme::Cloudtop;
+                let (sound, pitch) =
+                    if cloud { ("bullet_fizzle", 0.5) } else { ("crate_break", 0.8) };
+                audio.play_with(sound, at, 0.8, pitch);
+            }
+            &GameEvent::PlatformBack { index } => {
+                let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
+                audio.play_with("emote_pop", at, 0.4, 0.8);
+            }
+            // ---- cards
+            GameEvent::GadgetPlaced(g) => {
+                let (sound, gain, pitch) = match g.kind {
+                    GadgetKind::Mine => ("reload_done", 0.8, 0.8),
+                    GadgetKind::Decoy => ("emote_pop", 1.0, 0.7),
+                    GadgetKind::Well => ("pulse", 0.9, 0.5),
+                    GadgetKind::Molasses => ("blob_death", 0.6, 0.6),
+                };
+                audio.play_with(sound, Some(g.pos.get()), gain, pitch);
+            }
+            &GameEvent::Swapped { from_a, from_b, .. } => {
+                for at in [from_a, from_b] {
+                    audio.play_with("blob_spawn", Some(at.get()), 0.9, 1.5);
+                }
+            }
+            &GameEvent::Yanked { to, .. } => {
+                audio.play_with("bullet_bounce", Some(to.get()), 1.3, 0.5);
+            }
+            &GameEvent::PropPrimed { id, .. } => {
+                let prop = frame.props.iter().find(|p| p.state.id == id).map(|p| p.pos);
+                audio.play_with("status_burn", prop, 1.2, 1.5);
+            }
 
             // ---- people
             &GameEvent::PlayerLeft { id } => {
@@ -389,6 +466,20 @@ impl Cues {
 
             _ => {}
         }
+    }
+}
+
+/// The phase before the first of these events. The view has already seen all of them.
+fn phase_before(view: &View, events: &[GameEvent]) -> Phase {
+    let first = events.iter().find_map(|e| match e {
+        GameEvent::PhaseChanged(p) => Some(p.phase),
+        _ => None,
+    });
+    match first {
+        None => view.phase.phase,
+        Some(Phase::RoundEnd) => Phase::Playing,
+        // Nobody scores in any of the others.
+        Some(_) => Phase::Countdown,
     }
 }
 

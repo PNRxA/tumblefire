@@ -1,0 +1,518 @@
+//! Zones, portals, conveyor belts and crumbling platforms, and what cards leave lying around:
+//! mines, decoys, gravity wells, molasses and moons.
+
+use super::blob::{Blob, Look};
+use super::brush::*;
+use super::terrain::Terrain;
+use super::theme::{DANGER, INK};
+use godot::builtin::{Color, Vector2};
+use std::collections::BTreeMap;
+use std::f32::consts::{PI, TAU};
+use tumblefire_core::protocol::*;
+use tumblefire_core::sim::{MOON_RADIUS, moon};
+
+/// Both ends of a portal have the same colour, so that it is clear what leads where.
+const PORTALS: [u32; 4] = [0xff9a3d, 0x3dc8ff, 0xa4f050, 0xff6fd8];
+const WATER: u32 = 0x2aa7d8;
+const HONEY: u32 = 0xe8962e;
+const WELL: u32 = 0xa36bff;
+
+pub fn portal_color(portal: usize) -> Color {
+    rgb(PORTALS[portal % PORTALS.len()])
+}
+
+// ---------------------------------------------------------------- zones
+
+/// Behind everything: tints, streaks of wind, drifting specks. `clock` is the map's, `t` ours.
+pub fn paint_zones(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+    for (i, z) in map.zones.iter().enumerate() {
+        match z.kind {
+            ZoneKind::Wind { push, .. } => {
+                let strength = z.wind_at(clock).length() / push.length().max(0.1);
+                wind(b, z, px(push), strength, t, i as u32);
+            }
+            ZoneKind::Gravity { scale } => gravity(b, glow, z, scale, t, i as u32),
+            ZoneKind::Water => {}
+        }
+    }
+}
+
+/// A quad that fades out towards the left and right (or, if `flat`, the top and bottom).
+fn soft_box(b: &mut Brush, c: Vector2, half: Vector2, flat: bool, color: Color) {
+    let clear = fade(color, 0.0);
+    let edge = 0.3;
+    for (from, to, ca, cb) in [
+        (-1.0, -1.0 + edge, clear, color),
+        (-1.0 + edge, 1.0 - edge, color, color),
+        (1.0 - edge, 1.0, color, clear),
+    ] {
+        let at = |k: f32, s: f32| if flat { v2(s, k) } else { v2(k, s) } * half + c;
+        b.gradient_quad(
+            [at(from, -1.0), at(to, -1.0), at(to, 1.0), at(from, 1.0)],
+            [ca, cb, cb, ca],
+        );
+    }
+}
+
+fn wind(b: &mut Brush, z: &ZoneDef, push: Vector2, strength: f32, t: f32, seed: u32) {
+    let (c, half) = (px(z.pos), px(z.half));
+    let along = push.normalized_or_zero();
+    let across = v2(-along.y, along.x);
+    let reach = |d: Vector2| d.x.abs() * half.x + d.y.abs() * half.y;
+    let (long, wide) = (reach(along), reach(across));
+    let flat = along.x.abs() > along.y.abs();
+    soft_box(b, c, half, flat, fade(Color::WHITE, 0.03 + 0.07 * strength));
+    let speed = 0.25 + push.length() / 60.0 * 0.016;
+    let n = ((long * wide) / 14000.0).clamp(6.0, 40.0) as u32;
+    for i in 0..n {
+        let k = seed * 71 + i;
+        let life = t * speed * (0.7 + 0.6 * hash(k)) + hash(k + 400);
+        let (lap, run) = (life.floor() as u32, life.fract());
+        let lane = (hash(k * 13 + lap) * 2.0 - 1.0) * (wide - 14.0);
+        let len = 60.0 + 80.0 * hash(k + 90);
+        let alpha = (0.12 + 0.5 * strength) * (run * (1.0 - run) * 6.0).min(1.0);
+        let head = (run * 2.0 - 1.0) * (long + len * 0.5);
+        let point = |s: f32| {
+            let x = head - s * len;
+            let sway = (x * 0.02 + k as f32).sin() * 7.0;
+            c + along * x + across * (lane + sway)
+        };
+        let inside = |p: Vector2| {
+            let d = p - c;
+            d.x.abs() <= half.x && d.y.abs() <= half.y
+        };
+        for s in 0..5 {
+            let (p, q) = (point(s as f32 / 5.0), point((s + 1) as f32 / 5.0));
+            if inside(p) && inside(q) {
+                let fall = 1.0 - s as f32 / 5.0;
+                b.line(p, q, 1.5 + 3.0 * fall, fade(Color::WHITE, alpha * fall));
+            }
+        }
+    }
+}
+
+fn gravity(b: &mut Brush, glow: &mut Brush, z: &ZoneDef, scale: f32, t: f32, seed: u32) {
+    let (c, half) = (px(z.pos), px(z.half));
+    let color = rgb(if scale < 0.0 {
+        0xb06bff
+    } else if scale < 1.0 {
+        0x7fb8ff
+    } else {
+        0xff8f6b
+    });
+    let down = if scale < 0.0 { -1.0 } else { 1.0 };
+    let (deep, thin) = (fade(color, 0.3), fade(color, 0.09));
+    let (at_top, at_bottom) = if down < 0.0 { (deep, thin) } else { (thin, deep) };
+    let corner = |x: f32, y: f32| c + v2(x, y) * half;
+    b.gradient_quad(
+        [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+        [at_top, at_top, at_bottom, at_bottom],
+    );
+    // Dashed walls that run in the direction things fall in.
+    for x in [-1.0, 1.0] {
+        let dash = 34.0;
+        let n = (half.y * 2.0 / dash) as i32 + 1;
+        let run = (t * 40.0 * down).rem_euclid(dash);
+        for i in -1..n {
+            let from = (i as f32 * dash + run).clamp(0.0, half.y * 2.0);
+            let to = (i as f32 * dash + run + dash * 0.5).clamp(0.0, half.y * 2.0);
+            if to - from > 2.0 {
+                let top = corner(x, -1.0);
+                b.line(top + v2(0.0, from), top + v2(0.0, to), 4.0, fade(color, 0.75));
+            }
+        }
+    }
+    let n = (half.x * half.y / 5000.0).clamp(5.0, 30.0) as u32;
+    for i in 0..n {
+        let k = seed * 57 + i;
+        let run = (t * 0.16 * (0.6 + scale.abs()) * (0.6 + hash(k)) + hash(k + 70)).fract();
+        let y = if down > 0.0 { run } else { 1.0 - run } * 2.0 - 1.0;
+        let x = (hash(k + 5) * 2.0 - 1.0) * 0.9;
+        let ends = (run * (1.0 - run) * 8.0).min(1.0);
+        let at = corner(x, y);
+        if i % 3 == 0 {
+            for s in [-1.0, 1.0] {
+                b.line(
+                    at + v2(9.0 * s, -8.0 * down),
+                    at,
+                    4.0,
+                    fade(lighter(color, 0.4), 0.6 * ends),
+                );
+            }
+        } else {
+            glow.circle(at, 2.0 + 3.0 * hash(k + 8), fade(color, 0.7 * ends));
+        }
+    }
+}
+
+/// In front of everything, so that whoever is in the water looks like it.
+pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, t: f32) {
+    let water = |z: &&ZoneDef| z.kind == ZoneKind::Water;
+    for z in map.zones.iter().filter(water) {
+        let (c, half) = (px(z.pos), px(z.half));
+        let (top, bottom) = (c.y - half.y, c.y + half.y);
+        let color = rgb(WATER);
+        let wave =
+            |x: f32| top + (x * 0.022 + t * 1.5).sin() * 3.5 + (x * 0.051 - t * 2.1).sin() * 2.0;
+        let n = (half.x / 14.0).ceil().max(2.0) as i32;
+        let x = |i: i32| c.x - half.x + 2.0 * half.x * i as f32 / n as f32;
+        let (light, deep) = (fade(lighter(color, 0.15), 0.42), fade(darker(color, 0.55), 0.62));
+        for i in 0..n {
+            let (l, r) = (x(i), x(i + 1));
+            let (yl, yr) = (wave(l), wave(r));
+            b.gradient_quad(
+                [v2(l, yl), v2(r, yr), v2(r, bottom), v2(l, bottom)],
+                [light, light, deep, deep],
+            );
+            b.line(v2(l, yl), v2(r, yr), 6.0, fade(lighter(color, 0.75), 0.9));
+            b.line(v2(l, yl + 9.0), v2(r, yr + 9.0), 3.0, fade(lighter(color, 0.6), 0.3));
+        }
+        // Light falling in, and bubbles.
+        for i in 0..(half.x / 70.0).ceil() as u32 {
+            let k = hash(i + 3) + 0.02 * (t * 0.5 + i as f32).sin();
+            let x = c.x + (k * 1.8 - 0.9) * half.x;
+            let (w, len) = (12.0 + 22.0 * hash(i + 8), half.y * (0.9 + 0.7 * hash(i + 6)));
+            let a = 0.09 + 0.05 * (t * 0.8 + i as f32 * 2.0).sin();
+            let (on, off) = (fade(Color::WHITE, a), fade(Color::WHITE, 0.0));
+            let low = (wave(x) + len).min(bottom);
+            glow.gradient_quad(
+                [
+                    v2(x - w, wave(x)),
+                    v2(x + w, wave(x)),
+                    v2(x + w - 34.0, low),
+                    v2(x - w - 34.0, low),
+                ],
+                [on, on, off, off],
+            );
+        }
+        for i in 0..(half.x / 45.0).ceil() as u32 {
+            let life = t * (0.16 + 0.14 * hash(i + 20)) + hash(i + 40);
+            let (lap, run) = (life.floor() as u32, life.fract());
+            let x =
+                c.x + (hash(i * 31 + lap) * 1.9 - 0.95) * half.x + (t * 2.0 + i as f32).sin() * 5.0;
+            let y = bottom - (bottom - top) * run;
+            let r = 2.5 + 4.0 * hash(i + 60);
+            b.ring(v2(x, y), r, 1.8, fade(Color::WHITE, 0.5 * (1.0 - run * 0.4)));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- portals
+
+/// `used` is how long ago each portal was last gone through.
+pub fn paint_portals(b: &mut Brush, glow: &mut Brush, map: &MapDef, used: &[f32], t: f32) {
+    for (i, p) in map.portals.iter().enumerate() {
+        let color = portal_color(i);
+        let flare = (-used.get(i).copied().unwrap_or(9.0) * 5.0).exp();
+        for (k, end) in p.ends.iter().enumerate() {
+            let xf = Xf::new(px(end.pos), end.facing);
+            let tall = p.half * PIXELS_PER_METRE;
+            let wide = (tall * 0.26).min(24.0) * (1.0 + 0.35 * flare);
+            // Light spilling out of the front.
+            let cone =
+                [v2(0.0, -tall), v2(0.0, tall), v2(120.0, tall * 1.25), v2(120.0, -tall * 1.25)];
+            let (on, off) = (fade(color, 0.22 + 0.4 * flare), fade(color, 0.0));
+            glow.gradient_quad(cone.map(|q| xf.p(q)), [on, on, off, off]);
+            b.oval(&xf, v2(0.0, 0.0), v2(wide + 9.0, tall + 9.0), rgb(INK));
+            b.oval(&xf, v2(0.0, 0.0), v2(wide + 5.0, tall + 5.0), color);
+            b.oval(&xf, v2(0.0, 0.0), v2(wide, tall), darker(color, 0.75));
+            // Rings falling into it.
+            for j in 0..4 {
+                let run = (t * 0.55 + j as f32 / 4.0 + k as f32 * 0.5).fract();
+                let size = 1.0 - run;
+                let c = mix(darker(color, 0.55), lighter(color, 0.45), size);
+                let shift = v2(-wide * 0.25 * run, 0.0);
+                b.oval(
+                    &xf,
+                    shift,
+                    v2(wide, tall) * (size * 0.96),
+                    fade(c, 0.75 * (run * 5.0).min(1.0)),
+                );
+            }
+            b.oval(&xf, v2(-wide * 0.2, 0.0), v2(wide, tall) * 0.16, lighter(color, 0.8));
+            // Beads running around the rim.
+            for j in 0..6 {
+                let a = t * 1.6 + j as f32 * TAU / 6.0;
+                let at = xf.p(v2(a.cos() * (wide + 3.0), a.sin() * (tall + 3.0)));
+                b.circle(at, 3.6, Color::WHITE);
+                glow.glow(at, 22.0, fade(color, 0.6));
+            }
+            glow.glow(xf.origin(), tall * (1.7 + flare), fade(color, 0.3 + 0.5 * flare));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- belts
+
+/// The moving surface of a conveyor belt, over the platform it belongs to.
+pub fn paint_belt(b: &mut Brush, outline: &[Vector2], xf: &Xf, belt: f32, line: Color, t: f32) {
+    let sign = if area(outline) > 0.0 { 1.0 } else { -1.0 };
+    let n = outline.len();
+    let (rubber, slat) = (rgb(0x343a4d), rgb(0x59627a));
+    let arrow = rgb(0xffcf3f);
+    for i in 0..n {
+        let (a, z) = (outline[i], outline[(i + 1) % n]);
+        let len = (z - a).length();
+        if len < 30.0 {
+            continue;
+        }
+        let normal = v2(z.y - a.y, a.x - z.x) * (sign / len);
+        // Clockwise along the edge.
+        let u = v2(-normal.y, normal.x);
+        let start = if (z - a).dot(u) > 0.0 { a } else { z };
+        let up = xf.vec(normal).y < -0.6;
+        let depth = if up { 17.0 } else { 9.0 };
+        let at = |x: f32, y: f32| xf.p(start + u * x - normal * y);
+        b.poly(&[at(0.0, -1.0), at(len, -1.0), at(len, depth + 4.0), at(0.0, depth + 4.0)], line);
+        b.poly(&[at(2.0, 1.0), at(len - 2.0, 1.0), at(len - 2.0, depth), at(2.0, depth)], rubber);
+        let gap = 30.0;
+        let run = (belt * PIXELS_PER_METRE * t).rem_euclid(gap);
+        for k in -1..(len / gap) as i32 + 1 {
+            let x = k as f32 * gap + run;
+            let (l, r) = (x.clamp(3.0, len - 3.0), (x + 5.0).clamp(3.0, len - 3.0));
+            if r > l {
+                b.poly(&[at(l, 1.0), at(r, 1.0), at(r, depth), at(l, depth)], slat);
+            }
+        }
+        if !up {
+            continue;
+        }
+        let gap = 120.0;
+        let run = (belt * PIXELS_PER_METRE * t).rem_euclid(gap);
+        let ahead = belt.signum() * 5.0;
+        for k in -1..(len / gap) as i32 + 1 {
+            let x = k as f32 * gap + run;
+            for x in [x, x + 11.0] {
+                if x > 12.0 && x < len - 12.0 {
+                    let tip = at(x + ahead, depth * 0.5);
+                    b.line(at(x - ahead, 3.5), tip, 3.5, arrow);
+                    b.line(at(x - ahead, depth - 2.5), tip, 3.5, arrow);
+                }
+            }
+        }
+        b.line(at(3.0, 2.0), at(len - 3.0, 2.0), 2.5, fade(Color::WHITE, 0.35));
+        for x in [9.0, len - 9.0] {
+            b.circle(at(x, depth * 0.5 + 1.0), 7.5, line);
+            b.circle(at(x, depth * 0.5 + 1.0), 5.5, slat);
+            let spoke = dir(belt * t * 6.0) * 4.0;
+            b.line(at(x, depth * 0.5 + 1.0) - spoke, at(x, depth * 0.5 + 1.0) + spoke, 2.0, line);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- crumbling platforms
+
+/// One that will not hold, as a mesh in its own frame.
+pub fn crumbling(raw: &[Vector2], cloud: bool, p: &super::theme::Palette, seed: u32) -> Brush {
+    let mut b = Brush::default();
+    let (mid, half) = bounds(raw);
+    if cloud {
+        let puff = |b: &mut Brush, grow: f32, shift: Vector2, color: Color| {
+            let n = (half.x / 20.0).ceil().max(3.0) as u32;
+            for i in 0..=n {
+                let x = (i as f32 / n as f32 * 2.0 - 1.0) * (half.x - 12.0);
+                let edge = 1.0 - (x / half.x).powi(2) * 0.45;
+                let r = (half.y + 5.0 + 9.0 * hash(seed + i)) * edge;
+                b.circle(mid + v2(x, half.y * 0.45 + (1.0 - edge) * 5.0) + shift, r + grow, color);
+            }
+        };
+        puff(&mut b, 4.0, v2(0.0, 0.0), rgb(0x5f8fc0));
+        puff(&mut b, 0.0, v2(0.0, 0.0), rgb(0xb9d9f2));
+        puff(&mut b, -4.0, v2(0.0, -4.0), rgb(0xf4fbff));
+        // Flat on top, where the feet go.
+        let top = rect_points(mid - v2(0.0, half.y - 4.0), v2(half.x - 6.0, 4.0));
+        b.poly(&rounded(&top, 4.0), Color::WHITE);
+        return b;
+    }
+    let hull = rounded(raw, 6.0);
+    let inner = rounded(&inset(raw, 4.0), 3.0);
+    b.poly(&hull, p.line);
+    let deck = mix(p.cap, rgb(0xb8a48a), 0.55);
+    b.poly_with(&inner, |q| {
+        let k = ((q.y - mid.y) / half.y.max(1.0) * 0.5 + 0.5).clamp(0.0, 1.0);
+        mix(lighter(deck, 0.2), darker(deck, 0.25), k)
+    });
+    // cracks all the way through
+    for i in 0..(half.x / 26.0) as u32 {
+        let x = (hash(seed + i * 5) * 1.8 - 0.9) * half.x;
+        let bend = (hash(seed + i) - 0.5) * 26.0;
+        let crack = [
+            mid + v2(x, -half.y + 3.0),
+            mid + v2(x + bend * 0.7, -half.y * 0.1),
+            mid + v2(x + bend * 0.2, half.y * 0.3),
+            mid + v2(x + bend, half.y - 3.0),
+        ];
+        b.polyline(&crack, 3.0, fade(p.line, 0.85));
+    }
+    b
+}
+
+// ---------------------------------------------------------------- gadgets
+
+/// What cards leave lying around. `behind` is for what others walk in front of.
+pub fn paint_gadgets(
+    gadgets: &[GadgetState],
+    look: impl Fn(PlayerId) -> Option<Look>,
+    behind: &mut Brush,
+    b: &mut Brush,
+    glow: &mut Brush,
+    t: f32,
+) {
+    for g in gadgets {
+        let Some(look) = look(g.owner) else { continue };
+        let (at, r) = (px(g.pos.get()), g.radius.get() * PIXELS_PER_METRE);
+        let left = g.ticks as f32 / tumblefire_core::TICK_RATE as f32;
+        // Going, going ...
+        let alpha = if left < 1.0 { 0.45 + 0.4 * (t * 24.0).sin() } else { 1.0 };
+        match g.kind {
+            GadgetKind::Mine => mine(b, glow, at, r, look.color, t),
+            GadgetKind::Decoy => {
+                // A cardboard cutout on a little stand.
+                let foot = at + v2(0.0, r);
+                for (w, c) in [(10.0, rgb(INK)), (5.0, rgb(0xcf9657))] {
+                    b.line(foot - v2(r * 0.75, 1.0), foot + v2(r * 0.75, -1.0), w, c);
+                }
+                b.ring(at, r + 5.0, 5.0, rgb(0xf3e3c3));
+                Blob::cutout(g.owner, look, at, r, t).paint(&mut Brush::default(), b, glow);
+                b.arc(at, r + 5.0, 2.5, 0.0, TAU, fade(rgb(INK), 0.5));
+            }
+            GadgetKind::Well => {
+                let color = rgb(WELL);
+                for i in 0..5 {
+                    let run = (t * 0.7 + i as f32 / 5.0).fract();
+                    let c = fade(color, 0.5 * alpha * (run * (1.0 - run) * 4.0));
+                    let size = r * (1.0 - run);
+                    behind.arc(at, size, 5.0, t * 3.0 + run * 7.0, t * 3.0 + run * 7.0 + 4.2, c);
+                }
+                glow.glow(at, r, fade(color, 0.45 * alpha));
+                let core = 17.0 + 2.5 * (t * 9.0).sin();
+                b.circle(at, core + 6.0, color);
+                b.circle(at, core + 2.0, lighter(color, 0.6));
+                b.circle(at, core, rgb(0x120a1f));
+                for i in 0..3 {
+                    let a = -t * 7.0 + i as f32 * TAU / 3.0;
+                    b.arc(at, core + 11.0, 4.0, a, a + 1.2, look.color);
+                }
+            }
+            GadgetKind::Molasses => {
+                let honey = rgb(HONEY);
+                let edge: Vec<Vector2> = (0..36)
+                    .map(|i| {
+                        let a = i as f32 * TAU / 36.0;
+                        let wobble = (a * 5.0 + t * 1.3).sin() * 0.03 + (a * 3.0 - t).sin() * 0.03;
+                        at + dir(a) * r * (0.97 + wobble)
+                    })
+                    .collect();
+                behind.poly(&edge, fade(honey, 0.38 * alpha));
+                behind.stroke(&edge, 6.0, fade(lighter(honey, 0.35), 0.8 * alpha), true);
+                for i in 0..9 {
+                    let a = hash(i + 4) * TAU;
+                    let q = at + dir(a) * r * 0.85 * hash(i + 9).sqrt();
+                    let grow = 0.5 + 0.5 * (t * 1.7 + i as f32 * 1.9).sin();
+                    behind.circle(q, 5.0 + 9.0 * grow, fade(darker(honey, 0.25), 0.4 * alpha));
+                    behind.circle(
+                        q - v2(2.0, 3.0),
+                        2.0 + 3.0 * grow,
+                        fade(lighter(honey, 0.7), 0.6 * alpha),
+                    );
+                }
+                behind.arc(at, r * 0.8, 7.0, PI * 1.1, PI * 1.4, fade(Color::WHITE, 0.4 * alpha));
+            }
+        }
+    }
+}
+
+fn mine(b: &mut Brush, glow: &mut Brush, at: Vector2, r: f32, owner: Color, t: f32) {
+    let foot = at + v2(0.0, 6.0);
+    let blink = (t * 5.0).sin() > 0.4;
+    let dome = |r: f32| -> Vec<Vector2> {
+        (0..=14).map(|i| foot + dir(PI + PI * i as f32 / 14.0) * v2(r * 1.35, r)).collect()
+    };
+    b.poly(&dome(r + 5.0), rgb(INK));
+    b.poly(&dome(r + 1.0), rgb(0x4a5266));
+    b.poly(&rect_points(foot - v2(0.0, 2.0), v2(r * 1.4, 3.5)), owner);
+    b.arc(foot, r * 0.8, 3.5, PI * 1.15, PI * 1.45, fade(Color::WHITE, 0.5));
+    let lamp = foot - v2(0.0, r + 2.0);
+    b.circle(lamp, 6.5, rgb(INK));
+    b.circle(lamp, 4.5, if blink { rgb(DANGER) } else { rgb(0x7a2430) });
+    if blink {
+        glow.glow(lamp, 44.0, fade(rgb(DANGER), 0.8));
+    }
+}
+
+/// `tick` is when the player's position is from.
+pub fn paint_moons(b: &mut Brush, id: PlayerId, blob: &Blob, tick: f64) {
+    let scale = PIXELS_PER_METRE;
+    let centre = tumblefire_core::Vec2 { x: blob.pos.x / scale, y: blob.pos.y / scale };
+    let n = blob.look.moons;
+    for i in 0..n {
+        let at = |back: f64| px(moon(id, centre, blob.radius / scale, i, n, tick - back));
+        for k in (1..6).rev() {
+            let c = fade(lighter(blob.look.color, 0.4), 0.3 - 0.05 * k as f32);
+            b.circle(at(k as f64 * 1.4), 10.0 - 1.4 * k as f32, c);
+        }
+        let (p, r) = (at(0.0), MOON_RADIUS * scale);
+        b.circle(p, r + 3.0, darker(blob.look.color, 0.6));
+        b.circle(p, r, rgb(0xe6e2f2));
+        b.circle(p + v2(0.35, 0.3) * r, r * 0.55, rgb(0xb9b3cc));
+        b.circle(p - v2(0.3, 0.35) * r, r * 0.24, rgb(0xb9b3cc));
+        b.circle(p + v2(0.4, -0.3) * r, r * 0.16, rgb(0x9a94b0));
+    }
+}
+
+/// Between a tongue in flight and the mouth it came from.
+pub fn paint_tongue(b: &mut Brush, from: Vector2, to: Vector2, t: f32) {
+    let way = to - from;
+    let side = v2(-way.y, way.x).normalized_or_zero();
+    let points: Vec<Vector2> = (0..=10)
+        .map(|i| {
+            let k = i as f32 / 10.0;
+            from + way * k + side * ((k * 9.0 + t * 40.0).sin() * 7.0 * (k * (1.0 - k) * 4.0))
+        })
+        .collect();
+    b.polyline(&points, 13.0, rgb(0x8a2748));
+    b.polyline(&points, 8.0, rgb(0xff7f9f));
+    b.polyline(&points, 2.5, fade(rgb(0xffd0dc), 0.8));
+}
+
+// ---------------------------------------------------------------- bookkeeping
+
+/// Seconds since each portal was used, and who is wet.
+#[derive(Default)]
+pub struct Elements {
+    pub portals: Vec<f32>,
+    wet: BTreeMap<PlayerId, bool>,
+}
+
+impl Elements {
+    pub fn new(map: &MapDef) -> Self {
+        Self { portals: vec![9.0; map.portals.len()], wet: BTreeMap::new() }
+    }
+    pub fn update(&mut self, dt: f32) {
+        self.portals.iter_mut().for_each(|p| *p += dt);
+    }
+    pub fn used(&mut self, portal: usize) {
+        if let Some(p) = self.portals.get_mut(portal) {
+            *p = 0.0;
+        }
+    }
+    /// Whether somebody has just got wet, or come out again.
+    pub fn splashes(&mut self, id: PlayerId, water: f32) -> bool {
+        let was = self.wet.get(&id).copied();
+        let now = if was == Some(true) { water > 0.02 } else { water > 0.25 };
+        self.wet.insert(id, now);
+        was.is_some_and(|was| was != now)
+    }
+}
+
+/// Middle of a platform and half its size, for effects.
+pub fn extent(terrain: &Terrain, index: usize) -> Option<(Vector2, Vector2)> {
+    let piece = terrain.pieces.get(index)?;
+    let (mid, half) = bounds(&piece.xf.all(piece.local_outline()));
+    Some((mid, half))
+}
+
+/// Direction as an angle in screen space, for effects at portals.
+pub fn facing(end: &PortalEnd) -> Vector2 {
+    dir(end.facing)
+}

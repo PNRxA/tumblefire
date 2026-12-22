@@ -81,6 +81,10 @@ impl Xf {
         Self { o: self.p(by), ..self }
     }
     /// Transforms a point.
+    /// The same, elsewhere.
+    pub fn moved(self, by: Vector2) -> Self {
+        Self { o: self.o + by, ..self }
+    }
     pub fn p(&self, p: Vector2) -> Vector2 {
         self.x * p.x + self.y * p.y + self.o
     }

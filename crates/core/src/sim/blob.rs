@@ -521,11 +521,9 @@ impl Sim {
             pulse = true;
             blob.spare_pulse = crate::ticks(blob.stats.pulse_cooldown * 2.0);
         }
-        if pulse {
-            if blob.stats.pulse_dash > 0.0 {
-                let dash = Vec2::from_angle(blob.aim) * blob.stats.pulse_dash;
-                body.set_linvel(dash.into(), true);
-            }
+        if pulse && blob.stats.pulse_dash > 0.0 {
+            let dash = Vec2::from_angle(blob.aim) * blob.stats.pulse_dash;
+            body.set_linvel(dash.into(), true);
         }
         if !fire && !pulse && mine == 0.0 {
             return;
