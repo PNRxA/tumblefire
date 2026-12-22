@@ -227,6 +227,9 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
     };
     for reveal in &hud.reveals {
         let spot = cards_spot(hud, reveal.id);
+        // Neighbours with long names need two rows.
+        let (index, n) = strip_slot(hud, reveal.id).unwrap_or((0, 1));
+        let down = down + if n > 5 { (index % 2) as f32 * 50.0 } else { 0.0 };
         let (age, left) = (reveal.age as f32, (REVEAL_LIFE - reveal.age) as f32);
         let grow = back_out(age / 0.3).min(smooth(left / 0.25)).max(0.0);
         let name = cards::card_name(reveal.card).to_uppercase();
@@ -1078,6 +1081,8 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     pen.panel(r, 36.0);
     let title =
         if hud.phase.round > 0 { format!("ROUND {}", hud.phase.round) } else { "WARM-UP".into() };
+    // Clear of the tape.
+    let x = x + 44.0;
     pen.text(&title, v2(x + 40.0, y + 48.0), display(44.0, rgb(PAPER)).left());
     let w = pen.width(&title, display(44.0, rgb(PAPER)));
     let mode = super::rules::mode_name(hud.setup.mode);
@@ -1085,7 +1090,8 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     if !s.offline {
         info += &format!("   |   room {}", hud.room.code);
     }
-    pen.text(&info, v2(x + 60.0 + w, y + 52.0), body(24.0, rgb(QUIET)).left());
+    pen.text(&info, v2(x + 60.0 + w, y + 52.0), body(25.0, rgb(PAPER_EDGE)).left());
+    let x = r.position.x;
     let mut right = r.end().x - 40.0;
     if hud.setup.teams > 0 {
         for (team, score) in hud.teams().into_iter().rev() {

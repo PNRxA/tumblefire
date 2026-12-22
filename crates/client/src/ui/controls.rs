@@ -65,7 +65,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.text(
             more,
             v2(134.0, TOP + Deed::ALL.len() as f32 * ROW + 45.0),
-            body(22.0, rgb(PAPER_EDGE)).left(),
+            body(21.0, rgb(PAPER_EDGE)).left(),
         );
     });
 
@@ -88,7 +88,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                         s.capture.is_some_and(|c| (c.kind, c.deed, c.place) == (kind, deed, place));
                     if waiting {
                         // It is stamped on once something has been pressed.
-                        let blink = (time() * 4.0) as u32 % 2 == 0;
+                        let blink = ((time() * 4.0) as u32).is_multiple_of(2);
                         pen.round(r.grow(5.0), 0.0, rgb(INK));
                         pen.round(r.grow(2.0), 0.0, rgb(if blink { YELLOW } else { ORANGE }));
                         pen.text("PRESS...", r.center(), stencil(22.0, rgb(INK)));

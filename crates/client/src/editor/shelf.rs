@@ -172,7 +172,7 @@ fn card(
         }
     }
     pen.photo(photo, false, false);
-    let y = photo.position.y + photo.size.y + 23.0;
+    let y = photo.position.y + photo.size.y + 27.0;
     let mut room = r.size.x - 36.0;
     if let Some((label, color)) = chip {
         let w = pen.width(label, stencil(18.0, rgb(INK))) + 18.0;

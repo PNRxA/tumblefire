@@ -335,7 +335,7 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
     let alpha = smooth(o.age as f32 / 0.3) * (1.0 - smooth(shown.leaving.unwrap_or(0.0) / 0.3));
     pen.faded(alpha, |pen| {
         let pop = back_out(o.age as f32 / 0.4);
-        pen.at(v2(W / 2.0, 188.0), -0.012, v2(pop, pop), |pen| {
+        pen.at(v2(W / 2.0, 198.0), -0.012, v2(pop, pop), |pen| {
             let title = if o.offer.catch_up { "CATCH-UP PICK" } else { "PICK A CARD" };
             pen.text(title, V2::ZERO, display(78.0, rgb(PAPER_WHITE)).outline(9.0));
         });
@@ -345,7 +345,7 @@ fn heading_full(pen: &mut Pen, shown: &Shown) {
             (false, 0) => "To even the odds. Yours until the match is over.".to_string(),
             (false, n) => format!("{n} more after this"),
         };
-        pen.text(&hint, v2(W / 2.0, 250.0), body(27.0, rgb(QUIET)));
+        pen.text(&hint, v2(W / 2.0, 254.0), body(28.0, rgb(PAPER_EDGE)));
         timer(pen, &shown.offer, rect(W / 2.0 - 300.0, 280.0, 600.0, 22.0));
     });
 }
