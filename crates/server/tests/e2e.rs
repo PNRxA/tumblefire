@@ -236,10 +236,7 @@ async fn play(url: String, name: String, time: Option<Duration>) -> (String, Vec
                 pilot.observe(&msg);
                 match msg {
                     ServerMsg::Events(batch) => for e in batch.events {
-                        match e {
-                            GameEvent::PhaseChanged(p) => phases.push(p.phase),
-                            _ => {}
-                        }
+                        if let GameEvent::PhaseChanged(p) = e { phases.push(p.phase) }
                     },
                     ServerMsg::Error { code, message } if code != ErrorCode::BadRequest => {
                         panic!("{name}: {code:?} {message}");

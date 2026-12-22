@@ -28,6 +28,8 @@ pulses, R reloads.
 
 `scripts/screenshot.sh out.png [client options]` does this on a virtual display (needs `xvfb`).
 
+Hosting, Docker, TLS: [docs/server.md](docs/server.md).
+
 ## How it fits together
 
 ```

@@ -26,8 +26,14 @@ impl Room {
         self.recent.clear();
         self.drive_bots();
         if let Some(since) = self.sudden_death {
-            let elapsed = (self.sim.tick() - since) as f32 * DT;
-            self.set_closing(elapsed / self.config.timing.closing.max(DT));
+            let elapsed = self.sim.tick() - since;
+            let Timing { closing, overtime, .. } = self.config.timing;
+            self.set_closing(elapsed as f32 * DT / closing.max(DT));
+            if let Some(over) = elapsed.checked_sub(ticks(closing + overtime))
+                && over.is_multiple_of(TICK_RATE)
+            {
+                self.wear_down(over / TICK_RATE);
+            }
         }
         self.sim.step();
         for event in self.sim.drain_events() {
@@ -66,6 +72,15 @@ impl Room {
     fn set_closing(&mut self, amount: f32) {
         self.closing = amount.clamp(0.0, 1.0);
         self.sim.set_closing(self.closing);
+    }
+
+    /// Hurts everybody alike, more each `round` (once per second).
+    fn wear_down(&mut self, round: u32) {
+        for id in self.living() {
+            let max_hp = self.sim.blobs()[&id].stats().max_hp;
+            let amount = max_hp * (0.1 + 0.05 * round as f32);
+            self.sim.damage_blob(id, amount, None, DamageKind::SuddenDeath, vec2(0.0, 1.0));
+        }
     }
 
     fn on_event(&mut self, event: &GameEvent) {

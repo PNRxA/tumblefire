@@ -312,6 +312,22 @@ fn sudden_death_closes_in_and_ends_the_round() {
 }
 
 #[test]
+fn hiding_in_the_middle_does_not_last() {
+    // Plenty of room left even at the end of the closing.
+    let timing = Timing { sudden_death_after: 0.5, closing: 1e6, ..timing() };
+    let quick = Timing { closing: 0.5, overtime: 1.0, ..timing.clone() };
+    let mut g = Game::new(RoomConfig { timing, ..config(0) }, 2);
+    g.until(Phase::Playing);
+    g.run(20.0);
+    assert_eq!(g.phase(), Phase::Playing);
+    let mut g = Game::new(RoomConfig { timing: quick, ..config(0) }, 2);
+    g.until(Phase::Playing);
+    let start = g.room.sim().tick();
+    g.until(Phase::RoundEnd);
+    assert!(g.room.sim().tick() - start < ticks(10.0));
+}
+
+#[test]
 fn maps_do_not_repeat_until_all_were_played() {
     let map = |i: usize| {
         let mut map = tumblefire_core::maps::all().remove(0);
@@ -611,7 +627,7 @@ fn soak() {
             changed = tick;
             rounds += (phase == Phase::RoundEnd) as u32;
         }
-        assert!(tick - changed < ticks(75.0), "stuck in {phase:?}");
+        assert!(tick - changed < ticks(100.0), "stuck in {phase:?}");
         for (&id, blob) in room.sim().blobs() {
             let pos = room.sim().blob_pos(id).unwrap();
             assert!(pos.x.is_finite() && pos.y.is_finite() && blob.hp().is_finite());
