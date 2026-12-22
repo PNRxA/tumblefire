@@ -54,6 +54,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: scripts/release.sh plan "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
 
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
     needs: plan
     name: build (${{ matrix.platform }})
@@ -72,13 +75,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.97.0
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       # Without this, players would have to install the Visual C++ runtime.
       - if: runner.os == 'Windows'
         run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.platform }}
       - name: Build
@@ -131,7 +136,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
-      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.97.0
       - uses: actions/cache@v6
         with:
           path: |
@@ -162,7 +169,7 @@ jobs:
               grep -qF "v${{ needs.plan.outputs.version }}" "godot/bin/release/${lib#*:}"
             fi
           done
-          scripts/export.sh "${platforms[@]}"
+          PREBUILT=1 scripts/export.sh "${platforms[@]}"
       - name: Pack the servers
         run: |
           for dir in server/build-server-*; do
@@ -191,11 +198,10 @@ jobs:
         include:
           - { platform: linux-x86_64, os: ubuntu-22.04 }
           - { platform: windows-x86_64, os: windows-latest }
-          - { platform: macos-universal, os: macos-latest } # Apple silicon
           - { platform: macos-universal, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    steps:
+    steps: &try
       - uses: actions/download-artifact@v8
         with:
           pattern: tumblefire-*-${{ matrix.platform }}.*
@@ -221,6 +227,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 game/Tumblefire.app
           lipo -info game/Tumblefire.app/Contents/{MacOS/Tumblefire,Frameworks/*.dylib}
       - name: Play offline, then against the server, without a display
+        # A step that takes too long fails; a job that does is merely cancelled.
+        timeout-minutes: 5
         run: |
           case "$RUNNER_OS" in
             Linux) game=game/tumblefire.x86_64 ;;
@@ -273,14 +281,24 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  # Apart from the others, because GitHub does not always have such a machine to spare.
+  try-apple-silicon:
+    name: try (${{ matrix.platform }}, ${{ matrix.os }})
+    needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    strategy:
+      matrix:
+        include:
+          - { platform: macos-universal, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps: *try
+
   image:
     name: server image
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: write
     env:
       IMAGE: ghcr.io/pnrxa/tumblefire-server
     steps:
@@ -300,24 +318,23 @@ jobs:
           docker logs server
           docker stop server
           grep -q "101 Switching Protocols" answer.txt
-      - name: Push it
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAGS: ${{ needs.plan.outputs.image_tags }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in $TAGS; do
-            docker tag "$IMAGE" "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
+      - run: docker save "$IMAGE" | gzip > server-image.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: server-image.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   publish:
-    needs: [plan, build, package, try, image]
-    # `try` counts as cancelled if GitHub had no Mac to spare; only a failure stops a release.
+    needs: [plan, test, build, package, try, try-apple-silicon, image]
+    # The trial on Apple silicon counts as cancelled if there was no machine for it; only a failure
+    # stops a release.
     if: >-
-      ${{ !cancelled() && needs.build.result == 'success' && needs.package.result == 'success' &&
-      needs.image.result == 'success' && needs.try.result != 'failure' }}
+      ${{ !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
+      needs.package.result == 'success' && needs.image.result == 'success' &&
+      needs.try.result == 'success' && needs.try-apple-silicon.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -346,6 +363,35 @@ jobs:
           else
             scripts/release.sh publish --dry-run "v${{ needs.plan.outputs.version }}" release/*
           fi
+
+  # Last, so that `latest` never points to something that was not released.
+  publish-image:
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/pnrxa/tumblefire-server
+      TAGS: ${{ needs.plan.outputs.image_tags }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-image.tar.gz
+          skip-decompress: true
+      - run: docker load --input server-image.tar.gz
+      - name: Push it
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in $TAGS; do
+            docker tag "$IMAGE" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+            echo "- \`$IMAGE:$tag\`" >> "$GITHUB_STEP_SUMMARY"
+          done
 
   # A published release without downloads should not go unexplained.
   failed:

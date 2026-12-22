@@ -67,8 +67,9 @@ The release workflow
    packaged server; plus a screenshot, where the machine's graphics allow it (artifacts
    `screenshot-*`). If GitHub has no Mac for the trial on Apple silicon, the release goes ahead
    without it,
-5. builds the server's container image and shakes hands with it,
-6. **only on a tag**: pushes the image and attaches the files to the release (`scripts/release.sh`).
+5. builds the server's container image and shakes hands with it, and runs the checks of `ci.yml`,
+6. **only on a tag, and if all of that went well**: attaches the files to the release
+   (`scripts/release.sh`), then pushes the image.
 
 Without a tag it is a trial, with a version like `0.0.0-test.g1a2b3c4`. The archives are at the
 bottom of the run's page, for signed-in GitHub users, and the last job prints what it would have

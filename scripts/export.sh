@@ -3,8 +3,8 @@
 # Usage: scripts/export.sh [linux] [windows] [macos]      (default: linux)
 #
 # Needs Godot 4.7 with its export templates, `zip`, `python3`, and the release library of each
-# platform in godot/bin/release/. The one for this machine is built if it is missing; the others
-# have to come from elsewhere (see .github/workflows/release.yml).
+# platform in godot/bin/release/. The one for this machine is built first, unless PREBUILT=1; the
+# others have to come from elsewhere (see .github/workflows/release.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,7 +19,7 @@ case "$(uname -s)" in
   Darwin) host_lib=libtumblefire_client.dylib ;;
   *) host_lib=tumblefire_client.dll ;;
 esac
-[[ -f "godot/bin/release/$host_lib" ]] || scripts/build.sh --release
+[[ -n "${PREBUILT:-}" ]] || scripts/build.sh --release
 # The exporter is an editor, and editors load the debug library; any build of it will do.
 if [[ ! -f "godot/bin/debug/$host_lib" ]]; then
   mkdir -p godot/bin/debug
