@@ -12,6 +12,10 @@ const DOT_INTERVAL: u32 = 20;
 const POISON_TICKS: u32 = crate::ticks(4.0);
 const BURN_TICKS: u32 = crate::ticks(3.0);
 const SLOW_TICKS: u32 = crate::ticks(1.5);
+const MARK_TICKS: u32 = crate::ticks(3.0);
+/// How often somebody's warmth is felt, and how far.
+const AURA_INTERVAL: u32 = 15;
+const AURA_RADIUS: f32 = 4.0;
 /// Time after a stun during which there cannot be another.
 const STUN_IMMUNITY: u32 = crate::ticks(1.5);
 /// How long a reload shield lasts beyond the reload itself.
@@ -69,6 +73,9 @@ pub(super) struct Effects {
     burn: Dot,
     pub slow: f32,
     pub slow_ticks: u32,
+    /// Extra damage share from everybody, for as long.
+    mark: f32,
+    mark_ticks: u32,
     pub stun_ticks: u32,
     stun_immune: u32,
     pub frenzy_ticks: u32,
@@ -98,6 +105,7 @@ impl Effects {
         s.set(StatusFlags::SLOWED, self.slow_ticks > 0);
         s.set(StatusFlags::STUNNED, self.stun_ticks > 0);
         s.set(StatusFlags::SHIELDED, self.shield > 0.0);
+        s.set(StatusFlags::MARKED, self.mark_ticks > 0);
         s
     }
 }
@@ -109,6 +117,7 @@ pub(super) struct Afflictions {
     pub burn: f32,
     pub slow: f32,
     pub stun: f32,
+    pub mark: f32,
 }
 
 impl Afflictions {
@@ -119,10 +128,17 @@ impl Afflictions {
             burn: stats.burn * (damage / 20.0).clamp(0.1, 1.0),
             slow: stats.slow,
             stun: if damage >= 5.0 { stats.stun } else { stats.stun * 0.4 },
+            mark: stats.mark,
         }
     }
     fn scaled(self, k: f32) -> Self {
-        Self { poison: self.poison * k, burn: self.burn * k, slow: self.slow, stun: self.stun * k }
+        Self {
+            poison: self.poison * k,
+            burn: self.burn * k,
+            slow: self.slow,
+            stun: self.stun * k,
+            mark: self.mark,
+        }
     }
 }
 
@@ -163,6 +179,15 @@ impl Sim {
         if kind != DamageKind::SuddenDeath {
             amount *= blob.stats.damage_taken;
         }
+        if matches!(
+            kind,
+            DamageKind::Lava | DamageKind::Saw | DamageKind::Spikes | DamageKind::Laser
+        ) {
+            amount *= blob.stats.hazard_taken;
+        }
+        if blob.effects.mark_ticks > 0 && source.is_some_and(|by| by != id) {
+            amount *= 1.0 + blob.effects.mark;
+        }
         if source == Some(id) && !over_time {
             amount *= SELF_DAMAGE;
         }
@@ -178,8 +203,11 @@ impl Sim {
         if let Some(by) = source.filter(|&by| by != id && direct) {
             blob.last_hit = Some((by, tick));
         }
-        blob.effects.since_hurt = 0;
-        if blob.effects.shield > 0.0 && kind != DamageKind::SuddenDeath {
+        if kind != DamageKind::Toll {
+            blob.effects.since_hurt = 0;
+        }
+        if blob.effects.shield > 0.0 && !matches!(kind, DamageKind::SuddenDeath | DamageKind::Toll)
+        {
             let absorbed = amount.min(blob.effects.shield);
             blob.effects.shield -= absorbed;
             amount -= absorbed;
@@ -265,6 +293,9 @@ impl Sim {
             e.slow = if e.slow_ticks > 0 { e.slow.max(a.slow) } else { a.slow };
             e.slow_ticks = SLOW_TICKS;
         }
+        if a.mark > 0.0 {
+            (e.mark, e.mark_ticks) = (a.mark, MARK_TICKS);
+        }
         if a.stun > 0.0 && e.stun_immune == 0 {
             e.stun_ticks = crate::ticks(a.stun);
             e.stun_immune = e.stun_ticks + STUN_IMMUNITY;
@@ -282,6 +313,7 @@ impl Sim {
         {
             *timer = timer.saturating_sub(1);
         }
+        e.mark_ticks = e.mark_ticks.saturating_sub(1);
         e.shield_ticks = e.shield_ticks.saturating_sub(1);
         if e.shield_ticks == 0 {
             e.shield = 0.0;
@@ -300,6 +332,11 @@ impl Sim {
         }
         let (poison, poisoner) = (e.poison.tick(), e.poison.by);
         let (burn, burner) = (e.burn.tick(), e.burn.by);
+        let aura = blob.stats.aura;
+        if aura > 0.0 && self.tick.is_multiple_of(AURA_INTERVAL) {
+            let pos = self.blob_pos(id).unwrap_or_default();
+            self.care(id, pos, AURA_RADIUS, aura * AURA_INTERVAL as f32 * DT, 0.0);
+        }
         let up = Vec2 { x: 0.0, y: -1.0 };
         for (due, by, kind) in
             [(poison, poisoner, DamageKind::Poison), (burn, burner, DamageKind::Fire)]
@@ -312,13 +349,19 @@ impl Sim {
         }
     }
 
-    /// Pads and portals are good for some.
+    /// Pads, portals and cannons are good for some.
     pub(super) fn treat(&mut self, id: PlayerId) {
         let tick = self.tick;
         let Some(blob) = self.blobs.get_mut(&id) else { return };
-        if blob.stats.travel_heal > 0.0 && tick >= blob.treat_from {
+        let frenzy = blob.stats.travel_frenzy;
+        if blob.stats.travel_heal + frenzy > 0.0 && tick >= blob.treat_from {
             blob.treat_from = tick + TREAT_INTERVAL;
-            let heal = blob.stats.travel_heal;
+            let e = &mut blob.effects;
+            e.frenzy_ticks = e.frenzy_ticks.max(crate::ticks(frenzy));
+            if frenzy > 0.0 && blob.refill() {
+                self.events.push(GameEvent::ReloadFinished { id });
+            }
+            let heal = self.blobs[&id].stats.travel_heal;
             self.heal_blob(id, heal);
         }
     }
@@ -495,6 +538,7 @@ impl Sim {
             radius: e.radius.into(),
             owner: e.owner,
         });
+        self.blast_bricks(&e);
         let area = Ball::new(e.radius);
         let hits: Vec<(Tag, RigidBodyHandle, f32)> = self
             .world

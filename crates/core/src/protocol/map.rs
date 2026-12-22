@@ -21,6 +21,10 @@ pub struct MapDef {
     pub spawns: Vec<Vec2>,
     pub zones: Vec<ZoneDef>,
     pub portals: Vec<PortalDef>,
+    pub cannons: Vec<CannonDef>,
+    pub beams: Vec<BeamDef>,
+    pub magnets: Vec<MagnetDef>,
+    pub plates: Vec<PlateDef>,
 }
 
 /// Palette/background hint.
@@ -39,6 +43,14 @@ pub enum Theme {
     Orbit,
     /// Among the clouds, on a fine day.
     Cloudtop,
+    /// A fairground at night.
+    Carnival,
+    /// Made of sweets.
+    Candy,
+    /// A cave where mushrooms are the lamps.
+    Fungus,
+    /// The floor of a children's room.
+    Playroom,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +93,92 @@ pub struct StaticDef {
     pub belt: f32,
     /// Falls apart after being stood on or shot, and comes back later.
     pub crumble: Option<CrumbleDef>,
+    /// Can be shot to pieces.
+    pub brick: Option<BrickDef>,
+}
+
+/// See [`StaticDef::brick`]. Damage taken comes in [`Snapshot::bricks`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrickDef {
+    /// A plain bullet does 28.
+    pub hp: f32,
+    /// Seconds until it is back, once blobs are out of the way; 0 = never.
+    pub back: f32,
+}
+
+/// A barrel that swallows blobs and loose props and shoots them out again. Everything about it but
+/// its load is a pure function of time since [`MapInstance::started`]. Whoever is inside can leave
+/// early by jumping.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CannonDef {
+    pub pos: Vec2,
+    /// Direction it shoots in, radians.
+    pub facing: f32,
+    /// How far it swings to either side of that, radians. A full swing takes three shots.
+    pub swing: f32,
+    /// Seconds between shots.
+    pub period: f32,
+    /// Starting point within the cycle, 0..1.
+    pub phase: f32,
+    /// Speed of what it shoots, m/s.
+    pub power: f32,
+}
+
+/// A laser between two points that hurts blobs, wears down props, sets off barrels and swallows
+/// bullets. A pure function of time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BeamDef {
+    pub from: Vec2,
+    pub to: Vec2,
+    /// Seconds it is on and off for. Always on if `off` is 0.
+    pub on: f32,
+    pub off: f32,
+    /// Starting point within the cycle, 0..1.
+    pub phase: f32,
+    /// Turns around `from`, rad/s.
+    pub spin: f32,
+    /// Per touch, at most twice a second.
+    pub damage: f32,
+}
+
+/// Draws in blobs, props and bullets nearby, or pushes them away; metal feels it twice. A pure
+/// function of time.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MagnetDef {
+    pub pos: Vec2,
+    /// Nothing happens further away than this.
+    pub radius: f32,
+    /// Acceleration at the centre, m/s^2; half of that at the edge. Negative pushes.
+    pub pull: f32,
+    /// Seconds after which it turns from pulling to pushing and back; 0 = never.
+    pub flip: f32,
+    /// Starting point within the full cycle (twice `flip`), 0..1.
+    pub phase: f32,
+}
+
+/// A button that moves platforms while a blob or prop is on it, or for a while after it was shot.
+/// How far those are comes in [`Snapshot::plates`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlateDef {
+    /// Middle of the button and half its size, like a bounce pad.
+    pub pos: Vec2,
+    pub half: Vec2,
+    pub rot: f32,
+    /// Seconds it stays down after being let go.
+    pub hold: f32,
+    /// Seconds the platforms need for the whole way.
+    pub travel: f32,
+    pub doors: Vec<DoorDef>,
+}
+
+/// A platform moved by a [`PlateDef`]. It cannot do anything else that involves moving or
+/// vanishing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoorDef {
+    /// Index into [`MapDef::statics`].
+    pub piece: u16,
+    /// Where it goes, from where it is.
+    pub offset: Vec2,
 }
 
 /// See [`StaticDef::crumble`]. What state such platforms are in comes in [`Snapshot::crumbles`].
@@ -268,6 +366,88 @@ impl MotionDef {
     }
 }
 
+impl CannonDef {
+    /// Things with their middle this close to `pos` are inside.
+    pub const REACH: f32 = 0.85;
+    /// Direction it points in, `t` seconds after the map started.
+    pub fn facing_at(&self, t: f32) -> f32 {
+        self.facing + self.swing * ((t / self.period + self.phase) / 3.0 * TAU).sin()
+    }
+    /// How soon it will shoot, 0..1.
+    pub fn charge_at(&self, t: f32) -> f32 {
+        (t / self.period + self.phase).rem_euclid(1.0)
+    }
+    /// Whether it shoots in the step that ends at `t`.
+    pub fn fires_at(&self, t: f32) -> bool {
+        self.charge_at(t) < self.charge_at(t - DT)
+    }
+}
+
+/// What a laser is up to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BeamPhase {
+    /// Seconds until it goes on.
+    Off(f32),
+    /// Seconds since it went on.
+    On(f32),
+}
+
+impl BeamDef {
+    /// Half its thickness, m.
+    pub const HALF: f32 = 0.12;
+    /// Seconds for which it shows that it is about to go on.
+    pub const WARNING: f32 = 0.7;
+
+    pub fn phase_at(&self, t: f32) -> BeamPhase {
+        if self.off <= 0.0 {
+            return BeamPhase::On(t);
+        }
+        let cycle = self.on + self.off;
+        let at = (t + self.phase * cycle).rem_euclid(cycle);
+        if at < self.off { BeamPhase::Off(self.off - at) } else { BeamPhase::On(at - self.off) }
+    }
+    pub fn lit(&self, t: f32) -> bool {
+        matches!(self.phase_at(t), BeamPhase::On(_))
+    }
+    /// Its two ends.
+    pub fn ends_at(&self, t: f32) -> (Vec2, Vec2) {
+        (self.from, self.from + (self.to - self.from).rotated(self.spin * t))
+    }
+}
+
+impl MagnetDef {
+    /// Share of `pull` that it has, -1..=1, `t` seconds after the map started.
+    pub fn strength_at(&self, t: f32) -> f32 {
+        if self.flip <= 0.0 {
+            return 1.0;
+        }
+        (((t / self.flip * 0.5 + self.phase) * TAU).sin() * 5.0).clamp(-1.0, 1.0)
+    }
+    /// Acceleration of something at `p`.
+    pub fn accel_at(&self, p: Vec2, t: f32) -> Vec2 {
+        let to = self.pos - p;
+        let d = to.length();
+        if d >= self.radius {
+            return Vec2::ZERO;
+        }
+        // Calm in the very middle, or things would jitter around it.
+        let share = (1.0 - 0.5 * d / self.radius) * (d / 0.5).min(1.0);
+        to.normalize_or(Vec2::ZERO) * (self.pull * self.strength_at(t) * share)
+    }
+}
+
+impl PlateDef {
+    /// [`PlateState::open`] when the platforms are all the way there.
+    pub fn whole(&self) -> u16 {
+        crate::ticks(self.travel).max(1) as u16
+    }
+    /// How far a platform has got, `open` ticks into the way.
+    pub fn shift(&self, door: &DoorDef, open: f32) -> Vec2 {
+        let k = (open / self.whole() as f32).clamp(0.0, 1.0);
+        door.offset * (k * k * (3.0 - 2.0 * k))
+    }
+}
+
 impl MapInstance {
     /// Seconds on the map's motion clock. `tick` may be fractional for interpolated rendering.
     pub fn time_at(&self, tick: f64) -> f32 {
@@ -311,7 +491,7 @@ impl ZoneDef {
 /// What the zones at some place add up to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ambience {
-    /// Acceleration by wind.
+    /// Acceleration by wind and magnets.
     pub push: Vec2,
     /// Factor on gravity.
     pub gravity: f32,
@@ -320,9 +500,17 @@ pub struct Ambience {
 }
 
 impl MapDef {
-    /// The effect of all zones on something of a certain size, `t` seconds after the map started.
+    /// Acceleration by magnets.
+    pub fn magnetism(&self, p: Vec2, t: f32) -> Vec2 {
+        self.magnets.iter().map(|m| m.accel_at(p, t)).fold(Vec2::ZERO, |a, b| a + b)
+    }
+    /// Whether there is anything that [`MapDef::ambience`] has to look at.
+    pub fn calm(&self) -> bool {
+        self.zones.is_empty() && self.magnets.is_empty()
+    }
+    /// The effect of all zones and magnets on something of a certain size, `t` seconds after the map started.
     pub fn ambience(&self, p: Vec2, radius: f32, t: f32) -> Ambience {
-        let mut out = Ambience { push: Vec2::ZERO, gravity: 1.0, water: 0.0 };
+        let mut out = Ambience { push: self.magnetism(p, t), gravity: 1.0, water: 0.0 };
         for z in &self.zones {
             match z.kind {
                 ZoneKind::Wind { .. } if z.contains(p) => out.push += z.wind_at(t),
@@ -361,6 +549,7 @@ impl StaticDef {
             motion: None,
             belt: 0.0,
             crumble: None,
+            brick: None,
         }
     }
     /// Axis-aligned box from its centre and full size.
@@ -389,6 +578,10 @@ impl StaticDef {
     }
     pub fn crumbling(mut self, delay: f32, gone: f32) -> Self {
         self.crumble = Some(CrumbleDef { delay, gone });
+        self
+    }
+    pub fn brick(mut self, hp: f32, back: f32) -> Self {
+        self.brick = Some(BrickDef { hp, back });
         self
     }
 }

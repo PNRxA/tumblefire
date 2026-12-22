@@ -124,6 +124,11 @@ pub fn sign(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color)
             pen.round(Rect2::new(p(-0.1, -0.5), v2(1.0, 1.0) * s), s * 0.15, color);
             icons::glyph(pen, "drop", c, s * 0.42, hole, color);
         }
+        "wire" => {
+            pen.path(&[p(-0.6, 0.55), p(-0.6, -0.1), p(0.6, 0.1), p(0.6, -0.55)], w, color);
+            pen.circle(p(-0.6, 0.6), s * 0.32, color);
+            pen.circle(p(0.6, -0.6), s * 0.32, color);
+        }
         "fit" => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0f32)] {
                 pen.path(

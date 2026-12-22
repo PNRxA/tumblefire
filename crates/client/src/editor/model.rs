@@ -21,6 +21,11 @@ pub enum Item {
     Zone(usize),
     /// Portal, and which of its two ends.
     End(usize, usize),
+    Cannon(usize),
+    Beam(usize),
+    Magnet(usize),
+    /// A button.
+    Plate(usize),
 }
 
 pub type Selection = BTreeSet<Item>;
@@ -31,6 +36,8 @@ pub const MIN_SIZE: f32 = 0.2;
 const SAME: f32 = 0.06;
 /// Radius of a blob.
 pub const BLOB: f32 = 0.5;
+/// Of a magnet itself, as opposed to its reach.
+const MAGNET: f32 = 0.6;
 
 /// What an error report is about. Nothing for the map as a whole.
 pub fn items_of(part: MapPart) -> Selection {
@@ -44,6 +51,10 @@ pub fn items_of(part: MapPart) -> Selection {
         MapPart::Spawn(i) => [Item::Spawn(i)].into(),
         MapPart::Zone(i) => [Item::Zone(i)].into(),
         MapPart::Portal(i) => [Item::End(i, 0), Item::End(i, 1)].into(),
+        MapPart::Cannon(i) => [Item::Cannon(i)].into(),
+        MapPart::Beam(i) => [Item::Beam(i)].into(),
+        MapPart::Magnet(i) => [Item::Magnet(i)].into(),
+        MapPart::Plate(i) => [Item::Plate(i)].into(),
     }
 }
 
@@ -56,6 +67,10 @@ pub fn all(map: &MapDef) -> Vec<Item> {
     out.extend((0..map.props.len()).map(Item::Prop));
     out.extend((0..map.bounce_pads.len()).map(Item::Pad));
     out.extend((0..map.portals.len()).flat_map(|i| [Item::End(i, 0), Item::End(i, 1)]));
+    out.extend((0..map.cannons.len()).map(Item::Cannon));
+    out.extend((0..map.beams.len()).map(Item::Beam));
+    out.extend((0..map.magnets.len()).map(Item::Magnet));
+    out.extend((0..map.plates.len()).map(Item::Plate));
     out.extend((0..map.joints.len()).map(Item::Joint));
     out.extend((0..map.spawns.len()).map(Item::Spawn));
     out
@@ -71,6 +86,10 @@ pub fn exists(map: &MapDef, item: Item) -> bool {
         Item::Spawn(i) => i < map.spawns.len(),
         Item::Zone(i) => i < map.zones.len(),
         Item::End(i, end) => i < map.portals.len() && end < 2,
+        Item::Cannon(i) => i < map.cannons.len(),
+        Item::Beam(i) => i < map.beams.len(),
+        Item::Magnet(i) => i < map.magnets.len(),
+        Item::Plate(i) => i < map.plates.len(),
     }
 }
 
@@ -116,6 +135,31 @@ pub fn pose(map: &MapDef, item: Item) -> (Vec2, f32) {
         Item::Spawn(i) => (map.spawns[i], 0.0),
         Item::Zone(i) => (map.zones[i].pos, 0.0),
         Item::End(i, end) => (map.portals[i].ends[end].pos, map.portals[i].ends[end].facing),
+        Item::Cannon(i) => (map.cannons[i].pos, map.cannons[i].facing),
+        Item::Beam(i) => {
+            let b = &map.beams[i];
+            (b.from.lerp(b.to, 0.5), (b.to - b.from).angle())
+        }
+        Item::Magnet(i) => (map.magnets[i].pos, 0.0),
+        Item::Plate(i) => (map.plates[i].pos, map.plates[i].rot),
+    }
+}
+
+/// The button that moves a platform, and which of its platforms that is.
+pub fn door_of(map: &MapDef, platform: usize) -> Option<(usize, usize)> {
+    map.plates
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| Some((i, p.doors.iter().position(|d| d.piece as usize == platform)?)))
+}
+
+/// Gives platforms the time they need to get where they are to go.
+fn fit_travel(map: &mut MapDef) {
+    for p in &mut map.plates {
+        let far = p.doors.iter().map(|d| d.offset.length()).fold(0.0, f32::max);
+        // A little more, for rounding.
+        let least = (far * 1.5 / limits::DOOR_SPEED * 1.001).min(*limits::PLATE_TRAVEL.end());
+        p.travel = p.travel.max(least);
     }
 }
 
@@ -158,6 +202,13 @@ pub fn half_size(map: &MapDef, item: Item) -> Vec2 {
         Item::Joint(_) => vec2(0.0, 0.0),
         // Its opening is across the direction it faces.
         Item::End(i, _) => vec2(0.25, map.portals[i].half),
+        Item::Cannon(_) => vec2(CannonDef::REACH, CannonDef::REACH),
+        Item::Beam(i) => {
+            let b = &map.beams[i];
+            vec2(b.from.distance(b.to) / 2.0, BeamDef::HALF)
+        }
+        Item::Magnet(_) => vec2(MAGNET, MAGNET),
+        Item::Plate(i) => map.plates[i].half,
         _ => shape(map, item).map_or(Vec2::ZERO, |s| of(&shape_points(s))),
     }
 }
@@ -171,7 +222,11 @@ pub fn outline(map: &MapDef, item: Item) -> Vec<Vec2> {
             return vec![a, b];
         }
         Item::Spawn(_) => shape_points(&Shape::Ball { radius: BLOB }),
-        Item::Pad(_) | Item::Zone(_) | Item::End(..) => corners(half_size(map, item)),
+        Item::Cannon(_) => shape_points(&Shape::Ball { radius: CannonDef::REACH }),
+        Item::Magnet(_) => shape_points(&Shape::Ball { radius: MAGNET }),
+        Item::Pad(_) | Item::Zone(_) | Item::End(..) | Item::Beam(_) | Item::Plate(_) => {
+            corners(half_size(map, item))
+        }
         _ => shape(map, item).map(shape_points).unwrap_or_default(),
     };
     local.into_iter().map(|p| pos + p.rotated(rot)).collect()
@@ -254,7 +309,9 @@ pub fn hit(map: &MapDef, p: Vec2, reach: f32) -> Vec<Item> {
             }
             _ if !contains(&points, p) && near() > reach * 0.6 => continue,
             Item::Spawn(_) | Item::End(..) => (1, size),
-            Item::Prop(_) | Item::Pad(_) => (2, size),
+            Item::Plate(_) => (1, size),
+            Item::Prop(_) | Item::Pad(_) | Item::Cannon(_) | Item::Magnet(_) => (2, size),
+            Item::Beam(_) => (3, size),
             Item::Hazard(_) | Item::Static(_) => (4, size),
         };
         found.push((rank, size, item));
@@ -371,6 +428,12 @@ fn transform(map: &mut MapDef, items: &Selection, to: impl Fn(Vec2) -> Vec2, tur
     for &item in items {
         match item {
             Item::Static(i) => {
+                if let Some((p, d)) = door_of(map, i)
+                    && several
+                {
+                    let offset = &mut map.plates[p].doors[d].offset;
+                    *offset = offset.rotated(turn);
+                }
                 let s = &mut map.statics[i];
                 (s.pos, s.rot) = (to(s.pos), wrap(s.rot + turn));
                 travel(&mut s.motion);
@@ -394,6 +457,19 @@ fn transform(map: &mut MapDef, items: &Selection, to: impl Fn(Vec2) -> Vec2, tur
             Item::End(i, end) => {
                 let e = &mut map.portals[i].ends[end];
                 (e.pos, e.facing) = (to(e.pos), wrap(e.facing + turn));
+            }
+            Item::Cannon(i) => {
+                let c = &mut map.cannons[i];
+                (c.pos, c.facing) = (to(c.pos), wrap(c.facing + turn));
+            }
+            Item::Beam(i) => {
+                let b = &mut map.beams[i];
+                (b.from, b.to) = (to(b.from), to(b.to));
+            }
+            Item::Magnet(i) => map.magnets[i].pos = to(map.magnets[i].pos),
+            Item::Plate(i) => {
+                let p = &mut map.plates[i];
+                (p.pos, p.rot) = (to(p.pos), wrap(p.rot + turn));
             }
             Item::Joint(i) => {
                 // Where it is fixed to the world; what is fixed to props moves with those.
@@ -488,16 +564,15 @@ pub fn settle(before: &MapDef, map: &mut MapDef, done: &Selection) {
 
 // ---------------------------------------------------------------- taking apart and putting together
 
-/// Removes items, and joints that lose what they hold.
+/// Removes items, and joints that lose what they hold. Buttons lose platforms that are gone.
 pub fn remove(map: &mut MapDef, items: &Selection) {
-    let mut place = BTreeMap::new();
-    let mut kept = 0u16;
-    for i in 0..map.props.len() {
-        if !items.contains(&Item::Prop(i)) {
-            place.insert(i as u16, kept);
-            kept += 1;
-        }
-    }
+    // Where in their list those that stay end up.
+    let places = |n: usize, item: fn(usize) -> Item| -> BTreeMap<u16, u16> {
+        let left = (0..n).filter(|&i| !items.contains(&item(i)));
+        left.enumerate().map(|(new, old)| (old as u16, new as u16)).collect()
+    };
+    let place = places(map.props.len(), Item::Prop);
+    let floors = places(map.statics.len(), Item::Static);
     fn sift<T>(list: &mut Vec<T>, keep: impl Fn(usize) -> bool) {
         let mut i = 0;
         list.retain(|_| {
@@ -519,10 +594,17 @@ pub fn remove(map: &mut MapDef, items: &Selection) {
     sift(&mut map.spawns, |i| !items.contains(&Item::Spawn(i)));
     sift(&mut map.zones, |i| !items.contains(&Item::Zone(i)));
     sift(&mut map.portals, |i| (0..2).all(|end| !items.contains(&Item::End(i, end))));
+    sift(&mut map.cannons, |i| !items.contains(&Item::Cannon(i)));
+    sift(&mut map.beams, |i| !items.contains(&Item::Beam(i)));
+    sift(&mut map.magnets, |i| !items.contains(&Item::Magnet(i)));
+    sift(&mut map.plates, |i| !items.contains(&Item::Plate(i)));
+    for p in &mut map.plates {
+        p.doors.retain_mut(|d| floors.get(&d.piece).map(|&new| d.piece = new).is_some());
+    }
 }
 
 /// A map of only these items, with the joints between them (and to the world). Half a portal
-/// brings the other half along.
+/// brings the other half along; buttons keep those of their platforms that are in it.
 pub fn extract(map: &MapDef, items: &Selection) -> MapDef {
     let has = |item: Item| items.contains(&item);
     let mut out = MapDef { theme: map.theme, half_size: map.half_size, ..Default::default() };
@@ -550,6 +632,16 @@ pub fn extract(map: &MapDef, items: &Selection) -> MapDef {
     out.spawns = picked(&map.spawns, |i| has(Item::Spawn(i)));
     out.zones = picked(&map.zones, |i| has(Item::Zone(i)));
     out.portals = picked(&map.portals, |i| has(Item::End(i, 0)) || has(Item::End(i, 1)));
+    out.cannons = picked(&map.cannons, |i| has(Item::Cannon(i)));
+    out.beams = picked(&map.beams, |i| has(Item::Beam(i)));
+    out.magnets = picked(&map.magnets, |i| has(Item::Magnet(i)));
+    out.plates = picked(&map.plates, |i| has(Item::Plate(i)));
+    let chosen = (0..map.statics.len()).filter(|&i| has(Item::Static(i)));
+    let floors: BTreeMap<u16, u16> =
+        chosen.enumerate().map(|(new, old)| (old as u16, new as u16)).collect();
+    for p in &mut out.plates {
+        p.doors.retain_mut(|d| floors.get(&d.piece).map(|&new| d.piece = new).is_some());
+    }
     out
 }
 
@@ -562,6 +654,7 @@ pub fn is_empty(map: &MapDef) -> bool {
 pub fn insert(map: &mut MapDef, part: &MapDef) -> Selection {
     let mut out = Selection::new();
     let first = map.props.len() as u16;
+    let first_floor = map.statics.len() as u16;
     out.extend((0..part.statics.len()).map(|i| Item::Static(map.statics.len() + i)));
     out.extend((0..part.props.len()).map(|i| Item::Prop(map.props.len() + i)));
     out.extend((0..part.bounce_pads.len()).map(|i| Item::Pad(map.bounce_pads.len() + i)));
@@ -571,6 +664,10 @@ pub fn insert(map: &mut MapDef, part: &MapDef) -> Selection {
     for i in 0..part.portals.len() {
         out.extend([0, 1].map(|end| Item::End(map.portals.len() + i, end)));
     }
+    out.extend((0..part.cannons.len()).map(|i| Item::Cannon(map.cannons.len() + i)));
+    out.extend((0..part.beams.len()).map(|i| Item::Beam(map.beams.len() + i)));
+    out.extend((0..part.magnets.len()).map(|i| Item::Magnet(map.magnets.len() + i)));
+    out.extend((0..part.plates.len()).map(|i| Item::Plate(map.plates.len() + i)));
     let shift = |body: BodyRef| match body {
         BodyRef::World => body,
         BodyRef::Prop(p) => BodyRef::Prop(p + first),
@@ -583,6 +680,13 @@ pub fn insert(map: &mut MapDef, part: &MapDef) -> Selection {
     map.spawns.extend_from_slice(&part.spawns);
     map.zones.extend_from_slice(&part.zones);
     map.portals.extend_from_slice(&part.portals);
+    map.cannons.extend_from_slice(&part.cannons);
+    map.beams.extend_from_slice(&part.beams);
+    map.magnets.extend_from_slice(&part.magnets);
+    map.plates.extend(part.plates.iter().map(|p| {
+        let door = |d: &DoorDef| DoorDef { piece: d.piece + first_floor, ..*d };
+        PlateDef { doors: p.doors.iter().map(door).collect(), ..p.clone() }
+    }));
     out
 }
 
@@ -648,6 +752,17 @@ pub fn mirrored(map: &MapDef) -> MapDef {
     }
     for e in m.portals.iter_mut().flat_map(|p| &mut p.ends) {
         (e.pos, e.facing) = (flip(e.pos), wrap(PI - e.facing));
+    }
+    for c in &mut m.cannons {
+        (c.pos, c.facing) = (flip(c.pos), wrap(PI - c.facing));
+    }
+    for b in &mut m.beams {
+        (b.from, b.to, b.spin) = (flip(b.from), flip(b.to), -b.spin);
+    }
+    m.magnets.iter_mut().for_each(|x| x.pos = flip(x.pos));
+    for p in &mut m.plates {
+        (p.pos, p.rot) = (flip(p.pos), -p.rot);
+        p.doors.iter_mut().for_each(|d| d.offset = flip(d.offset));
     }
     m
 }
@@ -764,6 +879,42 @@ pub fn twin(map: &MapDef, flipped: &MapDef, item: Item) -> Option<Item> {
                 }
             }
         }
+        Item::Cannon(_) => {
+            for (k, o) in map.cannons.iter().enumerate().filter(|(k, _)| near(Item::Cannon(*k))) {
+                let gap = angle_gap(o.facing, rot, TAU);
+                if gap < SAME {
+                    offer(Item::Cannon(k), gap);
+                }
+            }
+        }
+        Item::Beam(i) => {
+            let b = &flipped.beams[i];
+            // It matters which end it turns around, if it does.
+            let every = if b.spin == 0.0 { PI } else { TAU };
+            for (k, o) in map.beams.iter().enumerate().filter(|(k, _)| near(Item::Beam(*k))) {
+                let gap = angle_gap((o.to - o.from).angle(), rot, every);
+                let same = (o.from.distance(o.to) - b.from.distance(b.to)).abs() < SAME;
+                if same && gap < SAME {
+                    offer(Item::Beam(k), gap);
+                }
+            }
+        }
+        Item::Magnet(i) => {
+            let m = &flipped.magnets[i];
+            for (k, o) in map.magnets.iter().enumerate().filter(|(k, _)| near(Item::Magnet(*k))) {
+                if (o.radius - m.radius).abs() < SAME {
+                    offer(Item::Magnet(k), 0.0);
+                }
+            }
+        }
+        Item::Plate(i) => {
+            for (k, o) in map.plates.iter().enumerate().filter(|(k, _)| near(Item::Plate(*k))) {
+                let gap = angle_gap(o.rot, rot, PI);
+                if o.half.distance(flipped.plates[i].half) < SAME && gap < SAME {
+                    offer(Item::Plate(k), gap);
+                }
+            }
+        }
     }
     best.map(|b| b.1)
 }
@@ -782,6 +933,14 @@ fn reflect(map: &mut MapDef, from: Item, to: Item) {
             map.portals[k].ends[b] = flipped.portals[0].ends[a];
             map.portals[k].half = flipped.portals[0].half;
         }
+        (Item::Cannon(_), Item::Cannon(k)) => map.cannons[k] = flipped.cannons[0],
+        (Item::Beam(_), Item::Beam(k)) => map.beams[k] = flipped.beams[0],
+        (Item::Magnet(_), Item::Magnet(k)) => map.magnets[k] = flipped.magnets[0],
+        // It keeps its own platforms; see `reflect_doors`.
+        (Item::Plate(_), Item::Plate(k)) => {
+            let doors = std::mem::take(&mut map.plates[k].doors);
+            map.plates[k] = PlateDef { doors, ..flipped.plates[0].clone() };
+        }
         (Item::Joint(i), Item::Joint(k)) => {
             let mut new = map.joints[i];
             flip_joint(&mut new);
@@ -789,6 +948,24 @@ fn reflect(map: &mut MapDef, from: Item, to: Item) {
             map.joints[k] = JointDef { a: old.a, b: old.b, ..new };
         }
         _ => {}
+    }
+}
+
+/// Where platforms go to that have changed that: their mirror images do likewise.
+fn reflect_doors(base: &MapDef, flipped: &MapDef, map: &mut MapDef) {
+    for i in 0..base.statics.len() {
+        let (Some((p, d)), Some(Item::Static(t))) =
+            (door_of(base, i), twin(base, flipped, Item::Static(i)))
+        else {
+            continue;
+        };
+        let Some((q, e)) = door_of(base, t).filter(|_| t != i) else { continue };
+        let door = |plate: usize, door: usize| map.plates.get(plate)?.doors.get(door).copied();
+        let (Some(new), Some(other)) = (door(p, d), door(q, e)) else { continue };
+        let old = (base.plates[p].doors[d], base.plates[q].doors[e]);
+        if new.piece == old.0.piece && new.offset != old.0.offset && other == old.1 {
+            map.plates[q].doors[e].offset = flip(new.offset);
+        }
     }
 }
 
@@ -818,6 +995,14 @@ fn centre(map: &mut MapDef, item: Item) {
         Item::Spawn(i) => map.spawns[i].x = 0.0,
         Item::Zone(i) => map.zones[i].pos.x = 0.0,
         Item::End(i, end) => map.portals[i].ends[end].pos.x = 0.0,
+        Item::Cannon(i) => map.cannons[i].pos.x = 0.0,
+        Item::Beam(i) => {
+            let b = &mut map.beams[i];
+            let x = (b.from.x + b.to.x) / 2.0;
+            (b.from.x, b.to.x) = (b.from.x - x, b.to.x - x);
+        }
+        Item::Magnet(i) => map.magnets[i].pos.x = 0.0,
+        Item::Plate(i) => map.plates[i].pos.x = 0.0,
         Item::Joint(_) => {}
     }
 }
@@ -858,6 +1043,10 @@ pub fn edit(
     for &(from, to) in &pairs {
         reflect(&mut map, from, to);
     }
+    if mirror {
+        reflect_doors(base, &mirrored(base), &mut map);
+    }
+    fit_travel(&mut map);
     // Joints that moved with their props are fine; with new values of their own, too.
     let mut done = ride_along(base, &chosen);
     let images = |s: &Selection| -> Vec<Item> {
@@ -906,6 +1095,16 @@ pub fn make_symmetric(map: &MapDef, left: bool) -> MapDef {
         let mut group = whole(map, item);
         if let Item::End(i, _) = item {
             group = [Item::End(i, 0), Item::End(i, 1)].into();
+        }
+        // So do buttons and what they move.
+        let button = match item {
+            Item::Plate(i) => Some(i),
+            Item::Static(i) => door_of(map, i).map(|d| d.0),
+            _ => None,
+        };
+        if let Some(p) = button {
+            group = map.plates[p].doors.iter().map(|d| Item::Static(d.piece as usize)).collect();
+            group.insert(Item::Plate(p));
         }
         seen.extend(group.iter().copied());
         let x: f32 =
@@ -1035,6 +1234,10 @@ pub fn sanitize(map: &mut MapDef) {
     map.spawns.truncate(limits::MAX_SPAWNS * 2);
     map.zones.truncate(limits::ZONES * 2);
     map.portals.truncate(limits::PORTALS * 2);
+    map.cannons.truncate(limits::CANNONS * 2);
+    map.beams.truncate(limits::BEAMS * 2);
+    map.magnets.truncate(limits::MAGNETS * 2);
+    map.plates.truncate(limits::PLATES * 2);
     for s in &mut map.statics {
         point(&mut s.pos, FAR);
         num(&mut s.rot, -100.0, 100.0);
@@ -1042,6 +1245,10 @@ pub fn sanitize(map: &mut MapDef) {
         if let Some(c) = &mut s.crumble {
             num(&mut c.delay, *limits::CRUMBLE_DELAY.start(), *limits::CRUMBLE_DELAY.end());
             num(&mut c.gone, *limits::CRUMBLE_GONE.start(), *limits::CRUMBLE_GONE.end());
+        }
+        if let Some(b) = &mut s.brick {
+            num(&mut b.hp, *limits::BRICK_HP.start(), *limits::BRICK_HP.end());
+            num(&mut b.back, 0.0, *limits::BRICK_BACK.end());
         }
         fix_shape(&mut s.shape);
         fix_motion(&mut s.motion);
@@ -1113,5 +1320,43 @@ pub fn sanitize(map: &mut MapDef) {
             point(&mut e.pos, FAR);
             num(&mut e.facing, -100.0, 100.0);
         }
+    }
+    let range = |v: &mut f32, r: std::ops::RangeInclusive<f32>| num(v, *r.start(), *r.end());
+    for c in &mut map.cannons {
+        point(&mut c.pos, FAR);
+        num(&mut c.facing, -100.0, 100.0);
+        range(&mut c.swing, limits::CANNON_SWING);
+        range(&mut c.period, limits::CANNON_PERIOD);
+        num(&mut c.phase, 0.0, 1.0);
+        range(&mut c.power, limits::CANNON_POWER);
+    }
+    for b in &mut map.beams {
+        point(&mut b.from, FAR);
+        point(&mut b.to, FAR);
+        range(&mut b.on, limits::BEAM_ON);
+        num(&mut b.off, 0.0, *limits::BEAM_OFF.end());
+        num(&mut b.phase, 0.0, 1.0);
+        num(&mut b.spin, -limits::BEAM_SPIN, limits::BEAM_SPIN);
+        range(&mut b.damage, limits::BEAM_DAMAGE);
+    }
+    for m in &mut map.magnets {
+        point(&mut m.pos, FAR);
+        range(&mut m.radius, limits::MAGNET_RADIUS);
+        num(&mut m.pull, -*limits::MAGNET_PULL.end(), *limits::MAGNET_PULL.end());
+        num(&mut m.flip, 0.0, *limits::MAGNET_FLIP.end());
+        num(&mut m.phase, 0.0, 1.0);
+    }
+    let platforms = map.statics.len();
+    let mut taken = BTreeSet::new();
+    for p in &mut map.plates {
+        point(&mut p.pos, FAR);
+        num(&mut p.half.x, 0.05, 3.0);
+        num(&mut p.half.y, 0.05, 3.0);
+        num(&mut p.rot, -100.0, 100.0);
+        range(&mut p.hold, limits::PLATE_HOLD);
+        range(&mut p.travel, limits::PLATE_TRAVEL);
+        // A platform obeys one button only.
+        p.doors.retain(|d| (d.piece as usize) < platforms && taken.insert(d.piece));
+        p.doors.iter_mut().for_each(|d| point(&mut d.offset, 64.0));
     }
 }

@@ -570,7 +570,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
             if desk.typing != Some(Typing::Code) {
                 pen.round(field, 18.0, rgb(INK));
                 pen.round_line(field, 18.0, 4.0, rgb(PANEL_HI));
-                pen.text("TFM1-…", field.position + v2(24.0, 31.0), body(24.0, rgb(GREY)).left());
+                pen.text("TFM2-…", field.position + v2(24.0, 31.0), body(24.0, rgb(GREY)).left());
                 if act.clicked {
                     desk.ask(Typing::Code, field, String::new(), 40_000, 22);
                 }

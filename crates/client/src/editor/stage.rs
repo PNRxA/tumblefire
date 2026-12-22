@@ -124,6 +124,10 @@ impl Stage {
                 for m in motions.chain(map.hazards.iter_mut().map(|h| &mut h.motion)).flatten() {
                     m.phase = 0.0;
                 }
+                map.cannons.iter_mut().for_each(|c| c.phase = 0.0);
+                // Full on, like the magnets.
+                map.beams.iter_mut().for_each(|b| b.off = 0.0);
+                map.magnets.iter_mut().for_each(|m| (m.flip, m.phase) = (0.0, 0.0));
             }
             self.view = edit::view_of(map);
         }
@@ -173,6 +177,8 @@ impl Run {
             present: tick,
             props: props.collect(),
             crumbles: self.sim.crumble_states(),
+            plates: self.sim.plate_states(),
+            bricks: self.sim.brick_states(),
             ..Default::default()
         }
     }

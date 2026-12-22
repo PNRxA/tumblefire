@@ -2,7 +2,7 @@
 //! something the interface shows (cards, banners, people coming and going) are played there.
 
 use crate::audio::{Audio, Music};
-use crate::view::{Frame, View};
+use crate::view::{Frame, PlayerView, View};
 use std::collections::{BTreeMap, BTreeSet};
 use tumblefire_core::protocol::*;
 use tumblefire_core::stats::Stats;
@@ -29,6 +29,10 @@ pub struct Cues {
     phase: Option<Phase>,
     /// Who is in the water.
     wet: BTreeSet<PlayerId>,
+    /// What each blob was in or on a moment ago.
+    around: BTreeMap<PlayerId, Around>,
+    /// The map's lasers (0 off, 1 about to go on, 2 on) and magnets (which way they work).
+    machines: (Vec<u8>, Vec<bool>),
     ready_said: bool,
     /// Knock-outs waiting to see whether more follow.
     knockouts: Option<Knockouts>,
@@ -46,6 +50,16 @@ pub struct Cues {
     later: Option<(f64, &'static str, u8)>,
     /// When the bomb last ticked.
     tick: Option<f64>,
+}
+
+/// What there is to hear about where somebody is.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Around {
+    wind: bool,
+    /// Weight is not what it used to be.
+    light: bool,
+    belt: bool,
+    cannon: bool,
 }
 
 struct Knockouts {
@@ -146,6 +160,8 @@ impl Cues {
                 (StatusFlags::BURNING, "status_burn"),
                 (StatusFlags::SLOWED, "status_freeze"),
                 (StatusFlags::REGENERATING, "status_heal"),
+                (StatusFlags::MARKED, "note_slap"),
+                (StatusFlags::SHIELDED, "shield_up"),
             ] {
                 if new.contains(flag) {
                     audio.play(id, Some(p.pos));
@@ -160,14 +176,10 @@ impl Cues {
                     self.wet.insert(p.state.id);
                 }
                 let gain = 0.5 + p.vel.length() * 0.05;
-                audio.play_with(
-                    "blob_land",
-                    Some(p.pos),
-                    gain.min(1.2),
-                    if was { 1.6 } else { 0.6 },
-                );
-                audio.play_with("bullet_fizzle", Some(p.pos), gain.min(1.0), 0.6);
+                let pitch = if was { 1.25 } else { 1.0 };
+                audio.play_with("water_splash", Some(p.pos), gain.min(1.2), pitch);
             }
+            self.listen_around(audio, view, frame, p);
             if view.is_local(p.state.id) {
                 if !p.state.pulse_cooldown.is_zero() {
                     self.pulse_waiting.insert(p.state.id);
@@ -177,6 +189,7 @@ impl Cues {
             }
         }
         self.tick_bomb(audio, view, frame);
+        self.watch_machines(audio, view, frame);
         if let (Phase::Countdown, Some(ticks)) = (view.phase.phase, view.phase.ticks_left) {
             let second = (ticks as u32).div_ceil(TICK_RATE);
             if second != self.beep && (1..=3).contains(&second) {
@@ -207,6 +220,75 @@ impl Cues {
         let hurry = (1.0 - left as f32 / 8.0).clamp(0.0, 1.0);
         let gain = if view.is_local(id) { 0.9 } else { 0.45 } + 0.3 * hurry;
         audio.play_with("countdown_beep", at, gain, 1.5 + 0.7 * hurry);
+    }
+
+    /// Winds, odd gravity, belts and cannons are heard when somebody gets into them.
+    fn listen_around(&mut self, audio: &mut Audio, view: &View, frame: &Frame, p: &PlayerView) {
+        let def = &view.map.def;
+        let clock = view.map.time_at(frame.present);
+        let inside = |z: &&ZoneDef| {
+            let d = p.pos - z.pos;
+            d.x.abs() < z.half.x && d.y.abs() < z.half.y
+        };
+        let radius = p.state.radius.get();
+        let feet = p.pos + Vec2 { x: 0.0, y: radius };
+        let on = |s: &&StaticDef| {
+            let Shape::Box { half } = s.shape else { return false };
+            let d = feet - s.pos;
+            s.belt != 0.0 && d.x.abs() < half.x + 0.2 && (d.y + half.y).abs() < 0.2
+        };
+        let zones = || def.zones.iter().filter(inside);
+        let now = Around {
+            wind: zones().any(|z| z.wind_at(clock).length() > 6.0),
+            light: zones().any(|z| matches!(z.kind, ZoneKind::Gravity { .. })),
+            belt: p.state.flags.contains(PlayerFlags::GROUNDED)
+                && def.statics.iter().any(|s| on(&s)),
+            cannon: def.cannons.iter().any(|c| c.pos.distance(p.pos) < 0.12),
+        };
+        let id = p.state.id;
+        let was = self.around.insert(id, now).unwrap_or_default();
+        let gain = if view.is_local(id) { 1.0 } else { 0.5 };
+        for (is, was, sound, every) in [
+            (now.wind, was.wind, "wind_gust", 1.5),
+            (now.light, was.light, "gravity_warp", 1.5),
+            (now.belt, was.belt, "belt_rattle", 0.9),
+            (now.cannon, was.cannon, "cannon_load", 0.5),
+        ] {
+            if is && !was && self.now(sound, id, every) {
+                audio.play_with(sound, Some(p.pos), gain, 1.0);
+            }
+        }
+    }
+
+    /// Lasers and magnets follow a timetable instead of sending events.
+    fn watch_machines(&mut self, audio: &mut Audio, view: &View, frame: &Frame) {
+        let def = &view.map.def;
+        let clock = view.map.time_at(frame.present);
+        let beams = def.beams.iter().map(|b| match b.phase_at(clock) {
+            BeamPhase::On(_) => 2,
+            BeamPhase::Off(left) => (left < BeamDef::WARNING) as u8,
+        });
+        let magnets = def.magnets.iter().map(|m| m.strength_at(clock) * m.pull > 0.0);
+        let now: (Vec<u8>, Vec<bool>) = (beams.collect(), magnets.collect());
+        // The first look at a map is no news.
+        if (now.0.len(), now.1.len()) == (self.machines.0.len(), self.machines.1.len()) {
+            for ((b, is), was) in def.beams.iter().zip(&now.0).zip(&self.machines.0) {
+                let (from, to) = b.ends_at(clock);
+                let at = Some(from.lerp(to, 0.5));
+                match (was, is) {
+                    (0, 1) => audio.play("laser_warn", at),
+                    (0 | 1, 2) => audio.play("laser_on", at),
+                    _ => {}
+                }
+            }
+            for ((m, is), was) in def.magnets.iter().zip(&now.1).zip(&self.machines.1) {
+                if is != was {
+                    let pitch = if *is { 0.92 } else { 1.12 };
+                    audio.play_with("magnet_flip", Some(m.pos), 1.0, pitch);
+                }
+            }
+        }
+        self.machines = now;
     }
 
     fn announce(&mut self, audio: &mut Audio) {
@@ -289,10 +371,12 @@ impl Cues {
                     DamageKind::Fire => ("status_burn", 0.5, 1.2, 0.8),
                     DamageKind::Poison => ("status_poison", 0.5, 1.1, 0.8),
                     DamageKind::SuddenDeath => ("lava_burn", 0.8, 0.8, 0.4),
+                    DamageKind::Laser => ("laser_hit", 1.0, 1.0, 0.25),
                     // These already make a noise of their own.
                     DamageKind::Bullet
                     | DamageKind::Explosion
                     | DamageKind::Pulse
+                    | DamageKind::Toll
                     | DamageKind::RingOut => return,
                 };
                 if self.now(sound, id, every) {
@@ -329,7 +413,15 @@ impl Cues {
             // ---- bullets
             &GameEvent::BulletBounced { pos, .. } => audio.play("bullet_bounce", Some(pos.get())),
             &GameEvent::BulletHit { pos, target, .. } => {
+                let brick = |s: &StaticDef| {
+                    let d = (pos.get() - s.pos).rotated(-s.rot);
+                    let near = |half: Vec2| d.x.abs() < half.x + 0.3 && d.y.abs() < half.y + 0.3;
+                    s.brick.is_some() && matches!(s.shape, Shape::Box { half } if near(half))
+                };
                 let (sound, gain, pitch) = match target {
+                    HitTarget::World if view.map.def.statics.iter().any(brick) => {
+                        ("brick_hit", 1.0, 1.0)
+                    }
                     HitTarget::Player(_) => ("bullet_hit_blob", 1.0, 1.0),
                     HitTarget::Prop(id) => {
                         let def = view.prop_defs.get(&id);
@@ -343,7 +435,10 @@ impl Cues {
                         | Theme::Meadow
                         | Theme::Desert
                         | Theme::Lagoon
-                        | Theme::Cloudtop => ("bullet_hit_wood", 0.6, 1.0),
+                        | Theme::Cloudtop
+                        | Theme::Carnival
+                        | Theme::Playroom => ("bullet_hit_wood", 0.6, 1.0),
+                        Theme::Candy | Theme::Fungus => ("bullet_hit_wood", 0.6, 0.75),
                     },
                     HitTarget::Bullet(_) => ("bullet_deflect", 0.6, 1.0),
                 };
@@ -404,27 +499,50 @@ impl Cues {
                 let ends = view.map.def.portals.get(portal as usize).map(|p| &p.ends);
                 let at = ends.and_then(|e| e.get(end as usize)).map(|e| e.pos);
                 let gain = id.map_or(0.45, own);
-                audio.play_with("gun_energy", at, 0.8 * gain, 0.55);
-                audio.play_with("pulse_ready", at, 0.7 * gain, 1.4);
+                audio.play_with("portal_whoosh", at, gain, 1.0);
             }
             &GameEvent::BulletTeleported { to, .. } => {
-                audio.play_with("pulse_ready", Some(to.get()), 0.25, 1.9);
+                audio.play("portal_blip", Some(to.get()));
             }
             &GameEvent::PlatformCrumbling { index } => {
                 let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
-                audio.play_with("wood_impact", at, 0.7, 1.3);
+                audio.play("platform_crack", at);
             }
             &GameEvent::PlatformFell { index } => {
                 let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
                 let cloud = view.map.def.theme == Theme::Cloudtop;
                 let (sound, pitch) =
-                    if cloud { ("bullet_fizzle", 0.5) } else { ("crate_break", 0.8) };
+                    if cloud { ("bullet_fizzle", 0.5) } else { ("platform_fall", 1.0) };
                 audio.play_with(sound, at, 0.8, pitch);
             }
             &GameEvent::PlatformBack { index } => {
                 let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
-                audio.play_with("emote_pop", at, 0.4, 0.8);
+                audio.play("platform_back", at);
             }
+            &GameEvent::CannonFired { cannon, .. } => {
+                let at = view.map.def.cannons.get(cannon as usize).map(|c| c.pos);
+                audio.play("cannon_fire", at);
+            }
+            &GameEvent::PlateSwitched { plate, down } => {
+                let Some(def) = view.map.def.plates.get(plate as usize) else { return };
+                let (gain, pitch) = if down { (1.0, 1.0) } else { (0.6, 1.3) };
+                audio.play_with("button_down", Some(def.pos), gain, pitch);
+                if let Some(s) =
+                    def.doors.first().and_then(|d| view.map.def.statics.get(d.piece as usize))
+                {
+                    audio.play_with("door_slide", Some(s.pos), gain, pitch);
+                }
+            }
+            &GameEvent::BrickBroken { index, .. } => {
+                let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
+                audio.play("brick_break", at);
+            }
+            &GameEvent::BrickBack { index } => {
+                let at = view.map.def.statics.get(index as usize).map(|s| s.pos);
+                audio.play_with("platform_back", at, 0.8, 0.8);
+            }
+            &GameEvent::Arced { to, .. } => audio.play("zap_arc", Some(to.get())),
+            &GameEvent::Slipped { pos, .. } => audio.play("soap_slip", Some(pos.get())),
             // ---- cards
             GameEvent::GadgetPlaced(g) => {
                 let (sound, gain, pitch) = match g.kind {
@@ -441,7 +559,7 @@ impl Cues {
                 }
             }
             &GameEvent::Yanked { to, .. } => {
-                audio.play_with("bullet_bounce", Some(to.get()), 1.3, 0.5);
+                audio.play("rope_zip", Some(to.get()));
             }
             &GameEvent::PropPrimed { id, .. } => {
                 let prop = frame.props.iter().find(|p| p.state.id == id).map(|p| p.pos);

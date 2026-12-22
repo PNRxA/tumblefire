@@ -480,3 +480,27 @@ pub fn ember(ps: &mut Particles, at: Vector2) {
             .forces(40.0, 0.5)
     });
 }
+
+/// A little lightning.
+pub fn arc(ps: &mut Particles, from: Vector2, to: Vector2) {
+    let c = rgb(0xa5c8ff);
+    let way = to - from;
+    let side = v2(-way.y, way.x).normalized_or_zero();
+    let n = (way.length() / 9.0).ceil().max(2.0) as usize;
+    for i in 0..=n {
+        let k = i as f32 / n as f32;
+        let off = ps.rng.range(-13.0, 13.0) * (k * (1.0 - k) * 4.0).min(1.0);
+        let at = from + way * k + side * off;
+        ps.add(Particle::new(Kind::Dot, at).size(6.0, 1.5).life(0.22).color(lighter(c, 0.6)));
+        ps.add(Particle::new(Kind::Glow, at).size(26.0, 8.0).life(0.26).color(fade(c, 0.6)));
+    }
+    sparks(ps, to, 0.0, c, 7);
+}
+
+/// A bullet has slid off somebody.
+pub fn suds(ps: &mut Particles, at: Vector2) {
+    ps.burst(9, |g| {
+        let p = Particle::new(Kind::Bubble, at).vel(g.dir() * g.range(40.0, 170.0));
+        p.size(g.range(5.0, 11.0), 2.0).life(g.range(0.35, 0.8)).color(rgb(0xd8f3ff))
+    });
+}

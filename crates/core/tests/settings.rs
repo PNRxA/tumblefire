@@ -500,3 +500,109 @@ fn elements_have_limits_and_survive_sharing() {
     refuse(MapPart::Map, &|m| m.zones = vec![m.zones[0]; 13]);
     refuse(MapPart::Map, &|m| m.portals = vec![m.portals[0]; 5]);
 }
+
+#[test]
+fn machines_have_limits_and_survive_sharing() {
+    use tumblefire_core::maps::MapPart;
+    let mut good = arena();
+    let first = good.statics.len();
+    let door = first as u16 + 1;
+    good.statics.push(StaticDef::block(-3.0, -1.0, 2.0, 0.4).brick(80.0, 6.0));
+    good.statics.push(StaticDef::block(3.0, -1.0, 2.0, 0.4));
+    good.cannons = vec![CannonDef {
+        pos: vec2(6.0, -3.0),
+        facing: -1.0,
+        swing: 0.5,
+        period: 2.0,
+        phase: 0.5,
+        power: 20.0,
+    }];
+    good.beams = vec![BeamDef {
+        from: vec2(-8.0, -5.0),
+        to: vec2(8.0, -5.0),
+        on: 1.0,
+        off: 2.0,
+        phase: 0.0,
+        spin: 0.5,
+        damage: 25.0,
+    }];
+    good.magnets =
+        vec![MagnetDef { pos: vec2(0.0, -4.0), radius: 3.0, pull: -20.0, flip: 0.0, phase: 0.0 }];
+    good.plates = vec![PlateDef {
+        pos: vec2(0.0, 0.0),
+        half: vec2(0.7, 0.1),
+        rot: 0.0,
+        hold: 2.0,
+        travel: 0.5,
+        doors: vec![DoorDef { piece: door, offset: vec2(0.0, -3.0) }],
+    }];
+    assert_eq!(maps::validate_fully(&good), Ok(()));
+    assert_eq!(maps::decode_share(&maps::encode_share(&good)).as_ref(), Ok(&good));
+
+    let refuse = |part: MapPart, change: &dyn Fn(&mut MapDef)| {
+        let mut map = good.clone();
+        change(&mut map);
+        assert_eq!(maps::validate(&map).expect_err("bad").part, part, "{map:?}");
+        assert!(maps::decode_share(&maps::encode_share(&map)).is_err());
+    };
+    for v in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1e30, -1e30] {
+        refuse(MapPart::Static(first), &|m| m.statics[first].brick.as_mut().unwrap().hp = v);
+        refuse(MapPart::Static(first), &|m| m.statics[first].brick.as_mut().unwrap().back = v);
+        for set in [
+            (|c, v| c.pos.x = v) as fn(&mut CannonDef, f32),
+            |c, v| c.facing = v,
+            |c, v| c.swing = v,
+            |c, v| c.period = v,
+            |c, v| c.phase = v,
+            |c, v| c.power = v,
+        ] {
+            refuse(MapPart::Cannon(0), &|m| set(&mut m.cannons[0], v));
+        }
+        for set in [
+            (|b, v| b.from.x = v) as fn(&mut BeamDef, f32),
+            |b, v| b.to.y = v,
+            |b, v| b.on = v,
+            |b, v| b.off = v,
+            |b, v| b.phase = v,
+            |b, v| b.spin = v,
+            |b, v| b.damage = v,
+        ] {
+            refuse(MapPart::Beam(0), &|m| set(&mut m.beams[0], v));
+        }
+        for set in [
+            (|b, v| b.pos.x = v) as fn(&mut MagnetDef, f32),
+            |b, v| b.radius = v,
+            |b, v| b.pull = v,
+            |b, v| b.flip = v,
+            |b, v| b.phase = v,
+        ] {
+            refuse(MapPart::Magnet(0), &|m| set(&mut m.magnets[0], v));
+        }
+        for set in [
+            (|p, v| p.pos.x = v) as fn(&mut PlateDef, f32),
+            |p, v| p.half.y = v,
+            |p, v| p.rot = v,
+            |p, v| p.hold = v,
+            |p, v| p.travel = v,
+            |p, v| p.doors[0].offset.x = v,
+        ] {
+            refuse(MapPart::Plate(0), &|m| set(&mut m.plates[0], v));
+        }
+    }
+    // Lasers warn before they go on, and are not points.
+    refuse(MapPart::Beam(0), &|m| m.beams[0].off = 0.4);
+    refuse(MapPart::Beam(0), &|m| m.beams[0].to = m.beams[0].from);
+    // Platforms of buttons exist, have nothing else to do, and one master.
+    refuse(MapPart::Plate(0), &|m| m.plates[0].doors.clear());
+    refuse(MapPart::Plate(0), &|m| m.plates[0].doors[0].piece = 99);
+    refuse(MapPart::Plate(0), &|m| m.plates[0].doors[0].piece = first as u16);
+    refuse(MapPart::Plate(0), &|m| m.plates[0].doors = vec![m.plates[0].doors[0]; 2]);
+    refuse(MapPart::Plate(1), &|m| m.plates.push(m.plates[0].clone()));
+    refuse(MapPart::Static(first), &|m| {
+        m.statics[first].crumble = Some(CrumbleDef { delay: 0.5, gone: 3.0 });
+    });
+    refuse(MapPart::Map, &|m| m.cannons = vec![m.cannons[0]; 9]);
+    refuse(MapPart::Map, &|m| m.beams = vec![m.beams[0]; 13]);
+    refuse(MapPart::Map, &|m| m.magnets = vec![m.magnets[0]; 7]);
+    refuse(MapPart::Map, &|m| m.plates = vec![m.plates[0].clone(); 9]);
+}

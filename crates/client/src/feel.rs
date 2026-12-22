@@ -791,7 +791,9 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     }
     let owned = case.cards.iter().map(|n| CARDS.iter().find(|c| c.name == *n).unwrap().id);
     let stats = Stats::from_cards(&owned.collect::<Vec<_>>());
-    let (jumps, all) = bullet_jumps(&played, stats.bullet_speed);
+    // Some get faster and faster on their way; this is as fast as the rules let them become.
+    let fastest = if stats.accelerate > 0.0 { 64.0 } else { stats.bullet_speed };
+    let (jumps, all) = bullet_jumps(&played, fastest);
     if jumps * 25 > all && jumps > 20 {
         out.push(format!("{jumps} jumps in {all} sightings of bullets"));
     }

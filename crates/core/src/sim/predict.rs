@@ -185,6 +185,8 @@ impl Sim {
         self.tick = snapshot.tick;
         self.rewind_statics();
         self.rewind_crumbles(&snapshot.crumbles);
+        self.rewind_plates(&snapshot.plates);
+        self.rewind_bricks(&snapshot.bricks);
         self.rewind_gadgets(&snapshot.gadgets);
         self.rewind_props(snapshot, past, before);
         for p in snapshot.players.iter().filter(|p| p.id != me) {
@@ -196,7 +198,8 @@ impl Sim {
 
         let body = self.embody(me);
         let radius = self.blobs[&me].stats.radius;
-        let down = if self.ambience(state.pos.get(), radius).gravity < 0.0 { -1.0 } else { 1.0 };
+        let gravity = self.felt(me, state.pos.get(), radius).gravity;
+        let down = if gravity < 0.0 { -1.0 } else { 1.0 };
         let body = &mut self.world.bodies[body];
         let mine = past.map(|p| &p.blob);
         let pos = settle_vec(past.map(|p| p.pos()), state.pos.get(), POS_SLACK);

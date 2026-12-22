@@ -8,6 +8,34 @@ use tumblefire_core::protocol::DamageKind;
 /// Keywords found in card icon names (or in card names, as a fallback), most specific first,
 /// mapped to a glyph.
 const WORDS: &[(&str, &str)] = &[
+    ("hug", "hug"),
+    ("umbrella", "umbrella"),
+    ("rope", "rope"),
+    ("campfire", "campfire"),
+    ("envelope", "envelope"),
+    ("plane", "plane"),
+    ("couch", "couch"),
+    ("mullet", "mullet"),
+    ("bee", "bee"),
+    ("cow", "cow"),
+    ("butter", "butter"),
+    ("pocket", "pocket"),
+    ("wreck", "wreck"),
+    ("mask", "mask"),
+    ("foil", "foil"),
+    ("ticket", "ticket"),
+    ("coin", "coin"),
+    ("cart", "cart"),
+    ("drum", "drum"),
+    ("cling", "cling"),
+    ("note", "note"),
+    ("cactus", "cactus"),
+    ("flower", "flower"),
+    ("curtain", "curtain"),
+    ("penguin", "penguin"),
+    ("soap", "soap"),
+    ("ledger", "ledger"),
+    ("shoe", "shoe"),
     ("socks", "socks"),
     ("tree", "tree"),
     ("suitcase", "suitcase"),
@@ -195,6 +223,8 @@ pub fn damage_glyph(kind: DamageKind) -> (&'static str, u32) {
         DamageKind::Spikes => ("saw", 0xdfe6f5),
         DamageKind::RingOut => ("ringout", 0x9fd8ff),
         DamageKind::SuddenDeath => ("skull", 0xff5a6e),
+        DamageKind::Laser => ("bolt", 0xff4a66),
+        DamageKind::Toll => ("cart", 0xff6b6b),
     }
 }
 
@@ -797,6 +827,314 @@ pub fn glyph(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color
                     s * 0.2,
                     color,
                 );
+            }
+        }
+        "hug" => {
+            for x in [-0.4, 0.4] {
+                pen.circle(p(x, -0.5), s * 0.34, color);
+                pen.poly(&around(p(x, 0.75), v2(0.46, 0.85) * s, PI, TAU, 14), color);
+            }
+            pen.line(p(-0.7, 0.3), p(0.55, 0.12), s * 0.13, hole);
+            pen.line(p(0.7, 0.55), p(-0.5, 0.45), s * 0.13, hole);
+        }
+        "umbrella" => {
+            pen.poly(&around(p(0.0, 0.1), v2(0.95, 0.95) * s, PI, TAU, 18), color);
+            for x in [-0.63, 0.0, 0.63] {
+                pen.circle(p(x, 0.12), s * 0.3, hole);
+            }
+            pen.line(p(0.0, 0.0), p(0.0, 0.7), s * 0.13, color);
+            pen.arc(p(-0.18, 0.7), s * 0.18, 0.0, PI, s * 0.13, color);
+        }
+        "rope" => {
+            pen.ring(p(-0.45, 0.35), s * 0.42, s * 0.2, color);
+            pen.path(&[p(-0.15, 0.05), p(0.3, -0.1), p(0.5, -0.6), p(0.95, -0.9)], s * 0.18, color);
+            for i in 0..4 {
+                let a = i as f32 * PI / 2.0 + 0.6;
+                let d = V2::from_angle(a) * s;
+                pen.line(p(-0.45, 0.35) + d * 0.33, p(-0.45, 0.35) + d * 0.53, s * 0.07, hole);
+            }
+        }
+        "campfire" => {
+            let f = [
+                p(0.0, -0.95),
+                p(0.3, -0.4),
+                p(0.5, -0.5),
+                p(0.55, 0.1),
+                p(0.3, 0.45),
+                p(-0.3, 0.45),
+                p(-0.55, 0.1),
+                p(-0.4, -0.35),
+                p(-0.2, -0.45),
+            ];
+            pen.poly(&f, color);
+            pen.poly(&[p(0.0, -0.2), p(0.22, 0.2), p(0.0, 0.4), p(-0.22, 0.2)], hole);
+            pen.line(p(-0.8, 0.5), p(0.8, 0.9), s * 0.2, color);
+            pen.line(p(0.8, 0.5), p(-0.8, 0.9), s * 0.2, color);
+        }
+        "envelope" => {
+            pen.round(Rect2::new(p(-0.95, -0.62), v2(1.9, 1.3) * s), s * 0.14, color);
+            pen.path(&[p(-0.85, -0.5), p(0.0, 0.18), p(0.85, -0.5)], s * 0.11, hole);
+            pen.line(p(0.0, 0.3), p(0.0, 0.6), s * 0.1, hole);
+        }
+        "plane" => {
+            pen.poly(&[p(-0.95, -0.1), p(0.95, -0.85), p(-0.2, 0.25)], color);
+            pen.poly(&[p(0.95, -0.85), p(0.35, 0.85), p(-0.05, 0.3)], color);
+            pen.poly(&[p(-0.35, 0.25), p(-0.1, 0.4), p(-0.35, 0.85)], color);
+        }
+        "couch" => {
+            pen.round(Rect2::new(p(-0.68, -0.6), v2(1.36, 0.8) * s), s * 0.2, color);
+            for x in [-0.98, 0.58] {
+                pen.round(Rect2::new(p(x, -0.15), v2(0.4, 0.8) * s), s * 0.16, color);
+            }
+            pen.fill(Rect2::new(p(-0.6, 0.2), v2(1.2, 0.42) * s), color);
+            pen.line(p(-0.52, 0.14), p(0.52, 0.14), s * 0.09, hole);
+            pen.line(p(0.0, -0.5), p(0.0, 0.08), s * 0.07, hole);
+            for x in [-0.7, 0.7] {
+                pen.line(p(x, 0.6), p(x, 0.84), s * 0.15, color);
+            }
+        }
+        "mullet" => {
+            pen.circle(p(0.15, -0.02), s * 0.62, color);
+            pen.poly(
+                &[p(-0.5, -0.55), p(0.1, -0.5), p(-0.2, 0.5), p(-0.95, 0.95), p(-0.8, 0.1)],
+                color,
+            );
+            pen.poly(&around(p(0.05, -0.3), v2(0.8, 0.62) * s, PI, TAU, 14), color);
+            pen.line(p(-0.12, -0.22), p(0.72, -0.22), s * 0.09, hole);
+            pen.circle(p(0.42, 0.02), s * 0.1, hole);
+            pen.line(p(-0.2, -0.1), p(-0.3, 0.5), s * 0.08, hole);
+        }
+        "bee" => {
+            pen.poly(&around(p(0.0, 0.25), v2(0.75, 0.5) * s, 0.0, TAU, 20), color);
+            for x in [-0.25, 0.1] {
+                pen.line(p(x, -0.12), p(x, 0.62), s * 0.14, hole);
+            }
+            for (x, a) in [(-0.2, -0.3), (0.2, 0.3)] {
+                pen.at(p(x, -0.45), a, V2::ONE, |pen| {
+                    pen.circle(V2::ZERO, s * 0.32, color);
+                });
+            }
+            pen.circle(p(0.48, 0.15), s * 0.08, hole);
+        }
+        "cow" => {
+            pen.poly(&around(p(0.0, 0.0), v2(0.55, 0.72) * s, 0.0, TAU, 20), color);
+            pen.poly(&around(p(0.0, 0.52), v2(0.62, 0.38) * s, 0.0, TAU, 18), color);
+            for x in [-1.0, 1.0] {
+                pen.line(p(x * 0.45, -0.35), p(x * 0.9, -0.2), s * 0.26, color);
+                pen.path(
+                    &[p(x * 0.3, -0.6), p(x * 0.6, -0.72), p(x * 0.62, -0.95)],
+                    s * 0.13,
+                    color,
+                );
+                pen.circle(p(x * 0.24, -0.15), s * 0.1, hole);
+                pen.circle(p(x * 0.22, 0.5), s * 0.09, hole);
+            }
+        }
+        "butter" => {
+            pen.poly(&[p(-0.9, 0.0), p(-0.45, -0.5), p(0.85, -0.5), p(0.5, 0.0)], color);
+            pen.fill(Rect2::new(p(-0.9, 0.08), v2(1.38, 0.5) * s), color);
+            pen.poly(&[p(0.56, 0.02), p(0.92, -0.42), p(0.92, 0.1), p(0.56, 0.58)], color);
+            pen.line(p(-0.95, 0.8), p(0.95, 0.8), s * 0.14, color);
+            pen.line(p(-0.4, 0.12), p(-0.4, 0.56), s * 0.07, hole);
+            pen.line(p(0.05, 0.12), p(0.05, 0.56), s * 0.07, hole);
+        }
+        "pocket" => {
+            let bag = [p(-0.75, -0.6), p(0.75, -0.6), p(0.75, 0.4), p(0.0, 0.95), p(-0.75, 0.4)];
+            pen.poly(&bag, color);
+            pen.line(p(-0.72, -0.3), p(0.72, -0.3), s * 0.1, hole);
+            pen.path(
+                &[p(-0.52, -0.1), p(-0.52, 0.3), p(0.0, 0.66), p(0.52, 0.3), p(0.52, -0.1)],
+                s * 0.07,
+                hole,
+            );
+            bullet(pen, p(0.0, -0.72), s * 0.42, color, hole);
+        }
+        "wreck" => {
+            pen.line(p(0.7, -1.0), p(-0.15, -0.1), s * 0.12, color);
+            pen.circle(p(-0.3, 0.12), s * 0.5, color);
+            pen.arc(p(-0.3, 0.12), s * 0.32, PI, PI * 1.5, s * 0.1, hole);
+            for (x, y) in [(0.45, 0.25), (0.78, 0.62), (0.3, 0.72)] {
+                pen.at(p(x, y), x * 2.0, V2::ONE, |pen| {
+                    pen.fill(Rect2::new(v2(-0.16, -0.12) * s, v2(0.32, 0.24) * s), color);
+                });
+            }
+        }
+        "mask" => {
+            let shell = [
+                p(-0.7, -0.75),
+                p(0.0, -0.95),
+                p(0.7, -0.75),
+                p(0.78, 0.2),
+                p(0.4, 0.85),
+                p(-0.4, 0.85),
+                p(-0.78, 0.2),
+            ];
+            pen.poly(&shell, color);
+            pen.round(Rect2::new(p(-0.52, -0.42), v2(1.04, 0.46) * s), s * 0.08, hole);
+            pen.line(p(-0.3, -0.12), p(-0.05, -0.32), s * 0.08, color);
+            pen.line(p(-0.22, 0.45), p(0.22, 0.45), s * 0.09, hole);
+        }
+        "foil" => {
+            pen.poly(&[p(0.05, -0.98), p(0.62, 0.4), p(-0.62, 0.4)], color);
+            pen.poly(&around(p(0.0, 0.48), v2(0.98, 0.28) * s, 0.0, TAU, 20), color);
+            pen.path(&[p(0.0, -0.5), p(-0.16, -0.05), p(0.1, 0.05), p(-0.1, 0.4)], s * 0.08, hole);
+            pen.line(p(0.2, -0.25), p(0.32, 0.3), s * 0.07, hole);
+        }
+        "ticket" => {
+            pen.at(c, -0.35, V2::ONE, |pen| {
+                pen.round(Rect2::new(v2(-0.95, -0.5) * s, v2(1.9, 1.0) * s), s * 0.1, color);
+                for x in [-0.95, 0.95] {
+                    pen.circle(v2(x, 0.0) * s, s * 0.2, hole);
+                }
+                for y in [-0.33, 0.0, 0.33] {
+                    pen.line(v2(0.35, y - 0.07) * s, v2(0.35, y + 0.07) * s, s * 0.08, hole);
+                }
+                star(pen, v2(-0.22, 0.0) * s, s * 0.32, hole);
+            });
+        }
+        "coin" => {
+            pen.circle(c, s * 0.9, color);
+            pen.ring(c, s * 0.68, s * 0.08, hole);
+            pen.path(
+                &[
+                    p(0.24, -0.32),
+                    p(-0.12, -0.4),
+                    p(-0.24, -0.16),
+                    p(0.2, 0.14),
+                    p(0.1, 0.38),
+                    p(-0.26, 0.32),
+                ],
+                s * 0.13,
+                hole,
+            );
+            pen.line(p(0.0, -0.54), p(0.0, 0.54), s * 0.09, hole);
+        }
+        "cart" => {
+            pen.path(
+                &[p(-0.98, -0.75), p(-0.65, -0.75), p(-0.35, 0.35), p(0.65, 0.35)],
+                s * 0.14,
+                color,
+            );
+            pen.poly(&[p(-0.6, -0.5), p(0.92, -0.5), p(0.7, 0.2), p(-0.4, 0.2)], color);
+            for x in [-0.22, 0.52] {
+                pen.circle(p(x, 0.7), s * 0.18, color);
+            }
+            for x in [-0.15, 0.2, 0.55] {
+                pen.line(p(x, -0.38), p(x * 0.9, 0.08), s * 0.08, hole);
+            }
+        }
+        "drum" => {
+            pen.fill(Rect2::new(p(-0.75, -0.15), v2(1.5, 0.75) * s), color);
+            pen.poly(&around(p(0.0, 0.6), v2(0.75, 0.28) * s, 0.0, PI, 14), color);
+            pen.poly(&around(p(0.0, -0.15), v2(0.75, 0.28) * s, 0.0, TAU, 20), color);
+            pen.path(
+                &[p(-0.7, 0.05), p(-0.35, 0.7), p(0.0, 0.2), p(0.35, 0.7), p(0.7, 0.05)],
+                s * 0.08,
+                hole,
+            );
+            for x in [-1.0, 1.0] {
+                pen.line(p(x * 0.2, -0.25), p(x * 0.85, -0.9), s * 0.11, color);
+                pen.circle(p(x * 0.2, -0.25), s * 0.13, hole);
+            }
+        }
+        "cling" => {
+            for x in [-0.62, 0.62] {
+                pen.circle(p(x, 0.35 * x), s * 0.34, color);
+            }
+            pen.path(
+                &[p(-0.4, -0.4), p(-0.05, -0.75), p(-0.02, -0.2), p(0.4, -0.45), p(0.45, 0.0)],
+                s * 0.12,
+                color,
+            );
+            pen.path(&[p(-0.45, 0.2), p(-0.2, 0.55), p(0.02, 0.2), p(0.3, 0.7)], s * 0.12, color);
+        }
+        "note" => {
+            let paper = [p(-0.8, -0.8), p(0.8, -0.8), p(0.8, 0.35), p(0.35, 0.8), p(-0.8, 0.8)];
+            pen.poly(&paper, color);
+            pen.poly(&[p(0.8, 0.32), p(0.32, 0.32), p(0.32, 0.8)], hole);
+            for (y, x) in [(-0.42, 0.5), (-0.08, 0.3), (0.26, 0.05)] {
+                pen.line(p(-0.5, y), p(x, y), s * 0.1, hole);
+            }
+        }
+        "cactus" => {
+            pen.line(p(0.0, 0.5), p(0.0, -0.65), s * 0.46, color);
+            pen.path(&[p(0.0, 0.2), p(-0.62, 0.1), p(-0.62, -0.3)], s * 0.26, color);
+            pen.path(&[p(0.0, 0.0), p(0.62, -0.1), p(0.62, -0.5)], s * 0.26, color);
+            pen.poly(&[p(-0.5, 0.52), p(0.5, 0.52), p(0.36, 0.98), p(-0.36, 0.98)], color);
+            pen.line(p(-0.5, 0.52), p(0.5, 0.52), s * 0.08, hole);
+            for y in [-0.5, -0.15, 0.2] {
+                pen.line(p(-0.04, y), p(0.04, y + 0.08), s * 0.07, hole);
+            }
+        }
+        "flower" => {
+            for i in 0..5 {
+                let d = V2::from_angle(i as f32 * TAU / 5.0 - PI / 2.0);
+                pen.circle(p(0.0, -0.3) + d * s * 0.4, s * 0.28, color);
+            }
+            pen.circle(p(0.0, -0.3), s * 0.2, hole);
+            pen.line(p(0.0, 0.2), p(0.0, 0.98), s * 0.13, color);
+            pen.poly(&[p(0.0, 0.85), p(0.55, 0.35), p(0.5, 0.75)], color);
+        }
+        "curtain" => {
+            pen.line(p(-0.98, -0.82), p(0.98, -0.82), s * 0.2, color);
+            for x in [-1.0, 1.0] {
+                let drape = [
+                    p(x * 0.92, -0.7),
+                    p(x * 0.02, -0.7),
+                    p(x * 0.3, -0.1),
+                    p(x * 0.72, 0.2),
+                    p(x * 0.55, 0.9),
+                    p(x * 0.92, 0.9),
+                ];
+                pen.poly(&drape, color);
+                pen.line(p(x * 0.92, 0.2), p(x * 0.62, 0.2), s * 0.1, hole);
+                pen.line(p(x * 0.62, -0.62), p(x * 0.7, 0.05), s * 0.07, hole);
+            }
+            star(pen, p(0.0, 0.55), s * 0.3, color);
+        }
+        "penguin" => {
+            pen.poly(&around(p(0.0, 0.12), v2(0.6, 0.82) * s, 0.0, TAU, 22), color);
+            pen.circle(p(0.0, -0.5), s * 0.44, color);
+            pen.poly(&around(p(0.0, 0.3), v2(0.36, 0.52) * s, 0.0, TAU, 18), hole);
+            for x in [-1.0, 1.0] {
+                pen.line(p(x * 0.52, -0.1), p(x * 0.88, 0.45), s * 0.18, color);
+                pen.circle(p(x * 0.17, -0.58), s * 0.09, hole);
+                pen.line(p(x * 0.15, 0.92), p(x * 0.45, 0.92), s * 0.13, color);
+            }
+            pen.poly(&[p(-0.12, -0.42), p(0.12, -0.42), p(0.0, -0.2)], hole);
+        }
+        "soap" => {
+            pen.round(Rect2::new(p(-0.9, 0.0), v2(1.6, 0.85) * s), s * 0.34, color);
+            pen.line(p(-0.45, 0.42), p(0.25, 0.42), s * 0.12, hole);
+            for (x, y, r) in [(0.55, -0.4, 0.34), (-0.05, -0.55, 0.22), (0.2, -0.88, 0.12)] {
+                pen.ring(p(x, y), s * r, s * 0.1, color);
+            }
+        }
+        "ledger" => {
+            pen.round(Rect2::new(p(-0.7, -0.9), v2(1.4, 1.8) * s), s * 0.12, color);
+            pen.line(p(-0.42, -0.85), p(-0.42, 0.85), s * 0.08, hole);
+            for x in [-0.15, 0.03, 0.21, 0.39] {
+                pen.line(p(x, -0.5), p(x, 0.0), s * 0.08, hole);
+            }
+            pen.line(p(-0.26, -0.1), p(0.5, -0.4), s * 0.08, hole);
+            pen.line(p(-0.15, 0.4), p(0.4, 0.4), s * 0.08, hole);
+        }
+        "shoe" => {
+            let shoe = [
+                p(-0.9, -0.35),
+                p(-0.4, -0.4),
+                p(0.1, -0.05),
+                p(0.8, 0.12),
+                p(0.95, 0.45),
+                p(-0.9, 0.45),
+            ];
+            pen.poly(&shoe, color);
+            pen.line(p(-0.85, 0.64), p(0.9, 0.64), s * 0.18, color);
+            for (x, y) in [(-0.28, -0.24), (-0.05, -0.08), (0.18, 0.06)] {
+                pen.line(p(x, y), p(x - 0.14, y + 0.2), s * 0.08, hole);
+            }
+            for y in [-0.85, -0.62] {
+                pen.line(p(-0.95, y), p(-0.3, y), s * 0.09, color);
             }
         }
         "people" => {

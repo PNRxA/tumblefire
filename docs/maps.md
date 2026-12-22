@@ -1,7 +1,7 @@
 # Maps
 
-Every arena is 32 x 18 m. Maps are drawn from a shuffled bag, so each comes up once before any
-repeats. They are plain data in [`crates/core/src/maps/mod.rs`](../crates/core/src/maps/mod.rs);
+Arenas are 32 x 18 m, but for one that is 24 x 24. Maps are drawn from a shuffled bag, so each comes up once before any
+repeats. They are plain data in [`crates/core/src/maps`](../crates/core/src/maps/mod.rs);
 `cargo run -p tumblefire-core --example map_preview -- out_dir` draws their layouts as SVG.
 
 | | |
@@ -20,6 +20,14 @@ repeats. They are plain data in [`crates/core/src/maps/mod.rs`](../crates/core/s
 | ![](maps/the-pier.jpg) | **The Pier**<br>A plain jetty. Falling off means a swim, not the end. |
 | ![](maps/topsy-turvy.jpg) | **Topsy Turvy**<br>Two shafts in which down is up. The ceilings are for standing on. |
 | ![](maps/low-tide.jpg) | **Low Tide**<br>A harbour basin with rafts and barrels adrift, some of which go off. |
+| ![](maps/big-top.jpg) | **Big Top**<br>Swinging cannons either side of the ring. Miss it, and you are the next act. |
+| ![](maps/toy-soldiers.jpg) | **Toy Soldiers**<br>Two forts of building blocks, and nothing that moves by itself. An honest duel. |
+| ![](maps/sugar-rush.jpg) | **Sugar Rush**<br>Walls of chocolate between everybody, for as long as they last. |
+| ![](maps/night-shift.jpg) | **Night Shift**<br>Lasers take turns with the arena. They do say so first. |
+| ![](maps/spore-score.jpg) | **Spore Score**<br>The tall one: up a cave on mushrooms, with little weight in the middle and a magnet at the top. |
+| ![](maps/pressing-matters.jpg) | **Pressing Matters**<br>Every button up high opens a trapdoor under somebody else; those below call the lifts. |
+| ![](maps/polar-opposites.jpg) | **Polar Opposites**<br>Wide open, with two magnets that cannot agree on anything. |
+| ![](maps/tea-for-two.jpg) | **Tea for Two**<br>A long table with cake. Quiet, until somebody takes the last piece. |
 
 ## What maps are made of
 
@@ -34,5 +42,10 @@ A `MapDef` says everything there is to know about a map; nothing is special-case
 | **Gravity** | scales gravity in an area, down to upside down |
 | **Water** | carries what is light, slows bullets, is swum in |
 | **Portals** | two ends; whoever goes into one comes out of the other, just as fast, and so do bullets and crates |
+| **Cannons** | swallow blobs and crates, swing to and fro, and fire at regular intervals; jumping gets one out early |
+| **Lasers** | burn whoever touches them, set off barrels and stop bullets; on for good or by the clock, with a warning, and spinning if need be |
+| **Magnets** | pull or push everything within reach, metal twice as hard, and may change their mind regularly |
+| **Buttons** | pressed by blobs, crates and bullets; move platforms somewhere else for as long as they are down: doors, lifts, trapdoors |
+| **Breakable blocks** | platforms with health, for bullets, explosions and heavy things; gone for a while, or for good |
 
 `maps::validate` says what is wrong with a map; the limits are in `maps::limits`.

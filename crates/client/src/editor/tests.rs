@@ -527,9 +527,21 @@ fn every_choice_is_allowed() {
                     .into_iter()
                     .filter(|p| {
                         let known = [
-                            "outside", "spawn", "too fast", "too far", "together", "apart",
-                            "inside", "between", "reach", "far", "short", "anchor", "close",
+                            "outside",
+                            "spawn",
+                            "too fast",
+                            "too far",
+                            "together",
+                            "apart",
+                            "inside",
+                            "between",
+                            "reach",
+                            "far",
+                            "short",
+                            "anchor",
+                            "close",
                             "corner",
+                            "it does nothing",
                         ];
                         !known.iter().any(|k| p.problem.contains(k))
                     })
@@ -617,6 +629,7 @@ fn nothing_goes_wrong_at_random() {
         };
         let mut e = Editor::new(start.clone());
         let makes: Vec<Make> = everything().collect();
+        let links = [Link::Pin, Link::Rope, Link::Glue, Link::Wire];
         for _ in 0..60 {
             let a = vec2(f(-16.0, 16.0), f(-9.0, 9.0));
             let b = vec2(f(-16.0, 16.0), f(-9.0, 9.0));
@@ -628,7 +641,7 @@ fn nothing_goes_wrong_at_random() {
                     drag(&mut e, a, b, mods);
                 }
                 3 => {
-                    e.take_tool(Tool::Link(Link::ALL[f(0.0, 2.99) as usize]));
+                    e.take_tool(Tool::Link(links[f(0.0, 3.99) as usize]));
                     drag(&mut e, a, b, mods);
                 }
                 4 | 5 => drag(&mut e, a, b, mods),
@@ -687,6 +700,7 @@ fn nothing_goes_wrong_at_random() {
             model::sanitize(&mut tidy);
             assert_eq!(tidy.joints.len(), e.map().joints.len(), "seed {seed}");
             assert!(e.doc.sel.iter().all(|i| model::exists(e.map(), *i)));
+            assert_eq!(tidy.plates, e.map().plates, "seed {seed}");
             check(e.map());
             if validate(e.map()).is_ok() {
                 let code = encode_share(e.map());
@@ -745,4 +759,154 @@ fn blocked_spawns_find_other_places() {
     e.replace_spawns(&bad);
     assert!(check(e.map()).playable());
     assert_eq!(e.map().spawns.len(), palette::blank().spawns.len());
+}
+
+/// A map with one of each kind of machine, clicked and dragged together.
+fn workshop() -> Editor {
+    let mut e = Editor::new(blank());
+    make(&mut e, Make::Laser, vec2(-6.0, -4.0), vec2(6.0, -4.0));
+    make(&mut e, Make::Cannon, vec2(-11.0, 4.5), vec2(-9.5, 3.0));
+    make(&mut e, Make::Magnet, vec2(0.0, -7.0), vec2(4.0, -7.0));
+    make(&mut e, Make::Breakable, vec2(8.0, 3.0), vec2(9.5, 1.5));
+    make(&mut e, Make::Button, vec2(2.5, 5.2), vec2(2.0, 1.0));
+    e
+}
+
+#[test]
+fn machines_are_placed_and_shared() {
+    let e = workshop();
+    let map = e.map();
+    let (b, c) = (map.beams[0], map.cannons[0]);
+    assert_eq!((b.from, b.to), (vec2(-6.0, -4.0), vec2(6.0, -4.0)));
+    assert!(near(c.pos, vec2(-11.0, 4.5)) && (c.facing + 0.785).abs() < 0.01, "{c:?}");
+    assert_eq!((map.magnets[0].pos, map.magnets[0].radius), (vec2(0.0, -7.0), 4.0));
+    assert!(map.statics[1].brick.is_some());
+    // The button lies on the floor, and has something to do.
+    let p = &map.plates[0];
+    assert!((p.pos.y + p.half.y - 5.5).abs() < 0.02, "{p:?}");
+    assert_eq!(p.doors[0].piece, 2);
+    assert_eq!(validate_fully(map), Ok(()));
+    let code = encode_share(map);
+    assert_eq!(decode_share(&code).as_ref(), Ok(map));
+    let title = |i: Item| fields::title(map, &[i].into());
+    assert_eq!(title(Item::Static(1)), "Breakable block 2");
+    assert_eq!(title(Item::Static(2)), "Door 3");
+    assert_eq!(title(Item::Beam(0)), "Laser 1");
+}
+
+#[test]
+fn machines_have_handles() {
+    let mut e = workshop();
+    // A click on it selects it; an end can be dragged.
+    click(&mut e, vec2(2.0, -4.0), PLAIN);
+    assert_eq!(e.doc.sel, [Item::Beam(0)].into());
+    drag(&mut e, vec2(6.0, -4.0), vec2(6.0, -1.0), PLAIN);
+    assert_eq!((e.map().beams[0].from, e.map().beams[0].to), (vec2(-6.0, -4.0), vec2(6.0, -1.0)));
+    // As a whole, too.
+    drag(&mut e, vec2(0.0, -2.5), vec2(0.0, -3.5), PLAIN);
+    assert!(near(e.map().beams[0].from, vec2(-6.0, -5.0)), "{:?}", e.map().beams[0]);
+
+    click(&mut e, vec2(-11.0, 4.5), PLAIN);
+    assert_eq!(e.doc.sel, [Item::Cannon(0)].into());
+    let aim = e.grips(REACH)[0];
+    assert_eq!(aim.handle, Handle::Aim);
+    drag(&mut e, aim.at, vec2(-11.0, 0.5), PLAIN);
+    let c = e.map().cannons[0];
+    assert!((c.facing + std::f32::consts::FRAC_PI_2).abs() < 0.01 && c.power == 25.0, "{c:?}");
+
+    e.doc.select([Item::Magnet(0)].into());
+    drag(&mut e, vec2(4.0, -7.0), vec2(6.0, -7.0), PLAIN);
+    assert_eq!(e.map().magnets[0].radius, 6.0);
+
+    // Where a door goes can be set at the door and at the button, and takes the time it needs.
+    for (item, handle) in [(Item::Static(2), Handle::Travel), (Item::Plate(0), Handle::Door(0))] {
+        e.doc.select([item].into());
+        let grip = *e.grips(REACH).iter().find(|g| g.handle == handle).expect("a handle");
+        drag(&mut e, grip.at, vec2(2.0, -8.0), PLAIN);
+        let p = &e.map().plates[0];
+        assert_eq!(p.doors[0].offset, vec2(0.0, -9.0), "{handle:?}");
+        assert!(p.travel > 0.8);
+        assert_eq!(validate(e.map()), Ok(()));
+        assert!(e.undo());
+    }
+}
+
+#[test]
+fn wires() {
+    let mut e = workshop();
+    make(&mut e, Make::Block, vec2(-6.0, 5.5), vec2(-5.5, 2.5));
+    let button = e.map().plates[0].pos;
+    let door = Item::Static(3);
+    let wire = |e: &mut Editor, to: Vec2| {
+        e.take_tool(Tool::Link(Link::Wire));
+        drag(e, button, to, PLAIN);
+    };
+    wire(&mut e, vec2(-5.75, 4.0));
+    assert_eq!(e.doc.sel, [door].into());
+    let doors = &e.map().plates[0].doors;
+    assert_eq!((doors[1].piece, doors[1].offset), (3, vec2(0.0, -3.0)));
+    assert_eq!(validate(e.map()), Ok(()));
+    // A door has no motion of its own.
+    let f = fields::fields(e.map(), &e.doc.sel);
+    assert!(f.iter().any(|f| f.id == Id::DoorY));
+    assert!(!f.iter().any(|f| [Id::Travels, Id::Crumbles, Id::Breaks].contains(&f.id)));
+    // Once more to let go, or by the switch.
+    wire(&mut e, vec2(-5.75, 4.0));
+    assert_eq!(e.map().plates[0].doors.len(), 1);
+    e.undo();
+    e.doc.select([door].into());
+    e.set(Id::Wired, Value::Switch(false));
+    assert_eq!(e.map().plates[0].doors.len(), 1);
+    e.undo();
+    // What breaks cannot be a door, nor can the sky.
+    for to in [vec2(8.7, 2.2), vec2(-10.0, -8.0)] {
+        wire(&mut e, to);
+        assert!(e.say.take().is_some());
+        assert_eq!(e.map().plates[0].doors.len(), 2);
+    }
+    e.take_tool(Tool::Select);
+    // Platforms move up in the list when another one goes.
+    e.doc.select([Item::Static(1), Item::Static(2)].into());
+    e.delete();
+    let doors = &e.map().plates[0].doors;
+    assert_eq!((doors.len(), doors[0].piece), (1, 1));
+    // A button with nothing to do is reported.
+    e.doc.select([Item::Static(1)].into());
+    e.delete();
+    let report = check(e.map());
+    assert!(report.first_error().is_some_and(|n| n.items.contains(&Item::Plate(0))));
+}
+
+#[test]
+fn machines_on_both_sides() {
+    let mut e = Editor::new(blank());
+    e.mirror = true;
+    make(&mut e, Make::Button, vec2(-9.0, 5.2), vec2(-6.0, 1.0));
+    make(&mut e, Make::Cannon, vec2(-11.0, 4.5), vec2(-9.5, 3.0));
+    make(&mut e, Make::Laser, vec2(-12.0, -5.0), vec2(-6.0, -5.0));
+    make(&mut e, Make::Magnet, vec2(-5.0, -2.0), vec2(-3.0, -2.0));
+    let map = e.map();
+    assert_eq!(
+        (map.plates.len(), map.cannons.len(), map.beams.len(), map.magnets.len()),
+        (2, 2, 2, 2)
+    );
+    assert!(symmetric(map));
+    assert_eq!(map.plates[1].doors[0].piece, 2);
+    // Where one door goes, so does the other.
+    e.doc.select([Item::Static(1)].into());
+    fields_set(&mut e, Id::DoorY, 4.0);
+    let offset = |e: &Editor, i: usize| e.map().plates[i].doors[0].offset;
+    let (a, b) = (offset(&e, 0), offset(&e, 1));
+    assert!(a.y == -4.0 && b == vec2(-a.x, a.y), "{a:?} {b:?}");
+    // A copy of both parts is as good as the original, and does not touch it.
+    e.mirror = false;
+    e.doc.select([Item::Static(1), Item::Plate(0)].into());
+    e.duplicate();
+    let p = &e.map().plates[2];
+    assert_eq!((p.doors.len(), p.doors[0].piece), (1, 3));
+    assert_eq!(validate(e.map()), Ok(()));
+    // Turned as a whole, the door still leaves in the same way.
+    let before = e.map().plates[2].doors[0].offset;
+    e.turn_by(std::f32::consts::FRAC_PI_2);
+    assert!(near(e.map().plates[2].doors[0].offset, before.rotated(std::f32::consts::FRAC_PI_2)));
 }

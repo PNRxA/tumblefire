@@ -16,18 +16,25 @@ pub struct Picture {
 impl Picture {
     pub fn new(parent: Rid, map: &MapDef, width: f32) -> Self {
         let mut terrain = Terrain::new(map);
-        terrain.update(0.0, &[], 0.0);
+        terrain.update(0.0, &[], &[], &[], 0.0);
         let [mut back, mut cast, mut main, mut glow] = <[Brush; 4]>::default();
         backdrop::paint_far(&mut back, map.theme, &terrain.palette);
         backdrop::paint_moving(&mut back, map.theme, &terrain.palette, 0.0);
         backdrop::paint_near(&mut back, map.theme, &terrain.palette);
         elements::paint_zones(&mut cast, &mut glow, map, 0.0, 0.0);
+        elements::paint_fields(&mut cast, &mut glow, map, 0.0, 0.0);
         terrain.paint_hazards(&mut cast, &mut glow, 0.0);
         terrain.paint_static(&mut cast, &mut main);
         terrain.paint_moving(&mut cast, &mut main, 0.0);
         elements::paint_portals(&mut main, &mut glow, map, &[], 0.0);
         terrain.paint_pads(&mut cast, &mut main, &mut glow, 9.0);
+        elements::paint_plates(&mut main, &mut glow, map, &[]);
+        elements::paint_magnets(&mut main, &mut glow, map, 0.0, 0.0);
+        let fired = vec![99.0; map.cannons.len()]; // seconds ago
+        elements::paint_cannons(&mut main, &mut glow, map, &fired, 0.0);
         props::paint_all(map, terrain.palette.line, &mut cast, &mut main);
+        elements::paint_cannon_fronts(&mut main, map, &fired, 0.0);
+        elements::paint_beams(&mut main, &mut glow, map, 0.0, 0.0);
         elements::paint_water(&mut main, &mut glow, map, &terrain, 0.0);
 
         let k = width / SCREEN.x;

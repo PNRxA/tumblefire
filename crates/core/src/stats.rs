@@ -56,6 +56,18 @@ pub struct Stats {
     pub moons: u8,
     /// Health gained from using a bounce pad or portal, at most once per second.
     pub travel_heal: f32,
+    /// Wind, magnets, wells and odd gravity do nothing to it.
+    pub aloof: bool,
+    /// Multiplier on damage by lava, saws, spikes and lasers.
+    pub hazard_taken: f32,
+    /// Seconds of frenzy, and a full magazine, from using a pad, portal or cannon.
+    pub travel_frenzy: f32,
+    /// Health per second for oneself; allies nearby get three times that.
+    pub aura: f32,
+    /// Damage of touching somebody.
+    pub prickle: f32,
+    /// Chance that a bullet slides off.
+    pub slippery: f32,
 
     // ---- gun ----
     pub damage: f32,
@@ -78,6 +90,18 @@ pub struct Stats {
     pub momentum: f32,
     /// Damage of the mine left behind by reloading; 0 = none.
     pub mine: f32,
+    /// Extra damage share of shots fired in the air.
+    pub air_damage: f32,
+    /// Extra damage share of shots fired while standing still.
+    pub still_damage: f32,
+    /// Extra damage share of the first bullet in the magazine.
+    pub first_shot: f32,
+    /// Bullets that come out of the other end, per volley.
+    pub back_shots: u8,
+    /// Extra damage share of every other shot, more or less; the rest does next to nothing.
+    pub gamble: f32,
+    /// Health that each volley costs.
+    pub toll: f32,
 
     // ---- bullet ----
     pub bullet_speed: f32,
@@ -136,6 +160,28 @@ pub struct Stats {
     pub tether: f32,
     /// Damage of the explosion of props that were shot; 0 = they do not explode.
     pub prop_fuse: f32,
+    /// How sharply bullets weave, rad/s.
+    pub wobble: f32,
+    /// Speed gained per second, share.
+    pub accelerate: f32,
+    /// Speed at which hits throw people upwards, m/s.
+    pub lift: f32,
+    /// Bullets that a hit knocks out of the magazine of the victim.
+    pub fumble: u8,
+    /// Hits put a bullet back into the magazine.
+    pub pickpocket: bool,
+    /// Multiplier on damage to props and breakable blocks.
+    pub wreck: f32,
+    /// Share of a direct hit that somebody else close to the victim gets as well.
+    pub arc: f32,
+    /// Extra damage share that the victim takes from everybody for a while.
+    pub mark: f32,
+    /// Extra damage share to whoever last hurt the shooter.
+    pub grudge: f32,
+    /// Extra damage share to those below 40% health.
+    pub finisher: f32,
+    /// Health that a hit gives to an ally.
+    pub ally_heal: f32,
     /// Purely descriptive; behaviour comes from the other fields. See [`Stats::sanitize`].
     pub bullet_kind: BulletFlags,
 
@@ -159,6 +205,16 @@ pub struct Stats {
     pub molasses: f32,
     /// Damage of the explosion of the decoy left behind by a pulse; 0 = none.
     pub decoy: f32,
+    /// Health from each pulse; allies within reach get three times that.
+    pub pulse_heal: f32,
+    /// Damage that the shield from each pulse absorbs, for allies as well.
+    pub pulse_shield: f32,
+    /// Speed at which the pulse reels its owner in to the closest ally or prop, m/s.
+    pub pulse_tow: f32,
+    /// Pulses fill the magazine.
+    pub pulse_reload: bool,
+    /// Share of speed taken from whoever is hit by the pulse.
+    pub pulse_chill: f32,
 }
 
 impl Default for Stats {
@@ -189,6 +245,12 @@ impl Default for Stats {
             stomp: 0.0,
             moons: 0,
             travel_heal: 0.0,
+            aloof: false,
+            hazard_taken: 1.0,
+            travel_frenzy: 0.0,
+            aura: 0.0,
+            prickle: 0.0,
+            slippery: 0.0,
 
             damage: 28.0,
             fire_interval: 0.28,
@@ -202,6 +264,12 @@ impl Default for Stats {
             rested_shot: 0.0,
             momentum: 0.0,
             mine: 0.0,
+            air_damage: 0.0,
+            still_damage: 0.0,
+            first_shot: 0.0,
+            back_shots: 0,
+            gamble: 0.0,
+            toll: 0.0,
 
             bullet_speed: 31.0,
             bullet_radius: 0.14,
@@ -233,6 +301,17 @@ impl Default for Stats {
             ghost: false,
             tether: 0.0,
             prop_fuse: 0.0,
+            wobble: 0.0,
+            accelerate: 0.0,
+            lift: 0.0,
+            fumble: 0,
+            pickpocket: false,
+            wreck: 1.0,
+            arc: 0.0,
+            mark: 0.0,
+            grudge: 0.0,
+            finisher: 0.0,
+            ally_heal: 0.0,
             bullet_kind: BulletFlags::empty(),
 
             pulse_radius: 2.5,
@@ -246,6 +325,11 @@ impl Default for Stats {
             spare_pulse: false,
             molasses: 0.0,
             decoy: 0.0,
+            pulse_heal: 0.0,
+            pulse_shield: 0.0,
+            pulse_tow: 0.0,
+            pulse_reload: false,
+            pulse_chill: 0.0,
         }
     }
 }
@@ -290,6 +374,11 @@ impl Stats {
         fix(&mut self.stomp, 0.0, 120.0);
         self.moons = self.moons.min(6);
         fix(&mut self.travel_heal, 0.0, 60.0);
+        fix(&mut self.hazard_taken, 0.1, 3.0);
+        fix(&mut self.travel_frenzy, 0.0, 6.0);
+        fix(&mut self.aura, 0.0, 10.0);
+        fix(&mut self.prickle, 0.0, 60.0);
+        fix(&mut self.slippery, 0.0, 0.5);
 
         fix(&mut self.damage, 1.0, 250.0);
         fix(&mut self.fire_interval, 0.05, 2.5);
@@ -305,6 +394,12 @@ impl Stats {
         fix(&mut self.rested_shot, 0.0, 4.0);
         fix(&mut self.momentum, 0.0, 2.0);
         fix(&mut self.mine, 0.0, 120.0);
+        fix(&mut self.air_damage, 0.0, 2.0);
+        fix(&mut self.still_damage, 0.0, 2.0);
+        fix(&mut self.first_shot, 0.0, 4.0);
+        self.back_shots = self.back_shots.min(4);
+        fix(&mut self.gamble, 0.0, 3.0);
+        fix(&mut self.toll, 0.0, 12.0);
 
         fix(&mut self.bullet_speed, 9.0, 70.0);
         fix(&mut self.bullet_radius, 0.07, 0.6);
@@ -332,6 +427,16 @@ impl Stats {
         fix(&mut self.well, 0.0, 3.0);
         fix(&mut self.tether, 0.0, 22.0);
         fix(&mut self.prop_fuse, 0.0, 120.0);
+        fix(&mut self.wobble, 0.0, 12.0);
+        fix(&mut self.accelerate, 0.0, 4.0);
+        fix(&mut self.lift, 0.0, 16.0);
+        self.fumble = self.fumble.min(4);
+        fix(&mut self.wreck, 0.2, 10.0);
+        fix(&mut self.arc, 0.0, 1.0);
+        fix(&mut self.mark, 0.0, 0.8);
+        fix(&mut self.grudge, 0.0, 2.0);
+        fix(&mut self.finisher, 0.0, 2.0);
+        fix(&mut self.ally_heal, 0.0, 60.0);
 
         fix(&mut self.pulse_radius, 1.0, 6.2);
         fix(&mut self.pulse_strength, 4.0, 35.0);
@@ -341,6 +446,10 @@ impl Stats {
         fix(&mut self.pulse_dash, 0.0, 32.0);
         fix(&mut self.molasses, 0.0, 6.0);
         fix(&mut self.decoy, 0.0, 120.0);
+        fix(&mut self.pulse_heal, 0.0, 40.0);
+        fix(&mut self.pulse_shield, 0.0, 80.0);
+        fix(&mut self.pulse_tow, 0.0, 28.0);
+        fix(&mut self.pulse_chill, 0.0, 0.7);
 
         let looks = [
             (BulletFlags::EXPLOSIVE, self.explosive_radius > 0.0),
@@ -363,6 +472,10 @@ impl Stats {
             (BulletFlags::GHOST, self.ghost),
             (BulletFlags::TETHER, self.tether > 0.0),
             (BulletFlags::FUSE, self.prop_fuse > 0.0),
+            (BulletFlags::WOBBLY, self.wobble > 0.0),
+            (BulletFlags::ARCING, self.arc > 0.0),
+            (BulletFlags::MARKING, self.mark > 0.0),
+            (BulletFlags::KIND, self.ally_heal > 0.0),
         ];
         for (flag, on) in looks {
             self.bullet_kind.set(flag, on);

@@ -4,8 +4,9 @@
 use super::desk::Desk;
 use super::model::{self, Item, Selection};
 use super::signs::sign;
-use super::tools::{Editor, Handle, Link, Tool};
+use super::tools::{Editor, Handle, Tool};
 use crate::arena::edit::Camera;
+use crate::arena::elements::plate_color;
 use crate::ui::blob::{Pose, blob};
 use crate::ui::kit::*;
 use godot::prelude::*;
@@ -32,6 +33,7 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
         mirror_line(pen, ed.map(), cam);
     }
     paths(pen, ed, cam);
+    wires(pen, ed, cam);
     joints(pen, ed, cam);
     let wrong: Selection =
         desk.report.notes.iter().filter(|n| n.error).flat_map(|n| n.items.clone()).collect();
@@ -201,13 +203,22 @@ fn paths(pen: &mut Pen, ed: &Editor, cam: Camera) {
     let map = ed.map();
     let statics = map.statics.iter().enumerate().map(|(i, s)| (Item::Static(i), s.motion));
     let hazards = map.hazards.iter().enumerate().map(|(i, h)| (Item::Hazard(i), h.motion));
-    for (item, motion) in statics.chain(hazards) {
-        let Some(m) = motion.filter(|m| m.period > 0.0) else { continue };
-        let chosen = ed.doc.sel.contains(&item);
-        let by = cam.to_screen(m.offset) - cam.to_screen(Vec2::ZERO);
+    let moving = statics.chain(hazards).filter_map(|(item, motion)| {
+        let m = motion.filter(|m| m.period > 0.0)?;
+        Some((item, m.offset, ed.doc.sel.contains(&item), rgb(CREAM)))
+    });
+    let doors = map.plates.iter().enumerate().flat_map(|(i, p)| {
+        p.doors.iter().filter(|d| (d.piece as usize) < map.statics.len()).map(move |d| {
+            let item = Item::Static(d.piece as usize);
+            let chosen = [item, Item::Plate(i)].iter().any(|i| ed.doc.sel.contains(i));
+            (item, d.offset, chosen, plate_color(i))
+        })
+    });
+    for (item, offset, chosen, plain) in moving.chain(doors) {
+        let by = cam.to_screen(offset) - cam.to_screen(Vec2::ZERO);
         let mut points: Vec<V2> = shape(map, item, cam).into_iter().map(|p| p + by).collect();
         points.push(points[0]);
-        let color = if chosen { rgb(YELLOW) } else { rgb(CREAM) };
+        let color = if chosen { rgb(YELLOW) } else { plain };
         for pair in points.windows(2) {
             dashes(
                 pen,
@@ -221,6 +232,30 @@ fn paths(pen: &mut Pen, ed: &Editor, cam: Camera) {
         if chosen {
             let from = cam.to_screen(model::pose(map, item).0);
             arrow(pen, from, from + by, rgb(YELLOW));
+        }
+    }
+}
+
+/// What buttons are connected with, and how far magnets reach.
+fn wires(pen: &mut Pen, ed: &Editor, cam: Camera) {
+    let map = ed.map();
+    for (i, p) in map.plates.iter().enumerate() {
+        let from = cam.to_screen(p.pos);
+        for s in p.doors.iter().filter_map(|d| map.statics.get(d.piece as usize)) {
+            let to = cam.to_screen(s.pos);
+            dashes(pen, from, to, 8.0, 6.0, rgb(INK).with_alpha(0.5));
+            dashes(pen, from, to, 8.0, 3.0, plate_color(i));
+            pen.circle(to, 6.0, rgb(INK));
+            pen.circle(to, 4.0, plate_color(i));
+        }
+    }
+    for (i, m) in map.magnets.iter().enumerate() {
+        let chosen = ed.doc.sel.contains(&Item::Magnet(i));
+        let color = if chosen { rgb(YELLOW) } else { rgb(CREAM).with_alpha(0.4) };
+        let (c, r) = (cam.to_screen(m.pos), m.radius * cam.zoom);
+        for k in 0..24 {
+            let a = k as f32 / 24.0 * TAU;
+            pen.arc(c, r, a, a + 0.14, 2.5, color);
         }
     }
 }
@@ -341,7 +376,7 @@ fn grips(pen: &mut Pen, desk: &Desk, cam: Camera) {
                 pen.circle(c, r + 7.0, rgb(INK));
                 sign(pen, "turn", c, r + 3.5, fill, rgb(INK));
             }
-            Handle::Travel => {
+            Handle::Travel | Handle::Door(_) => {
                 pen.circle(c, r + 4.0, rgb(INK));
                 pen.ring(c, r, 4.0, rgb(YELLOW));
                 pen.circle(c, r * 0.45, fill);
@@ -362,14 +397,9 @@ fn grips(pen: &mut Pen, desk: &Desk, cam: Camera) {
         }
     }
     if let (Tool::Link(link), true) = (ed.tool, on_map && !ed.busy()) {
-        let name = match link {
-            Link::Pin => "pin",
-            Link::Rope => "rope",
-            Link::Glue => "glue",
-        };
         let c = cam.to_screen(ed.pointer) + v2(20.0, 20.0);
         pen.circle(c, 16.0, rgb(INK));
-        sign(pen, name, c, 11.0, rgb(YELLOW), rgb(INK));
+        sign(pen, link.sign(), c, 11.0, rgb(YELLOW), rgb(INK));
     }
 }
 
@@ -385,6 +415,9 @@ fn measure(pen: &mut Pen, ed: &Editor, cam: Camera) {
         let half = model::half_size(map, item);
         text = match item {
             Item::Spawn(_) | Item::Joint(_) => String::new(),
+            Item::Cannon(i) => format!("{} m/s", plain(map.cannons[i].power)),
+            Item::Beam(_) => format!("{} m", plain(half.x * 2.0)),
+            Item::Magnet(i) => format!("reach {} m", plain(map.magnets[i].radius)),
             Item::Pad(i) => format!("{} m/s", plain(map.bounce_pads[i].launch.length())),
             _ => format!("{} × {}", plain(half.x * 2.0), plain(half.y * 2.0)),
         };

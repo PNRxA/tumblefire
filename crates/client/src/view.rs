@@ -129,6 +129,10 @@ pub struct Frame {
     pub objective: Objective,
     /// Platforms that are about to fall, or gone.
     pub crumbles: Vec<CrumbleState>,
+    /// Buttons that are down, or whose platforms are not back yet.
+    pub plates: Vec<PlateState>,
+    /// Blocks that are damaged, or gone.
+    pub bricks: Vec<BrickState>,
 }
 
 #[derive(Clone)]
@@ -431,6 +435,8 @@ impl View {
             gadgets: a.gadgets.clone(),
             objective: a.objective.clone(),
             crumbles: a.crumbles.clone(),
+            plates: a.plates.clone(),
+            bricks: a.bricks.clone(),
         }
     }
 

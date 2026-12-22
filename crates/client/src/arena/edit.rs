@@ -111,7 +111,13 @@ impl Arena {
             self.layers.ground_shadow.show(&shadow);
             self.layers.ground.show(&ground);
         }
-        self.terrain.update(view.map.time_at(frame.present), &frame.crumbles, dt);
+        self.terrain.update(
+            view.map.time_at(frame.present),
+            &frame.crumbles,
+            &frame.plates,
+            &frame.bricks,
+            dt,
+        );
         self.elements.update(dt);
         for event in events {
             self.react(view, event);

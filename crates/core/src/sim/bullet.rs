@@ -25,6 +25,15 @@ const MAX_SWELL: (f32, f32) = (3.0, 0.6);
 const SEEK_RANGE: f32 = 14.0;
 /// Time without much control after being pulled by a tether.
 const YANK_TICKS: u32 = 14;
+/// Below this share of health somebody is easy prey.
+const WEAK: f32 = 0.4;
+/// Between two bullets put back into the magazine.
+const POCKET_INTERVAL: u32 = 6;
+const ARC_RANGE: f32 = 5.5;
+/// Bullets that speed up stop doing so at this speed, m/s.
+const MAX_ACCELERATED: f32 = 62.0;
+/// How fast bullets weave, rad/s.
+const WOBBLE_RATE: f32 = 15.0;
 const WELL_RADIUS: f32 = 3.4;
 const SWAP_INTERVAL: u32 = crate::ticks(0.8);
 /// Direct hits, blasts and wall bounces one bullet can go through in one step.
@@ -108,15 +117,20 @@ impl Sim {
         };
         let mut kind = stats.bullet_kind;
         kind.set(BulletFlags::HEAVY, kind.contains(BulletFlags::HEAVY) || shot.size > 1.0);
-        for i in 0..stats.pellets {
+        for i in 0..stats.pellets + stats.back_shots {
+            // The last ones go out of the other end.
+            let back = i >= stats.pellets;
             // Spread the pellets evenly, with some noise, so that shotguns are dependable.
             let noise = self.rng.random_range(-1.0..=1.0);
             let slot = match stats.pellets {
+                _ if back => noise,
                 1 => noise,
                 n => ((i as f32 + 0.5 + noise * 0.4) / n as f32) * 2.0 - 1.0,
             };
             let speed = if stats.pellets > 1 { 1.0 + noise * 0.08 } else { 1.0 };
-            let dir = Vec2::from_angle(aim + slot * stats.spread);
+            let turn = if back { std::f32::consts::PI } else { 0.0 };
+            let dir = Vec2::from_angle(aim + slot * stats.spread + turn);
+            let muzzle = if back { self.behind(pos, reach, radius, owner, stats) } else { muzzle };
             let bullet = Bullet {
                 pos: muzzle,
                 vel: dir * (stats.bullet_speed * speed),
@@ -148,6 +162,12 @@ impl Sim {
             kind,
             pellets: stats.pellets,
         });
+    }
+
+    /// The muzzle on the other side.
+    fn behind(&self, pos: Vec2, reach: Vec2, radius: f32, owner: PlayerId, s: &Stats) -> Vec2 {
+        let hit = self.sweep(pos, -reach, 1.0, radius, &[Tag::Blob(owner)], s.ghost);
+        pos - reach * hit.map_or(1.0, |hit| (hit.1 - 0.05).max(0.0))
     }
 
     fn insert_bullet(&mut self, bullet: Bullet) {
@@ -325,6 +345,13 @@ impl Sim {
         let gravity = self.steer_by_zones(b);
         b.vel.y += GRAVITY * gravity * b.stats.bullet_gravity * DT;
         b.vel = b.vel * (1.0 - b.stats.bullet_drag * DT);
+        if b.stats.accelerate > 0.0 && b.vel.length() < MAX_ACCELERATED {
+            b.vel = b.vel * (1.0 + b.stats.accelerate * DT);
+        }
+        if b.stats.wobble > 0.0 {
+            let turn = b.stats.wobble * (b.age as f32 * DT * WOBBLE_RATE).cos();
+            b.vel = b.vel.rotated(turn * DT);
+        }
         if b.stats.homing <= 0.0 {
             return;
         }
@@ -419,6 +446,14 @@ impl Sim {
         normal: Vec2,
     ) -> Fate {
         let Some(tag) = self.tag_of(collider) else { return Fate::Gone };
+        if let Tag::Blob(p) = tag {
+            let slips = self.blobs.get(&p).map_or(0.0, |b| b.stats.slippery);
+            if slips > 0.0 && self.rng.random_bool(slips as f64) {
+                b.ignore.push((tag, b.age + PIERCE_TICKS));
+                self.events.push(GameEvent::Slipped { id: p, pos: b.pos.into() });
+                return Fate::Flying;
+            }
+        }
         let dir = b.vel.normalize_or(-normal);
         let (pos, angle) = (b.pos.into(), normal.angle().into());
 
@@ -438,6 +473,8 @@ impl Sim {
                 let rubber = self.map.def.statics.get(i as usize).map(|s| s.surface)
                     == Some(Surface::Rubber);
                 self.disturb(i);
+                self.hurt_brick(i, b.current_damage() * b.stats.wreck, Some(b.owner));
+                self.shoot_plates(b.pos, b.radius);
                 if self.bounce_or_not(id, b, normal, rubber) {
                     return Fate::Flying;
                 }
@@ -462,19 +499,26 @@ impl Sim {
             consumed: !pierces,
         });
 
-        let damage = b.current_damage();
+        let mut damage = b.current_damage();
         let mut spare = None;
         match target {
             HitTarget::Player(p) => {
                 spare = Some(p);
+                damage *= self.spite(b, p);
                 // A tether pulls instead.
                 let way = if b.stats.tether > 0.0 { -dir } else { dir };
-                self.push(p, way * b.stats.knockback);
+                let lift = Vec2 { x: 0.0, y: -b.stats.lift * damage::BASE_MASS };
+                self.push(p, way * b.stats.knockback + lift);
+                if b.stats.ally_heal > 0.0 && self.truce.allies(b.owner, p) {
+                    self.heal_blob(p, b.stats.ally_heal);
+                }
                 self.damage_blob(p, damage, Some(b.owner), DamageKind::Bullet, dir);
+                self.rob(b, p);
+                self.arc(b, p, damage);
                 self.afflict(p, Afflictions::new(&b.stats, damage), Some(b.owner));
             }
             HitTarget::Prop(p) => {
-                self.damage_prop(p, damage, Some(b.owner));
+                self.damage_prop(p, damage * b.stats.wreck, Some(b.owner));
                 if b.stats.prop_fuse > 0.0 {
                     self.prime_prop(p, b.stats.prop_fuse, b.owner);
                 }
@@ -505,6 +549,63 @@ impl Sim {
             return Fate::Flying;
         }
         Fate::Gone
+    }
+
+    /// Factor on damage to somebody in particular.
+    fn spite(&self, b: &Bullet, victim: PlayerId) -> f32 {
+        let (Some(me), Some(them)) = (self.blobs.get(&b.owner), self.blobs.get(&victim)) else {
+            return 1.0;
+        };
+        let mut factor = 1.0;
+        if me.last_hit.is_some_and(|h| h.0 == victim) {
+            factor += b.stats.grudge;
+        }
+        if them.hp < them.stats.max_hp * WEAK {
+            factor += b.stats.finisher;
+        }
+        factor
+    }
+
+    /// What a hit does to magazines.
+    fn rob(&mut self, b: &Bullet, victim: PlayerId) {
+        let spared = self.truce.spares(victim, Some(b.owner), DamageKind::Bullet);
+        if spared || victim == b.owner {
+            return;
+        }
+        if let Some(them) = self.blobs.get_mut(&victim).filter(|x| x.shield_ticks == 0) {
+            them.ammo = them.ammo.saturating_sub(b.stats.fumble);
+        }
+        let tick = self.tick;
+        if let Some(me) = self.blobs.get_mut(&b.owner)
+            && b.stats.pickpocket
+            && tick >= me.pocket_from
+            && me.reload == 0.0
+            && me.ammo < me.stats.magazine
+        {
+            me.ammo += 1;
+            me.pocket_from = tick + POCKET_INTERVAL;
+        }
+    }
+
+    /// Hits jump on to whoever else is close.
+    fn arc(&mut self, b: &Bullet, victim: PlayerId, damage: f32) {
+        if b.stats.arc <= 0.0 {
+            return;
+        }
+        let from = b.pos;
+        let near = self
+            .blobs
+            .iter()
+            .filter(|(id, x)| **id != victim && **id != b.owner && x.alive())
+            .filter(|(id, _)| !self.truce.allies(b.owner, **id))
+            .filter_map(|(&id, _)| Some((id, self.blob_pos(id)?)))
+            .filter(|(_, p)| p.distance(from) < ARC_RANGE)
+            .min_by(|x, y| x.1.distance(from).total_cmp(&y.1.distance(from)));
+        if let Some((id, to)) = near {
+            self.events.push(GameEvent::Arced { from: from.into(), to: to.into() });
+            let way = (to - from).normalize_or(Vec2::ZERO);
+            self.damage_blob(id, damage * b.stats.arc, Some(b.owner), DamageKind::Bullet, way);
+        }
     }
 
     fn shove_prop(&mut self, id: PropId, b: &Bullet, dir: Vec2) {
@@ -567,7 +668,7 @@ impl Sim {
     }
 
     /// Pulls the owner of a tether towards what it hit.
-    fn yank(&mut self, id: PlayerId, to: Vec2, speed: f32) {
+    pub(super) fn yank(&mut self, id: PlayerId, to: Vec2, speed: f32) {
         let Some(blob) = self.blobs.get(&id) else { return };
         let (Some(body), Some(pos)) = (blob.body, self.blob_pos(id)) else { return };
         let way = to - pos;

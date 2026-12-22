@@ -35,6 +35,18 @@ fn all_crumbles(mut a: Vec<CrumbleState>, b: Vec<CrumbleState>) -> Vec<CrumbleSt
     a
 }
 
+/// The same for buttons: whoever stands on one knows first.
+fn all_plates(mut a: Vec<PlateState>, b: Vec<PlateState>) -> Vec<PlateState> {
+    for p in b {
+        match a.iter_mut().find(|x| x.index == p.index) {
+            Some(x) if (x.down, x.open) < (p.down, p.open) => *x = p,
+            Some(_) => {}
+            None => a.push(p),
+        }
+    }
+    a
+}
+
 /// One local player's connection.
 pub struct Link {
     /// Their seat; see [`crate::couch`].
@@ -76,6 +88,7 @@ pub struct Session {
     pub age: f64,
 }
 
+#[expect(clippy::large_enum_variant, reason = "nearly all of them are snapshots")]
 pub enum News {
     /// Somebody is in. May come again, if the server had to start over with them. `fresh`: so
     /// did the view.
@@ -365,6 +378,10 @@ impl Session {
         let crumbles = self.links.iter().filter_map(|l| l.predictor.as_ref()?.crumbles());
         if let Some(all) = crumbles.map(<[_]>::to_vec).reduce(all_crumbles) {
             self.frame.crumbles = all;
+        }
+        let plates = self.links.iter().filter_map(|l| l.predictor.as_ref()?.plates());
+        if let Some(all) = plates.map(<[_]>::to_vec).reduce(all_plates) {
+            self.frame.plates = all;
         }
         events
     }

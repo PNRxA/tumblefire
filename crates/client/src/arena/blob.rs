@@ -372,6 +372,18 @@ impl Blob {
                 b.stroke(&halo, 3.0, fade(rgb(0xc9a4ff), a), true);
             }
         }
+        if has(StatusFlags::MARKED) {
+            // a note on the back, flapping
+            let xf = Xf::new(pos + v2(-r * 0.62, -r * 0.7), -0.25 + 0.12 * (t * 9.0).sin());
+            let half = (r * 0.42).max(9.0);
+            let paper = rect_points(v2(0.0, 0.0), v2(half, half));
+            b.poly(&xf.all(&inset(&paper, -3.0)), rgb(super::theme::INK));
+            b.poly(&xf.all(&paper), rgb(0xfff07a));
+            for (y, w) in [(-0.45, 0.65), (0.0, 0.5), (0.45, 0.2)] {
+                let (from, to) = (v2(-half * 0.65, half * y), v2(half * w, half * y));
+                b.line(xf.p(from), xf.p(to), 2.0, rgb(0x6b5a2a));
+            }
+        }
         if has(StatusFlags::SHIELDED) {
             // hexagonal force field
             let c = rgb(SHIELD);

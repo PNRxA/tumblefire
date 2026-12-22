@@ -134,7 +134,7 @@ impl Autopilot {
         let props = s.props.iter().filter_map(|p| Some((*p, self.props.get(&p.id)?)));
         let arena = Arena::new(&self.map, s.tick, s.closing.get(), &s.players, &s.bullets, props)
             .with_brief(self.brief())
-            .without_crumbled(&s.crumbles);
+            .with_state(&s.crumbles, &s.plates, &s.bricks);
         let input = self.bot.think(&arena, self.you, &stats);
         self.seq += 1;
         out.push(ClientMsg::Input(InputFrame { seq: self.seq, ..input }));

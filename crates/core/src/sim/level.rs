@@ -1,6 +1,7 @@
 use super::*;
 use crate::protocol::Shape; // not rapier's trait of the same name
 use rand::RngExt;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub struct Prop {
@@ -126,6 +127,8 @@ impl Sim {
         self.explosions.clear();
         self.gadgets.clear();
         self.crumbles.clear();
+        self.plates.clear();
+        self.bricks.clear();
         self.closing = 0.0;
         for blob in self.blobs.values_mut() {
             blob.body = None;
@@ -133,6 +136,10 @@ impl Sim {
         self.map = MapInstance { started: self.tick, def: map };
         let def = self.map.def.clone();
 
+        // What buttons move.
+        let doors: BTreeSet<u16> =
+            def.plates.iter().flat_map(|p| &p.doors).map(|d| d.piece).collect();
+        let mut door_bodies = BTreeMap::new();
         for (i, s) in def.statics.iter().enumerate() {
             let Some(shape) = collider(&s.shape) else { continue };
             let (friction, restitution) = match s.surface {
@@ -141,8 +148,8 @@ impl Sim {
                 Surface::Rubber => (0.9, 0.9),
             };
             let body = match s.motion {
-                None => RigidBodyBuilder::fixed(),
-                Some(_) => RigidBodyBuilder::kinematic_position_based(),
+                None if !doors.contains(&(i as u16)) => RigidBodyBuilder::fixed(),
+                _ => RigidBodyBuilder::kinematic_position_based(),
             };
             let (pos, rot) = s.motion.map_or((s.pos, s.rot), |m| m.pose(s.pos, s.rot, 0.0));
             let mut hooks = ActiveHooks::empty();
@@ -165,7 +172,14 @@ impl Sim {
             if let Some(crumble) = s.crumble {
                 self.add_crumble(i, handle, crumble);
             }
+            if let Some(brick) = s.brick {
+                self.add_brick(i, handle, brick);
+            }
+            if doors.contains(&(i as u16)) {
+                door_bodies.insert(i as u16, handle);
+            }
         }
+        self.build_plates(&door_bodies);
 
         for (i, p) in def.props.iter().enumerate() {
             self.insert_prop(i as PropId, p.clone());

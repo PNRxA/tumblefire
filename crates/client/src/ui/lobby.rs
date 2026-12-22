@@ -27,7 +27,7 @@ const FRAME: Rect2 = rect(50.0, 72.0, 1820.0, 936.0);
 const BODY: Rect2 = rect(90.0, 200.0, 1110.0, 640.0);
 /// The players.
 const SIDE: Rect2 = rect(1236.0, 126.0, 596.0, 714.0);
-const MAPS_PER_PAGE: usize = 20;
+const MAPS_PER_PAGE: usize = 24;
 const CARDS_PER_PAGE: usize = 32;
 /// Everybody who plays; those who watch are mentioned below.
 const ROWS: usize = tumblefire_core::MAX_PLAYERS;
@@ -796,9 +796,9 @@ fn map_pool(site: &Site, root: &Gd<Control>) {
         );
     }
 
-    let (w, h) = (212.0, 119.25);
+    let (w, h) = (176.0, 99.0);
     for i in 0..MAPS_PER_PAGE {
-        let at = v2(x + (i % 5) as f32 * 224.5, y + 54.0 + (i / 5) as f32 * 147.0);
+        let at = v2(x + (i % 6) as f32 * 187.0, y + 58.0 + (i / 6) as f32 * 144.0);
         let mut picture = Control::new_alloc();
         picture.set_mouse_filter(MouseFilter::IGNORE);
         picture.set_clip_contents(true);

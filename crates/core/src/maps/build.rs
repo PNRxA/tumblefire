@@ -68,12 +68,18 @@ impl Builder {
             },
         }
     }
+    /// Half the size of the arena, instead of 16 x 9.
+    pub fn map_size(&mut self, half_x: f32, half_y: f32) {
+        self.map.half_size = vec2(half_x, half_y);
+    }
     pub fn finish(self) -> MapDef {
         self.map
     }
 
-    pub fn fixed(&mut self, s: StaticDef) {
+    /// Returns its index.
+    pub fn fixed(&mut self, s: StaticDef) -> u16 {
         self.map.statics.push(s);
+        self.map.statics.len() as u16 - 1
     }
     /// The definition and its mirror image.
     pub fn fixed_pair(&mut self, s: StaticDef) {
@@ -152,6 +158,39 @@ impl Builder {
     pub fn portal(&mut self, half: f32, a: (f32, f32, f32), b: (f32, f32, f32)) {
         let end = |(x, y, facing)| PortalEnd { pos: vec2(x, y), facing };
         self.map.portals.push(PortalDef { ends: [end(a), end(b)], half });
+    }
+
+    pub fn cannon(&mut self, x: f32, y: f32, facing: f32, swing: f32, power: f32, period: f32) {
+        let pos = vec2(x, y);
+        self.map.cannons.push(CannonDef { pos, facing, swing, period, phase: 0.0, power });
+    }
+    pub fn cannon_pair(
+        &mut self,
+        x: f32,
+        y: f32,
+        facing: f32,
+        swing: f32,
+        power: f32,
+        period: f32,
+    ) {
+        self.cannon(x, y, facing, swing, power, period);
+        self.cannon(-x, y, std::f32::consts::PI - facing, swing, power, period);
+    }
+    /// Seconds `on` and `off`, starting `phase` into the cycle.
+    pub fn beam(&mut self, from: (f32, f32), to: (f32, f32), on: f32, off: f32, phase: f32) {
+        let (from, to) = (vec2(from.0, from.1), vec2(to.0, to.1));
+        self.map.beams.push(BeamDef { from, to, on, off, phase, spin: 0.0, damage: 30.0 });
+    }
+    pub fn magnet(&mut self, x: f32, y: f32, radius: f32, pull: f32, flip: f32, phase: f32) {
+        self.map.magnets.push(MagnetDef { pos: vec2(x, y), radius, pull, flip, phase });
+    }
+    /// Lies on a floor. `doors` are statics by index, and where they go.
+    pub fn plate(&mut self, x: f32, floor: f32, hold: f32, travel: f32, doors: &[(u16, f32, f32)]) {
+        let half = vec2(0.75, 0.12);
+        let pos = vec2(x, floor - half.y);
+        let door = |&(piece, x, y): &(u16, f32, f32)| DoorDef { piece, offset: vec2(x, y) };
+        let doors = doors.iter().map(door).collect();
+        self.map.plates.push(PlateDef { pos, half, rot: 0.0, hold, travel, doors });
     }
 
     pub fn joint(&mut self, a: BodyRef, anchor_a: Vec2, b: u16, anchor_b: Vec2, kind: JointKind) {
