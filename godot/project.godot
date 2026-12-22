@@ -3,10 +3,13 @@ config_version=5
 [application]
 
 config/name="Tumblefire"
+config/description="A physics-based party arena shooter with upgrade cards and drop-in multiplayer"
+config/version="0.1.0"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://assets/brand/icon.png"
 boot_splash/bg_color=Color(0.169, 0.141, 0.251, 1)
-boot_splash/show_image=false
+boot_splash/image="res://assets/brand/splash.png"
 
 [display]
 
@@ -28,4 +31,5 @@ common/physics_ticks_per_second=60
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
 environment/defaults/default_clear_color=Color(0.08, 0.07, 0.12, 1)

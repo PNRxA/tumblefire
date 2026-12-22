@@ -1,0 +1,286 @@
+# Builds the game for all platforms, the server, and its container image.
+#
+# On a tag vX.Y.Z everything is published. Any other run only leaves workflow artifacts:
+# "Run workflow" on the Actions page, or a push to the branch `release-test`.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [release-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A release must not be cut off halfway.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest image there is: it determines the glibc that players need.
+          - { platform: linux-x86_64, os: ubuntu-22.04 }
+          - { platform: windows-x86_64, os: windows-latest }
+          - { platform: macos-universal, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: scripts/version.sh --check "$GITHUB_REF_NAME"
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Without this, players would have to install the Visual C++ runtime.
+      - if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+      - name: Build
+        run: |
+          build() { cargo build --release --locked -p tumblefire-client -p tumblefire-server "$@"; }
+          mkdir -p out/client out/server
+          case "$RUNNER_OS" in
+            Linux)
+              build
+              cp target/release/libtumblefire_client.so out/client/
+              cp target/release/tumblefire-server out/server/
+              ;;
+            Windows)
+              build
+              cp target/release/tumblefire_client.dll out/client/
+              cp target/release/tumblefire-server.exe out/server/
+              ;;
+            macOS)
+              build --target aarch64-apple-darwin --target x86_64-apple-darwin
+              for f in client/libtumblefire_client.dylib server/tumblefire-server; do
+                lipo -create -output "out/$f" target/{aarch64,x86_64}-apple-darwin/release/"$(basename "$f")"
+                lipo -info "out/$f"
+              done
+              ;;
+          esac
+          ls -l out/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-client-${{ matrix.platform }}
+          path: out/client/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-server-${{ matrix.platform }}
+          path: out/server/
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/godot-bin
+            ~/.local/share/godot/export_templates
+          key: godot-${{ hashFiles('scripts/install-godot.sh') }}
+      - name: Install Godot
+        run: |
+          scripts/install-godot.sh ~/godot-bin
+          echo "$HOME/godot-bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-client-*
+          path: godot/bin/release
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-server-*
+          path: server
+      - name: Export the game
+        run: scripts/export.sh linux windows macos
+      - name: Pack the servers
+        run: |
+          for dir in server/build-server-*; do
+            scripts/package-server.sh "${dir#server/build-server-}" "$dir"/*
+          done
+          ls -l dist/*.zip dist/*.tar.gz
+      - name: Show what the Linux build needs
+        run: objdump -T godot/bin/release/*.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+      # One artifact each, so that nobody downloads more than they want, and as they are: these
+      # are archives already.
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-*-linux-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: "dist/tumblefire-[0-9]*-windows-x86_64.zip" } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-*-macos-universal.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-linux-x86_64.tar.gz } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-windows-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-macos-universal.tar.gz } }
+
+  # Starts what players would download, on the system it is for.
+  try:
+    name: try (${{ matrix.platform }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-22.04 }
+          - { platform: windows-x86_64, os: windows-latest }
+          - { platform: macos-universal, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tumblefire-*-${{ matrix.platform }}.*
+          path: downloads
+          merge-multiple: true
+          skip-decompress: true
+      - name: Unpack
+        run: |
+          ls -lR downloads
+          for f in downloads/*; do
+            case "$f" in
+              *.tar.gz) tar -xzf "$f" ;;
+              *) unzip -q "$f" ;;
+            esac
+          done
+          mv tumblefire-server-* server
+          mv tumblefire-[0-9]* game
+          find game server -maxdepth 3
+      - if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict --verbose=2 game/Tumblefire.app
+          lipo -info game/Tumblefire.app/Contents/{MacOS/Tumblefire,Frameworks/*.dylib}
+      - name: Play offline, then against the server, without a display
+        run: |
+          case "$RUNNER_OS" in
+            Linux) game=game/tumblefire.x86_64 ;;
+            Windows) game=game/tumblefire.exe ;;
+            macOS) game=game/Tumblefire.app/Contents/MacOS/Tumblefire ;;
+          esac
+          play() { # <log> <options>
+            log="$1"; shift
+            "$game" --headless --log-file "$PWD/$log" -- --autoplay --quit-after=10 "$@" || return 1
+            echo "--- $log"; cat "$log"
+            grep -q "joined room" "$log" && ! grep -q "without sound" "$log"
+          }
+          play offline.log --local
+          server/tumblefire-server --port 7777 &
+          sleep 2
+          play online.log --connect=ws://127.0.0.1:7777
+          kill %1
+      # Not every hosted machine has the graphics for this.
+      - name: Take a screenshot
+        id: shot
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          options=(--rendering-driver opengl3 --audio-driver Dummy --resolution 1920x1080)
+          shot=(--local --autoplay --shot-after=8)
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 > /dev/null
+              xvfb-run -a -s "-screen 0 1920x1080x24" game/tumblefire.x86_64 "${options[@]}" \
+                -- "${shot[@]}" --shot="$PWD/shot.png"
+              ;;
+            Windows)
+              game/tumblefire.exe "${options[@]}" --log-file shot.log \
+                -- "${shot[@]}" --shot="$(cygpath -m "$PWD")/shot.png"
+              cat shot.log
+              ;;
+            macOS)
+              game/Tumblefire.app/Contents/MacOS/Tumblefire "${options[@]}" \
+                -- "${shot[@]}" --shot="$PWD/shot.png"
+              ;;
+          esac
+          test -s shot.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshot-${{ matrix.platform }}
+          path: shot.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  image:
+    name: server image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/pnrxa/tumblefire-server
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t "$IMAGE" .
+      - name: Try it
+        run: |
+          docker run --rm "$IMAGE" --version
+          docker run -d --name server -p 7777:7777 "$IMAGE"
+          sleep 2
+          # A websocket handshake; the connection then stays open until curl gives up.
+          curl -si --max-time 3 -H "Connection: Upgrade" -H "Upgrade: websocket" \
+            -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dHVtYmxlZmlyZS1pcy1vawo=" \
+            http://127.0.0.1:7777/ | tee answer.txt || true
+          docker logs server
+          docker stop server
+          grep -q "101 Switching Protocols" answer.txt
+      - name: Push it
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "${GITHUB_REF_NAME#v}" latest; do
+            docker tag "$IMAGE" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+
+  publish:
+    needs: [try, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tumblefire-*
+          path: release
+          merge-multiple: true
+          skip-decompress: true
+      - name: Checksums
+        run: |
+          cd release
+          ls -l
+          test "$(ls | wc -l)" -eq 6
+          sha256sum * | tee SHA256SUMS.txt
+      - name: Create the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Tumblefire $GITHUB_REF_NAME" release/*
