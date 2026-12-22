@@ -7,8 +7,8 @@ mod build;
 mod share;
 mod validate;
 
-pub use share::{ShareError, decode_share, encode_share};
-pub use validate::{MapError, MapPart, limits, validate, validate_fully};
+pub use share::{ShareError, decode_draft, decode_share, encode_share};
+pub use validate::{MapError, MapPart, limits, problems, validate, validate_fully};
 
 use crate::math::vec2;
 use crate::protocol::*;

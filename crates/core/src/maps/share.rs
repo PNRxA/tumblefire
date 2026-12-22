@@ -41,20 +41,32 @@ pub fn encode_share(def: &MapDef) -> String {
 
 /// Whitespace is ignored. Returns only maps that pass [`validate`].
 pub fn decode_share(text: &str) -> Result<MapDef, ShareError> {
+    let def = unpack(text, limits::ENCODED_BYTES)?;
+    validate(&def).map_err(ShareError::Invalid)?;
+    Ok(def)
+}
+
+/// Room for drafts beyond the limit for finished maps.
+const DRAFT_BYTES: usize = limits::ENCODED_BYTES * 8;
+
+/// Like [`decode_share`], but for unfinished maps that may break any rule, down to numbers that
+/// are none. Only for the editor to clean up; nothing else can cope with those.
+pub fn decode_draft(text: &str) -> Result<MapDef, ShareError> {
+    unpack(text, DRAFT_BYTES)
+}
+
+/// `limit` is on the bytes of the encoded map.
+fn unpack(text: &str, limit: usize) -> Result<MapDef, ShareError> {
     // Enough for the largest map, even if it cannot be compressed.
-    let text: String =
-        text.chars().filter(|c| !c.is_whitespace()).take(limits::ENCODED_BYTES * 2).collect();
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).take(limit * 2).collect();
     let Some(body) = text.strip_prefix(PREFIX) else {
         let foreign = text.starts_with("TFM") && text.contains('-');
         return Err(if foreign { ShareError::OtherVersion } else { ShareError::NotAMap });
     };
     let bytes = from_base64(body).ok_or(ShareError::Damaged)?;
-    let limit = limits::ENCODED_BYTES;
     let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, limit)
         .map_err(|_| ShareError::Damaged)?;
-    let def = decode(&bytes).map_err(|_| ShareError::Damaged)?;
-    validate(&def).map_err(ShareError::Invalid)?;
-    Ok(def)
+    decode(&bytes).map_err(|_| ShareError::Damaged)
 }
 
 fn to_base64(bytes: &[u8]) -> String {
@@ -129,5 +141,7 @@ mod tests {
         assert_eq!(decode_share(&bomb), Err(ShareError::Damaged));
         let empty = encode_share(&MapDef::default());
         assert!(matches!(decode_share(&empty), Err(ShareError::Invalid(_))));
+        assert_eq!(decode_draft(&empty), Ok(MapDef::default()));
+        assert_eq!(decode_draft(&bomb), Err(ShareError::Damaged));
     }
 }
