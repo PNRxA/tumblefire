@@ -48,6 +48,8 @@ struct Shot {
     known: bool,
     muzzle: Vec2,
     gravity: f32,
+    /// Growth of its speed, per second.
+    accelerate: f32,
     pellets: Vec<Pellet>,
 }
 
@@ -55,7 +57,7 @@ struct Pellet {
     id: Option<BulletId>,
     state: BulletState,
     vel: Vec2,
-    /// Seconds until it hits something solid.
+    /// Seconds until it hits something solid, if it keeps its speed.
     reach: f32,
     offset: Vec2,
     /// Where it was last shown.
@@ -69,10 +71,14 @@ struct Pellet {
 }
 
 impl Shot {
+    /// How long it would have taken to get where it is after `t` seconds at its first speed.
+    fn stretched(&self, t: f32) -> f32 {
+        if self.accelerate > 0.0 { (self.accelerate * t).exp_m1() / self.accelerate } else { t }
+    }
     /// Where a pellet is after some time, not considering obstacles.
     fn guess(&self, p: &Pellet, ticks: f64) -> Vec2 {
         let t = ticks.max(0.0) as f32 * DT;
-        self.muzzle + p.vel * t + Vec2 { x: 0.0, y: 0.5 * self.gravity * t * t }
+        self.muzzle + p.vel * self.stretched(t) + Vec2 { x: 0.0, y: 0.5 * self.gravity * t * t }
     }
 }
 
@@ -120,6 +126,7 @@ impl Shots {
             known: false,
             muzzle,
             gravity: GRAVITY * stats.bullet_gravity,
+            accelerate: stats.accelerate,
             pellets: (0..pellets).map(&mut pellet).collect(),
         });
     }
@@ -192,7 +199,7 @@ impl Shots {
                     Track::Ended => (None, p.state, p.vel),
                     Track::Unknown => {
                         let lost = shot.known && p.id.is_none();
-                        let there = !lost && age as f32 * DT < p.reach;
+                        let there = !lost && shot.stretched(age as f32 * DT) < p.reach;
                         (there.then(|| shot.guess(p, age)), p.state, p.vel)
                     }
                 };
