@@ -102,6 +102,12 @@ bitflags::bitflags! {
         const HEAVY = 1 << 9;
         /// Was turned around by a pulse.
         const DEFLECTED = 1 << 10;
+        /// Clings to what it hits and blows up a moment later. Once stuck, its velocity is zero.
+        const STICKY = 1 << 11;
+        /// Stuns.
+        const SHOCK = 1 << 12;
+        /// Turns around and returns to its owner.
+        const BOOMERANG = 1 << 13;
     }
 }
 
