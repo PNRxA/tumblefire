@@ -17,13 +17,20 @@
 //! ```
 
 mod config;
+mod deals;
 mod flow;
 mod ghosts;
 mod inputs;
+mod modes;
+mod rules;
+mod settings;
+mod social;
+mod teams;
 
-pub use config::{RoomConfig, Timing};
+pub use config::{BotSpec, RoomConfig, Timing};
+pub use settings::map_problem;
 
-use crate::bots::{BOT_NAMES, Bot, BotLevel};
+use crate::bots::{BOT_NAMES, Bot};
 use crate::cards::CardId;
 use crate::math::vec2;
 use crate::protocol::*;
@@ -33,8 +40,11 @@ use crate::{DT, MAX_PLAYERS, SNAPSHOT_RATE, TICK_RATE, TICKS_PER_SNAPSHOT, Vec2,
 use flow::Offer;
 use ghosts::Ghost;
 use inputs::InputQueue;
+use modes::Progress;
 use rand::seq::SliceRandom;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
+use settings::MapKey;
+use social::Vote;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -45,8 +55,27 @@ const MAX_OUTBOX: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinError {
-    /// Every slot is taken by a human.
+    /// Every slot is taken by a human, or there are too many spectators.
     Full,
+    /// The others have removed them not long ago.
+    Barred,
+}
+
+/// Somebody who wants to come in.
+#[derive(Clone, Debug, Default)]
+pub struct Guest {
+    pub name: String,
+    pub look: PlayerLook,
+    /// See [`Room::join_as`].
+    pub token: Option<RejoinToken>,
+    pub spectate: bool,
+}
+
+/// What somebody is in the room for.
+enum Role {
+    Player,
+    Spectator,
+    Bot { bot: Box<Bot>, pin: Option<u8>, placed: bool },
 }
 
 struct Member {
@@ -58,11 +87,18 @@ struct Member {
     /// Had their chance in this round (see [`Room::rounds`]) and left.
     spent: Option<u32>,
     /// `Some` for bots.
-    bot: Option<Bot>,
+    bot: Option<Box<Bot>>,
+    /// The team the host has chosen for a bot.
+    pin: Option<u8>,
     /// Reliable messages not yet collected by the transport. Unused for bots.
     outbox: Vec<ServerMsg>,
     inputs: InputQueue,
     last_emote: Option<Tick>,
+    /// On [`Room::clock`], like the next one: when they may call a vote again.
+    last_chat: Option<u32>,
+    vote_after: u32,
+    /// To watch or not to watch, once the round is over.
+    wants: Option<bool>,
     /// Damage dealt this match.
     damage: u32,
     /// Has not been in the arena since joining.
@@ -70,12 +106,30 @@ struct Member {
     offer: Option<Offer>,
     /// Catch-up cards still to be picked, including one being offered.
     owed: u8,
-    /// Has answered this phase's regular offer.
-    picked: bool,
+    /// Regular offers that follow the current one.
+    more_picks: u8,
+    /// Regular offers answered in this phase.
+    picks: u8,
+    /// In [`Mode::Stock`], including the current one.
+    lives: u8,
+    /// How many had joined before them. Ids wrap around, this does not.
+    seniority: u32,
+}
+
+impl Member {
+    fn forgo_cards(&mut self) {
+        self.offer = None;
+        self.owed = 0;
+        self.more_picks = 0;
+    }
 }
 
 pub struct Room {
+    /// As it was in the beginning. What can change is in `settings`.
     config: RoomConfig,
+    settings: RoomSettings,
+    /// The rules in force.
+    setup: RoundSetup,
     sim: Sim,
     members: BTreeMap<PlayerId, Member>,
     /// People who left and may return.
@@ -85,6 +139,9 @@ pub struct Room {
     /// Rounds started since the room was created.
     rounds: u32,
     next_id: PlayerId,
+    joined: u32,
+    /// As last reported.
+    shown_host: Option<PlayerId>,
     next_offer: u16,
 
     phase: Phase,
@@ -96,11 +153,23 @@ pub struct Room {
     /// When all but one were out.
     settling: Option<Tick>,
     /// Outcome of the last round of this match.
-    last_round: Option<Option<PlayerId>>,
+    last_round: Option<Option<Side>>,
+    /// The match ended before anybody had won.
+    cut_short: bool,
+    /// Rounds won by each team.
+    team_scores: Vec<u8>,
+    progress: Progress,
     standings: Vec<Standing>,
-    /// Indices into the config's maps still to be played, last one next.
-    map_bag: Vec<usize>,
-    last_map: Option<usize>,
+    /// Maps still to be played, last one next.
+    map_bag: Vec<MapKey>,
+    last_map: Option<MapKey>,
+
+    vote: Option<Vote>,
+    /// Tokens of those who were removed, and until when that counts.
+    barred: Vec<(RejoinToken, u32)>,
+    removed: Vec<(PlayerId, String)>,
+    /// The bots of the config are placed when the first human comes.
+    lineup_due: bool,
 
     /// Events of the current tick, not yet put into outboxes.
     pending: Vec<GameEvent>,
@@ -113,7 +182,7 @@ impl Room {
     pub fn new(mut config: RoomConfig) -> Self {
         assert!(!config.maps.is_empty(), "a room needs at least one map");
         config.max_players = config.max_players.clamp(1, MAX_PLAYERS);
-        config.bot_fill = config.bot_fill.min(config.max_players as u8);
+        let settings = config.initial_settings();
         let mut room = Self {
             sim: Sim::new(config.maps[0].clone(), config.seed),
             members: BTreeMap::new(),
@@ -121,6 +190,8 @@ impl Room {
             clock: 0,
             rounds: 0,
             next_id: 0,
+            joined: 0,
+            shown_host: None,
             next_offer: 0,
             phase: Phase::Warmup,
             round: 0,
@@ -129,6 +200,15 @@ impl Room {
             sudden_death: None,
             settling: None,
             last_round: None,
+            cut_short: false,
+            team_scores: vec![],
+            progress: Progress::default(),
+            setup: RoundSetup::default(),
+            settings,
+            vote: None,
+            barred: vec![],
+            removed: vec![],
+            lineup_due: true,
             standings: vec![],
             map_bag: vec![],
             last_map: None,
@@ -141,6 +221,11 @@ impl Room {
         room.sim.load_map(map);
         room.sim.respawn_ticks = Some(ticks(room.config.timing.respawn) as u16);
         room.sim.drain_events();
+        room.adopt_settings();
+        if room.config.attract {
+            room.lineup_due = false;
+            room.place_lineup();
+        }
         room.balance_bots(true);
         room
     }
@@ -153,18 +238,32 @@ impl Room {
     pub fn sim(&self) -> &Sim {
         &self.sim
     }
+    /// People, including those who only watch.
     pub fn human_count(&self) -> usize {
         self.members.values().filter(|m| m.bot.is_none()).count()
     }
-    /// Whoever may change room settings: the human with the lowest id, i.e. the first to have
-    /// joined among those still here.
+    /// People who play.
+    pub fn player_count(&self) -> usize {
+        self.fighters().filter(|m| m.bot.is_none()).count()
+    }
+    /// Everybody but the spectators.
+    fn fighters(&self) -> impl Iterator<Item = &Member> {
+        self.members.values().filter(|m| !m.entry.spectator)
+    }
+    /// Whoever may change room settings, see [`Welcome::host`].
     pub fn host(&self) -> Option<PlayerId> {
-        self.members.iter().find(|(_, m)| m.bot.is_none()).map(|(&id, _)| id)
+        let people = self.members.values().filter(|m| m.bot.is_none());
+        people.min_by_key(|m| m.seniority).map(|m| m.entry.id)
     }
     /// Whether somebody is one round away from winning the match, or already has.
     pub fn match_nearly_over(&self) -> bool {
         self.phase != Phase::MatchEnd
-            && self.roster().any(|r| r.score + 1 >= self.config.points_to_win.max(2))
+            && self.points().any(|p| p + 1 >= self.settings.points_to_win.max(2))
+    }
+    /// Rounds won, by whoever can win any.
+    fn points(&self) -> impl Iterator<Item = u8> {
+        let alone = self.fighters().filter(|m| m.entry.team.is_none()).map(|m| m.entry.score);
+        self.team_scores.iter().copied().chain(alone)
     }
     pub fn roster(&self) -> impl Iterator<Item = &RosterEntry> {
         self.members.values().map(|m| &m.entry)
@@ -174,7 +273,7 @@ impl Room {
         &self.recent
     }
     pub fn bot_level(&self, id: PlayerId) -> Option<BotLevel> {
-        self.members.get(&id)?.bot.as_ref().map(Bot::level)
+        self.members.get(&id)?.bot.as_ref().map(|b| b.level())
     }
     /// Whether a snapshot should be sent after the current tick.
     pub fn snapshot_due(&self) -> bool {
@@ -198,6 +297,7 @@ impl Room {
             bullets: self.sim.bullet_states(),
             props: self.sim.prop_states(),
             own: self.sim.own_state(id),
+            objective: self.objective(),
         }
     }
 
@@ -213,10 +313,11 @@ impl Room {
             snapshot_rate: SNAPSHOT_RATE as u8,
             room: RoomInfo {
                 code: self.config.code.clone(),
-                private: self.config.private,
-                max_players: self.config.max_players as u8,
-                points_to_win: self.config.points_to_win,
-                bot_fill: self.config.bot_fill,
+                private: !self.settings.public,
+                max_players: self.settings.max_players,
+                points_to_win: self.settings.points_to_win,
+                bot_fill: self.settings.bot_fill,
+                founded_private: self.config.private,
             },
             extra_props: self
                 .sim
@@ -229,6 +330,10 @@ impl Room {
             roster: self.roster().cloned().collect(),
             phase: self.phase(),
             rejoin: self.members.get(&id).map_or(RejoinToken::default(), |m| m.token),
+            settings: Box::new(self.settings.clone()),
+            setup: self.setup.clone(),
+            team_scores: self.team_scores.clone(),
+            host: self.host(),
         }
     }
 
@@ -248,19 +353,38 @@ impl Room {
         look: PlayerLook,
         token: Option<RejoinToken>,
     ) -> Result<PlayerId, JoinError> {
+        self.admit(Guest { name: name.into(), look, token, spectate: false })
+    }
+
+    /// The general form of [`Room::join`].
+    pub fn admit(&mut self, guest: Guest) -> Result<PlayerId, JoinError> {
+        let Guest { name, look, token, spectate } = guest;
+        if token.is_some_and(|t| self.barred(t)) {
+            return Err(JoinError::Barred);
+        }
         let token = token.filter(|&t| self.knows(t));
         if let Some(id) = token.and_then(|t| self.member_with(t)) {
             self.remove_member(id);
         }
-        if self.members.len() >= self.config.max_players && !self.remove_one_bot(|_, _| true) {
+        let max = self.settings.max_players as usize;
+        let full = if spectate {
+            self.spectator_count() >= MAX_SPECTATORS
+        } else {
+            self.player_count() >= max
+                || (self.fighters().count() >= max && !self.remove_one_bot(|_, _| true))
+        };
+        if full {
             return Err(JoinError::Full);
         }
         // The newcomer's Welcome already includes whatever is still pending.
         self.flush_events();
-        let returned = token.and_then(|t| self.revive(t, clean_name(name), look));
+        let returned = token.and_then(|t| self.revive(t, clean_name(&name), look, spectate));
         let id = match returned {
             Some((id, _)) => id,
-            None => self.add_member(clean_name(name), look, None),
+            None => {
+                let role = if spectate { Role::Spectator } else { Role::Player };
+                self.add_member(clean_name(&name), look, role)
+            }
         };
         // Everyone else hears about it; the newcomer gets the Welcome instead, first of all.
         self.flush_events_except(id);
@@ -268,7 +392,13 @@ impl Room {
         self.members.get_mut(&id).expect("just added").outbox.push(welcome);
         match returned {
             Some((_, missed)) => self.place_returned(id, missed),
-            None => self.place_newcomer(id, false),
+            None => self.place_newcomer(id, true),
+        }
+        for event in self.vote_events() {
+            self.send_private(id, event);
+        }
+        if std::mem::take(&mut self.lineup_due) {
+            self.place_lineup();
         }
         self.balance_bots(false);
         Ok(id)
@@ -291,9 +421,14 @@ impl Room {
         self.human_count() == 0 && !self.config.attract
     }
 
-    /// Whoever comes next finds a fresh room.
+    /// Whoever comes next finds a fresh room, with the settings it had in the beginning.
     fn start_over(&mut self) {
-        self.balance_bots(true);
+        self.drop_all_bots();
+        self.vote = None;
+        self.lineup_due = true;
+        self.settings = self.config.initial_settings();
+        self.map_bag.clear();
+        self.last_map = None;
         self.start_warmup();
     }
 
@@ -302,30 +437,39 @@ impl Room {
         let Some(member) = self.members.remove(&id) else { return false };
         self.sim.remove_blob(id);
         self.emit(GameEvent::PlayerLeft { id });
+        self.sync_truce();
         if member.bot.is_none() {
             self.remember(member);
         }
         true
     }
 
-    fn add_member(&mut self, name: String, look: PlayerLook, bot: Option<Bot>) -> PlayerId {
+    fn add_member(&mut self, name: String, look: PlayerLook, role: Role) -> PlayerId {
         while self.members.contains_key(&self.next_id) || self.is_ghost(self.next_id) {
             self.next_id = self.next_id.wrapping_add(1);
         }
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
-        let entry = RosterEntry {
-            id,
-            name: self.free_name(&name, id),
-            look: PlayerLook { color: self.free_color(look.color, id), ..look },
-            bot: bot.is_some(),
-            score: 0,
-            kills: 0,
-            deaths: 0,
-            cards: vec![],
+        let shown = PlayerLook { color: self.free_color(look.color, id), ..look };
+        let mut entry = RosterEntry::new(id, self.free_name(&name, id), shown);
+        entry.spectator = matches!(role, Role::Spectator);
+        let (bot, pin) = match role {
+            Role::Player | Role::Spectator => (None, None),
+            Role::Bot { bot, pin, placed } => {
+                (entry.bot, entry.placed) = (true, placed);
+                entry.bot_level = Some(bot.level());
+                (Some(bot), pin)
+            }
         };
+        if !entry.spectator {
+            let wanted = pin.filter(|&t| t < self.setup.teams);
+            entry.team = wanted.or_else(|| self.neediest_team());
+            if let Some(&score) = entry.team.and_then(|t| self.team_scores.get(t as usize)) {
+                entry.score = score;
+            }
+            self.sim.add_blob(id, Stats::for_player(&[], self.setup.mutators));
+        }
         self.emit(GameEvent::PlayerJoined(entry.clone()));
-        self.sim.add_blob(id, Stats::default());
         let member = Member {
             entry,
             asked: (name, look),
@@ -333,16 +477,25 @@ impl Room {
             token: RejoinToken(rand::random()),
             spent: None,
             bot,
+            pin,
             outbox: vec![],
             inputs: InputQueue::default(),
             last_emote: None,
+            last_chat: None,
+            vote_after: 0,
+            wants: None,
             damage: 0,
             waiting: true,
             offer: None,
             owed: 0,
-            picked: false,
+            more_picks: 0,
+            picks: 0,
+            lives: 0,
+            seniority: self.joined,
         };
+        self.joined = self.joined.wrapping_add(1);
         self.members.insert(id, member);
+        self.sync_truce();
         id
     }
 
@@ -371,54 +524,6 @@ impl Room {
             short.trim_end().to_string() + &number
         });
         numbered.into_iter().find(|name| !taken(name)).expect("there are more numbers than members")
-    }
-
-    /// Adds or removes bots until the room has `bot_fill` players, or none without humans.
-    /// Surplus bots that are still fighting stay until the next round (`boundary`).
-    fn balance_bots(&mut self, boundary: bool) {
-        let humans = self.human_count();
-        let want = match humans {
-            0 if !self.config.attract => 0,
-            _ => (self.config.bot_fill as usize).max(humans),
-        };
-        let phase = self.phase;
-        while self.members.len() > want
-            && self.remove_one_bot(|_, alive| {
-                boundary || phase == Phase::Warmup || (phase != Phase::MatchEnd && !alive)
-            })
-        {}
-        while self.members.len() < want {
-            let start = self.rng.random_range(0..BOT_NAMES.len());
-            let name = (0..BOT_NAMES.len())
-                .map(|i| BOT_NAMES[(start + i) % BOT_NAMES.len()])
-                .find(|n| self.roster().all(|r| r.name != *n))
-                .unwrap_or("Bot");
-            let look = PlayerLook {
-                color: self.rng.random(),
-                face: self.rng.random(),
-                hat: self.rng.random(),
-            };
-            let level = self.config.bot_level.unwrap_or_else(|| BotLevel::random(&mut self.rng));
-            let bot = Bot::new(self.rng.random(), level);
-            let id = self.add_member(name.into(), look, Some(bot));
-            self.place_newcomer(id, true);
-        }
-    }
-
-    /// Removes the most expendable bot among those that `may_go(id, alive)`: rather a dead one,
-    /// then the one with the fewest points, then the newest. Returns whether there was one.
-    fn remove_one_bot(&mut self, may_go: impl Fn(PlayerId, bool) -> bool) -> bool {
-        let alive = |id| self.sim.blobs().get(&id).is_some_and(|b| b.alive());
-        let bots = self.members.values().filter(|m| m.bot.is_some()).map(|m| &m.entry);
-        let id = bots
-            .filter(|r| may_go(r.id, alive(r.id)))
-            .min_by_key(|r| (alive(r.id), r.score, Reverse(r.id)))
-            .map(|r| r.id);
-        let Some(id) = id else { return false };
-        self.members.remove(&id);
-        self.sim.remove_blob(id);
-        self.emit(GameEvent::PlayerLeft { id });
-        true
     }
 
     // ---------------------------------------------------------------- messages
@@ -453,16 +558,38 @@ impl Room {
                 self.refuse(id, "only the host can change the number of bots");
             }
             ClientMsg::SetBotFill(n) => {
-                self.config.bot_fill = n.min(self.config.max_players as u8 - 1);
-                self.emit(GameEvent::BotFillChanged(self.config.bot_fill));
-                self.balance_bots(false);
+                let bot_fill = n.min(self.settings.max_players - 1);
+                self.apply_settings(RoomSettings { bot_fill, ..self.settings.clone() });
             }
             ClientMsg::Ping { time } => member.outbox.push(ServerMsg::Pong { time, tick }),
             ClientMsg::Leave => self.leave(id),
+            ClientMsg::ListRooms { .. } => self.refuse(id, "already in a room"),
+            ClientMsg::SetSettings(new) => self.set_settings(id, *new),
+            ClientMsg::AddBot { .. }
+            | ClientMsg::RemoveBot { .. }
+            | ClientMsg::SetBot { .. }
+            | ClientMsg::ShuffleTeams
+            | ClientMsg::Kick { .. }
+                if !host =>
+            {
+                self.refuse(id, "only the host can do that");
+            }
+            ClientMsg::AddBot { level, team } => self.host_adds_bot(id, level, team),
+            ClientMsg::RemoveBot { id: bot } => self.host_removes_bot(id, bot),
+            ClientMsg::SetBot { id: bot, level, team } => {
+                self.host_changes_bot(id, bot, level, team);
+            }
+            ClientMsg::ShuffleTeams => self.shuffle_teams(id),
+            ClientMsg::SetTeam { team } => self.choose_team(id, team),
+            ClientMsg::SetSpectating(watch) => self.wish_to_spectate(id, watch),
+            ClientMsg::Chat(preset) => self.chat(id, preset),
+            ClientMsg::Kick { target } => self.kick(id, target),
+            ClientMsg::CallVote { target } => self.call_vote(id, target),
+            ClientMsg::CastVote { yes } => self.cast_vote(id, yes),
         }
     }
 
-    fn refuse(&mut self, id: PlayerId, why: &str) {
+    pub fn refuse(&mut self, id: PlayerId, why: &str) {
         if let Some(m) = self.members.get_mut(&id) {
             m.outbox.push(ServerMsg::Error { code: ErrorCode::BadRequest, message: why.into() });
         }
@@ -473,9 +600,18 @@ impl Room {
         self.members.get_mut(&id).map(|m| std::mem::take(&mut m.outbox)).unwrap_or_default()
     }
 
+    /// Takes in what the sim has reported.
+    fn absorb(&mut self) {
+        for mut event in self.sim.drain_events() {
+            self.amend(&mut event);
+            self.pending.push(event.clone());
+            self.on_event(&event);
+        }
+    }
+
     /// Queues an event for everybody, after anything the sim has reported so far.
     fn emit(&mut self, event: GameEvent) {
-        self.pending.extend(self.sim.drain_events());
+        self.absorb();
         self.pending.push(event);
     }
 
@@ -487,7 +623,12 @@ impl Room {
         self.flush(Some(id));
     }
     fn flush(&mut self, except: Option<PlayerId>) {
-        self.pending.extend(self.sim.drain_events());
+        self.absorb();
+        let host = self.host();
+        if let Some(id) = host.filter(|_| host != self.shown_host) {
+            self.pending.push(GameEvent::HostChanged { id });
+        }
+        self.shown_host = host;
         if self.pending.is_empty() {
             return;
         }
@@ -516,9 +657,10 @@ impl Room {
             self.members.iter().filter(|(_, m)| silent(m)).map(|(&id, _)| id).collect();
         for id in ids {
             let mut fresh = vec![ServerMsg::Welcome(Box::new(self.welcome_for(id)))];
-            if let Some(offer) = self.offer_event(id) {
-                let batch = EventBatch { tick: self.sim.tick(), events: vec![offer] };
-                fresh.push(ServerMsg::Events(batch));
+            let events: Vec<GameEvent> =
+                self.offer_event(id).into_iter().chain(self.vote_events()).collect();
+            if !events.is_empty() {
+                fresh.push(ServerMsg::Events(EventBatch { tick: self.sim.tick(), events }));
             }
             self.members.get_mut(&id).expect("id from the map").outbox = fresh;
         }
@@ -538,13 +680,12 @@ impl Room {
     pub fn grant_card(&mut self, id: PlayerId, card: CardId, auto: bool) {
         let Some(member) = self.members.get_mut(&id) else { return };
         member.entry.cards.push(card);
-        self.sim.set_stats(id, Stats::from_cards(&member.entry.cards));
+        self.update_stats(id);
         self.emit(GameEvent::CardPicked { id, card, auto });
     }
 }
 
 /// [`sanitize_name`], also without invisible and direction-changing characters.
 fn clean_name(name: &str) -> String {
-    let odd = |c: char| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    sanitize_name(&name.chars().filter(|&c| !odd(c)).collect::<String>())
+    sanitize_name(&name.chars().filter(|&c| !invisible(c)).collect::<String>())
 }

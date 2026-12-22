@@ -76,6 +76,7 @@ mod tests {
             look: PlayerLook::default(),
             room: RoomSelector::Quick,
             rejoin: None,
+            spectate: false,
         };
         Local::new(hello, RoomConfig::default())
     }

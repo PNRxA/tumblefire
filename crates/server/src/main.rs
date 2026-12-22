@@ -1,6 +1,6 @@
 use clap::Parser;
 use tokio::net::TcpListener;
-use tumblefire_server::{RoomSettings, serve_until};
+use tumblefire_server::{ServerConfig, serve_until};
 
 /// Tumblefire dedicated server.
 ///
@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     tracing::info!("listening on ws://{}", listener.local_addr()?);
-    let settings = RoomSettings {
+    let settings = ServerConfig {
         bot_fill: args.bot_fill,
         points_to_win: args.points_to_win,
         max_rooms: args.max_rooms,

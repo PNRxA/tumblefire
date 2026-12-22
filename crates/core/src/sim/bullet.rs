@@ -290,6 +290,7 @@ impl Sim {
         let target = self
             .blobs
             .iter()
+            .filter(|&(&id, _)| !self.truce.allies(id, b.owner))
             .filter(|&(&id, blob)| id != b.owner && blob.alive() && blob.shield_ticks == 0)
             .filter_map(|(&id, _)| self.blob_pos(id))
             .map(|p| p - b.pos)
@@ -332,10 +333,10 @@ impl Sim {
     /// The end of a sticky bullet.
     fn detonate(&mut self, id: BulletId, b: &Bullet, spare: Option<PlayerId>) {
         self.expire(id, b);
-        self.blast(b, spare);
+        self.burst(b, spare);
     }
 
-    fn blast(&mut self, b: &Bullet, spare: Option<PlayerId>) {
+    fn burst(&mut self, b: &Bullet, spare: Option<PlayerId>) {
         let damage = b.current_damage() * b.stats.explosive_damage;
         self.queue_explosion(
             0,
@@ -414,7 +415,7 @@ impl Sim {
             HitTarget::World | HitTarget::Bullet(_) => {}
         }
         if b.stats.explosive_radius > 0.0 {
-            self.blast(b, spare);
+            self.burst(b, spare);
         }
         if b.split > 0 {
             let out = if target == HitTarget::World { reflect(dir, normal) } else { dir };

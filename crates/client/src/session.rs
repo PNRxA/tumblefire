@@ -110,7 +110,7 @@ impl Session {
                         view.push_events(batch);
                     }
                 }
-                ServerMsg::Pong { .. } => {}
+                ServerMsg::Pong { .. } | ServerMsg::RoomList(_) => {}
                 ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
                     news.push(News::Refused(message));
                 }

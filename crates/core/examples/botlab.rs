@@ -51,7 +51,7 @@ fn main() {
                 }
             };
             match event {
-                GameEvent::RoundEnded { winner, scores } => {
+                GameEvent::RoundEnded { winner, scores, .. } => {
                     rounds += 1;
                     per_map.entry(room.sim().map().def.name.clone()).or_default().0 += 1;
                     for (id, _) in scores {

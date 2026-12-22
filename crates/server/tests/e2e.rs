@@ -10,13 +10,13 @@ use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::Timing;
 use tumblefire_server::headless::HeadlessClient;
-use tumblefire_server::{RoomSettings, serve, serve_until};
+use tumblefire_server::{ServerConfig, serve, serve_until};
 
 async fn start_server() -> String {
-    start_server_with(RoomSettings { bot_fill: 0, ..Default::default() }).await
+    start_server_with(ServerConfig { bot_fill: 0, ..Default::default() }).await
 }
 
-async fn start_server_with(settings: RoomSettings) -> String {
+async fn start_server_with(settings: ServerConfig) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(listener, settings));
@@ -112,6 +112,7 @@ async fn bad_first_messages_are_explained() {
         look: PlayerLook::default(),
         room: RoomSelector::Quick,
         rejoin: None,
+        spectate: false,
     };
     for (msg, expected) in [
         (ClientMsg::Hello(hello), ErrorCode::VersionMismatch),
@@ -182,7 +183,7 @@ async fn chatter_is_rate_limited() {
 #[tokio::test]
 async fn limits_on_rooms_and_connections() {
     let settings =
-        RoomSettings { bot_fill: 0, max_rooms: 1, max_connections: 3, ..Default::default() };
+        ServerConfig { bot_fill: 0, max_rooms: 1, max_connections: 3, ..Default::default() };
     let url = start_server_with(settings).await;
     let _a = HeadlessClient::join(&url, "A", RoomSelector::Quick).await.unwrap();
     let create = RoomSelector::Create { private: true };
@@ -202,7 +203,7 @@ async fn shutdown_says_goodbye() {
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let shutdown = async { stopped.await.unwrap_or_default() };
-    let server = tokio::spawn(serve_until(listener, RoomSettings::default(), shutdown));
+    let server = tokio::spawn(serve_until(listener, ServerConfig::default(), shutdown));
     let mut a = HeadlessClient::join(&url, "A", RoomSelector::Quick).await.unwrap();
     let private = RoomSelector::Create { private: true };
     let mut b = HeadlessClient::join(&url, "B", private).await.unwrap();
@@ -269,7 +270,7 @@ fn short_rounds() -> Timing {
 #[tokio::test]
 async fn drop_in_and_out_of_a_running_match() {
     let timing = short_rounds();
-    let settings = RoomSettings { bot_fill: 2, points_to_win: 2, timing, ..Default::default() };
+    let settings = ServerConfig { bot_fill: 2, points_to_win: 2, timing, ..Default::default() };
     let url = start_server_with(settings).await;
     let mut players = vec![];
     for (i, seconds) in [None, Some(5.0), Some(12.0), Some(8.0)].into_iter().enumerate() {
@@ -316,7 +317,7 @@ fn phase_is(phase: Phase) -> impl FnMut(&ServerMsg) -> Option<()> {
 
 #[tokio::test]
 async fn coming_back_is_not_a_second_life() {
-    let settings = RoomSettings {
+    let settings = ServerConfig {
         bot_fill: 4,
         points_to_win: 20,
         timing: Timing { sudden_death_after: 4.0, ..short_rounds() },
@@ -381,7 +382,7 @@ async fn coming_back_is_not_a_second_life() {
 #[tokio::test]
 async fn an_abandoned_room_waits_for_its_players() {
     let grace = Timing { rejoin_grace: 18.0, ..short_rounds() };
-    let settings = RoomSettings { timing: grace, ..Default::default() };
+    let settings = ServerConfig { timing: grace, ..Default::default() };
     let url = start_server_with(settings).await;
     let private = RoomSelector::Create { private: true };
     let mut me = HeadlessClient::join(&url, "Me", private).await.unwrap();

@@ -1,24 +1,29 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::MissedTickBehavior;
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::Bytes;
+use tumblefire_core::TICK_RATE;
+use tumblefire_core::maps::validate_fully;
 use tumblefire_core::protocol::*;
-use tumblefire_core::room::{JoinError, Room, RoomConfig, Timing};
-use tumblefire_core::{MAX_PLAYERS, TICK_RATE};
+use tumblefire_core::room::{Guest, JoinError, Room, RoomConfig, Timing, map_problem};
 
 /// How long a room without people is kept, at least. While somebody may still return to their
 /// place in it (see [`Timing::rejoin_grace`]), it stays in any case.
 const EMPTY_ROOM_LINGER: Duration = Duration::from_secs(15);
 /// Reliable messages a client may lag behind before it is dropped (several seconds' worth).
 const OUTBOX_CAPACITY: usize = 512;
+/// Trial runs of custom maps at the same time, over all rooms.
+const TRIALS: usize = 2;
+/// Addresses a room keeps out at the same time.
+const MAX_BARRED: usize = 64;
 /// No vowels, so codes do not spell words, and nothing easily confused.
 const CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
 #[derive(Clone, Debug)]
-pub struct RoomSettings {
+pub struct ServerConfig {
     /// Bots top new rooms up to this many players; the host of a room can change it.
     pub bot_fill: u8,
     pub points_to_win: u8,
@@ -28,7 +33,7 @@ pub struct RoomSettings {
     pub timing: Timing,
 }
 
-impl Default for RoomSettings {
+impl Default for ServerConfig {
     fn default() -> Self {
         let RoomConfig { bot_fill, points_to_win, timing, .. } = RoomConfig::default();
         Self { bot_fill, points_to_win, max_rooms: 200, max_connections: 2000, timing }
@@ -51,20 +56,26 @@ pub struct Seat {
     pub reliable: mpsc::Receiver<Bytes>,
     /// Newest encoded snapshot; slow connections skip the ones in between.
     pub snapshots: watch::Receiver<Bytes>,
-    /// Set when the player was removed for not keeping up.
-    pub too_slow: Arc<AtomicBool>,
+    pub farewell: Farewell,
 }
+
+/// Why the room has removed somebody, if it was the room.
+pub type Farewell = Arc<OnceLock<(ErrorCode, String)>>;
 
 pub enum Command {
     Join {
-        name: String,
-        look: PlayerLook,
-        rejoin: Option<RejoinToken>,
+        guest: Guest,
+        peer: Option<IpAddr>,
         reply: oneshot::Sender<Result<Joined, JoinError>>,
     },
     Message {
         from: Sender,
         msg: ClientMsg,
+    },
+    /// Settings whose maps have been tried out, or what is wrong with them.
+    Vetted {
+        from: Sender,
+        result: Result<Box<RoomSettings>, String>,
     },
     Disconnected {
         from: Sender,
@@ -77,22 +88,20 @@ pub struct Joined {
     me: Sender,
     reliable: mpsc::Receiver<Bytes>,
     snapshots: watch::Receiver<Bytes>,
-    too_slow: Arc<AtomicBool>,
+    farewell: Farewell,
 }
 
-/// What matchmaking needs to know about a running room.
+/// What people outside of a running room need to know about it.
 #[derive(Default)]
-struct Status {
-    humans: AtomicUsize,
-    /// The match will be decided soon, so this is not the best time to join.
-    late: AtomicBool,
+struct Listing {
+    public: bool,
+    summary: RoomSummary,
 }
 
 #[derive(Clone)]
 struct RoomHandle {
     commands: mpsc::Sender<Command>,
-    status: Arc<Status>,
-    private: bool,
+    listing: Arc<Mutex<Listing>>,
 }
 
 #[derive(Default)]
@@ -102,22 +111,27 @@ struct Directory {
 }
 
 pub struct Rooms {
-    settings: RoomSettings,
+    settings: ServerConfig,
     directory: Arc<Mutex<Directory>>,
+    trials: Arc<Semaphore>,
 }
 
 impl Rooms {
-    pub fn new(settings: RoomSettings) -> Self {
-        Self { settings, directory: Default::default() }
+    pub fn new(settings: ServerConfig) -> Self {
+        Self { settings, directory: Default::default(), trials: Arc::new(Semaphore::new(TRIALS)) }
     }
 
     /// Finds or creates the room a player asked for and seats them in it.
-    pub async fn join(&self, hello: Hello) -> Result<Seat, ErrorCode> {
+    pub async fn join(&self, hello: Hello, peer: Option<IpAddr>) -> Result<Seat, ErrorCode> {
+        // Rooms that quick play need not try again.
+        let mut tried: Vec<String> = vec![];
         // A room can fill up or close between choosing and joining it, so quick play retries.
         for _ in 0..8 {
             let room = match &hello.room {
-                RoomSelector::Quick => match self.best_open_room() {
+                RoomSelector::Quick => match self.best_open_room(&tried, hello.spectate) {
                     Some(room) => room,
+                    // Nothing to see.
+                    None if hello.spectate => return Err(ErrorCode::RoomNotFound),
                     None => self.create(false)?,
                 },
                 RoomSelector::Code(code) => {
@@ -128,17 +142,23 @@ impl Rooms {
                 RoomSelector::Create { private } => self.create(*private)?,
             };
             let (reply, response) = oneshot::channel();
-            let (name, look, rejoin) = (hello.name.clone(), hello.look, hello.rejoin);
-            let join = Command::Join { name, look, rejoin, reply };
-            if room.commands.send(join).await.is_err() {
+            let guest = Guest {
+                name: hello.name.clone(),
+                look: hello.look,
+                token: hello.rejoin,
+                spectate: hello.spectate,
+            };
+            tried.push(room.code());
+            if room.commands.send(Command::Join { guest, peer, reply }).await.is_err() {
                 continue;
             }
             match response.await {
-                Ok(Ok(Joined { me, reliable, snapshots, too_slow })) => {
-                    return Ok(Seat { me, room: room.commands, reliable, snapshots, too_slow });
+                Ok(Ok(Joined { me, reliable, snapshots, farewell })) => {
+                    return Ok(Seat { me, room: room.commands, reliable, snapshots, farewell });
                 }
-                Ok(Err(JoinError::Full)) if hello.room == RoomSelector::Quick => continue,
+                Ok(Err(_)) if hello.room == RoomSelector::Quick => continue,
                 Ok(Err(JoinError::Full)) => return Err(ErrorCode::RoomFull),
+                Ok(Err(JoinError::Barred)) => return Err(ErrorCode::Kicked),
                 Err(_) => continue,
             }
         }
@@ -151,14 +171,33 @@ impl Rooms {
 
     /// The fullest public room with a free slot. Rooms where the match is about to be decided
     /// are second choice, but still better than an empty one: people want company.
-    fn best_open_room(&self) -> Option<RoomHandle> {
+    fn best_open_room(&self, tried: &[String], spectate: bool) -> Option<RoomHandle> {
         let directory = self.directory.lock().unwrap();
-        let rank = |r: &&RoomHandle| {
-            let humans = r.status.humans.load(Ordering::Relaxed);
-            (humans > 0, !r.status.late.load(Ordering::Relaxed), humans)
+        let rate = |r: &RoomHandle| {
+            let listing = r.listing.lock().unwrap();
+            let s = &listing.summary;
+            let free = if spectate { s.humans > 0 } else { s.humans < s.max_players };
+            let open = listing.public && free && !tried.contains(&s.code);
+            open.then_some((s.humans > 0, !s.match_point, s.humans))
         };
-        let open = |r: &&RoomHandle| !r.private && rank(r).2 < MAX_PLAYERS;
-        directory.rooms.values().filter(open).max_by_key(rank).cloned()
+        let open = directory.rooms.values().filter_map(|r| Some((rate(r)?, r)));
+        open.max_by_key(|(rate, _)| *rate).map(|(_, room)| room.clone())
+    }
+
+    /// Public rooms with people in them, most first.
+    pub fn list(&self) -> Vec<RoomSummary> {
+        let directory = self.directory.lock().unwrap();
+        let shown = |r: &RoomHandle| {
+            let listing = r.listing.lock().unwrap();
+            let show = listing.public && listing.summary.humans > 0;
+            show.then(|| listing.summary.clone())
+        };
+        let mut rooms: Vec<RoomSummary> = directory.rooms.values().filter_map(shown).collect();
+        drop(directory);
+        let full = |r: &RoomSummary| r.humans >= r.max_players;
+        rooms.sort_by(|a, b| (full(a), b.humans, &a.code).cmp(&(full(b), a.humans, &b.code)));
+        rooms.truncate(MAX_LISTED_ROOMS);
+        rooms
     }
 
     fn create(&self, private: bool) -> Result<RoomHandle, ErrorCode> {
@@ -187,13 +226,19 @@ impl Rooms {
             ..Default::default()
         };
         let (commands, inbox) = mpsc::channel(1024);
-        let handle = RoomHandle { commands, status: Arc::default(), private };
+        let room = Room::new(config);
+        let listing = Listing { public: !private, summary: room.summary() };
+        let handle = RoomHandle { commands, listing: Arc::new(Mutex::new(listing)) };
         let task = RoomTask {
             code: code.clone(),
-            room: Room::new(config),
+            room,
             clients: BTreeMap::new(),
             sessions: 0,
-            status: handle.status.clone(),
+            barred: vec![],
+            vetting: false,
+            trials: self.trials.clone(),
+            commands: handle.commands.downgrade(),
+            listing: handle.listing.clone(),
         };
         tracing::info!(room = %code, private, rooms = directory.rooms.len() + 1, "room opened");
         directory.rooms.insert(code.clone(), handle.clone());
@@ -216,6 +261,12 @@ impl Rooms {
         for room in rooms {
             let _ = room.commands.send(Command::Close).await;
         }
+    }
+}
+
+impl RoomHandle {
+    fn code(&self) -> String {
+        self.listing.lock().unwrap().summary.code.clone()
     }
 }
 
@@ -242,7 +293,8 @@ struct Client {
     name: String,
     reliable: mpsc::Sender<Bytes>,
     snapshots: watch::Sender<Bytes>,
-    too_slow: Arc<AtomicBool>,
+    farewell: Farewell,
+    peer: Option<IpAddr>,
 }
 
 struct RoomTask {
@@ -251,7 +303,14 @@ struct RoomTask {
     clients: BTreeMap<PlayerId, Client>,
     /// How many there have been.
     sessions: u64,
-    status: Arc<Status>,
+    /// Where people came from who have been removed, and until when they are kept out.
+    barred: Vec<(IpAddr, Instant)>,
+    /// Maps are being tried out.
+    vetting: bool,
+    trials: Arc<Semaphore>,
+    /// For the results.
+    commands: mpsc::WeakSender<Command>,
+    listing: Arc<Mutex<Listing>>,
 }
 
 impl RoomTask {
@@ -264,9 +323,12 @@ impl RoomTask {
             tokio::select! {
                 biased;
                 _ = clock.tick() => {
-                    empty_ticks = if self.clients.is_empty() { empty_ticks + 1 } else { 0 };
+                    let empty = self.room.player_count() == 0;
+                    empty_ticks = if empty { empty_ticks + 1 } else { 0 };
                     let long = empty_ticks > EMPTY_ROOM_LINGER.as_secs() as u32 * TICK_RATE;
                     if long && !self.room.haunted() {
+                        // Spectators, if any.
+                        self.say_goodbye("everybody has left the room");
                         return;
                     }
                     self.room.tick();
@@ -275,12 +337,7 @@ impl RoomTask {
                 command = inbox.recv() => match command {
                     None => return,
                     Some(Command::Close) => {
-                        let message = "the server is shutting down".into();
-                        let goodbye = ServerMsg::Error { code: ErrorCode::Closed, message };
-                        let goodbye = Bytes::from(encode(&goodbye));
-                        for client in self.clients.values() {
-                            let _ = client.reliable.try_send(goodbye.clone());
-                        }
+                        self.say_goodbye("the server is shutting down");
                         return;
                     }
                     Some(command) => self.handle(command),
@@ -289,26 +346,38 @@ impl RoomTask {
         }
     }
 
+    fn say_goodbye(&self, message: &str) {
+        let goodbye = ServerMsg::Error { code: ErrorCode::Closed, message: message.into() };
+        let goodbye = Bytes::from(encode(&goodbye));
+        for client in self.clients.values() {
+            let _ = client.reliable.try_send(goodbye.clone());
+        }
+    }
+
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Join { name, look, rejoin, reply } => {
-                let back = rejoin.is_some_and(|token| self.room.knows(token));
-                let result = self.room.join_as(&name, look, rejoin).map(|id| {
+            Command::Join { peer, reply, .. } if self.keeps_out(peer) => {
+                let _ = reply.send(Err(JoinError::Barred));
+            }
+            Command::Join { guest, peer, reply } => {
+                let back = guest.token.is_some_and(|token| self.room.knows(token));
+                let result = self.room.admit(guest).map(|id| {
                     let (reliable, reliable_rx) = mpsc::channel(OUTBOX_CAPACITY);
                     let (snapshots, snapshots_rx) = watch::channel(Bytes::new());
-                    let too_slow = Arc::new(AtomicBool::new(false));
+                    let farewell = Farewell::default();
                     let entry = self.room.roster().find(|r| r.id == id);
                     let name = entry.map_or(String::new(), |r| r.name.clone());
                     let phase = self.room.phase().phase;
                     self.sessions += 1;
                     let session = self.sessions;
-                    let shared = too_slow.clone();
+                    let shared = farewell.clone();
                     let client = Client {
                         session,
                         name: name.clone(),
                         reliable,
                         snapshots,
-                        too_slow: shared,
+                        farewell: shared,
+                        peer,
                     };
                     // Replacing a client closes its connection.
                     self.clients.insert(id, client);
@@ -316,20 +385,91 @@ impl RoomTask {
                     let what = if back { "back" } else { "joined" };
                     tracing::info!(room = %self.code, id, %name, ?phase, humans, "{what}");
                     let me = Sender { id, session };
-                    Joined { me, reliable: reliable_rx, snapshots: snapshots_rx, too_slow }
+                    Joined { me, reliable: reliable_rx, snapshots: snapshots_rx, farewell }
                 });
                 // If the connection died while waiting, its channels are closed and the next
                 // delivery removes the player again.
                 let _ = reply.send(result);
             }
+            Command::Vetted { from, result } => self.vetted(from, result),
             Command::Message { from, .. } | Command::Disconnected { from }
                 if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) => {}
             Command::Message { from, msg: ClientMsg::Leave } => self.remove(from.id, "left"),
+            Command::Message { from, msg: ClientMsg::SetSettings(new) } => self.vet(from, new),
             Command::Message { from, msg } => self.room.handle_msg(from.id, msg),
             Command::Disconnected { from } => self.remove(from.id, "disconnected"),
             Command::Close => {}
         }
-        self.status.humans.store(self.clients.len(), Ordering::Relaxed);
+        self.expel();
+        self.publish();
+    }
+
+    fn keeps_out(&mut self, peer: Option<IpAddr>) -> bool {
+        let now = Instant::now();
+        self.barred.retain(|(_, until)| now < *until);
+        peer.is_some_and(|peer| self.barred.iter().any(|(ip, _)| *ip == peer))
+    }
+
+    /// Disconnects those whom the room has removed.
+    fn expel(&mut self) {
+        for (id, why) in self.room.take_removed() {
+            let Some(client) = self.clients.remove(&id) else { continue };
+            tracing::info!(room = %self.code, id, name = %client.name, "removed: {why}");
+            let _ = client.farewell.set((ErrorCode::Kicked, why));
+            if let Some(peer) = client.peer {
+                if self.barred.len() >= MAX_BARRED {
+                    self.barred.remove(0);
+                }
+                let time = Duration::from_secs_f32(self.room.config().timing.ban);
+                self.barred.push((peer, Instant::now() + time));
+            }
+        }
+    }
+
+    /// Has new maps tried out elsewhere, so that the room does not stand still meanwhile.
+    fn vet(&mut self, from: Sender, new: Box<RoomSettings>) {
+        let maps: Vec<MapDef> = self.room.unvetted_maps(&new).into_iter().cloned().collect();
+        if maps.is_empty() {
+            return self.room.set_settings_vetted(from.id, *new);
+        }
+        if !self.room.accepts_settings(from.id, &new) {
+            return;
+        }
+        if self.vetting {
+            return self.room.refuse(from.id, "still trying out the previous maps");
+        }
+        self.vetting = true;
+        let (trials, commands) = (self.trials.clone(), self.commands.clone());
+        tokio::spawn(async move {
+            let _permit = trials.acquire_owned().await;
+            let trial = move || {
+                let verdict = maps
+                    .iter()
+                    .try_for_each(|map| validate_fully(map).map_err(|e| map_problem(map, &e)));
+                verdict.map(|()| new)
+            };
+            let result = tokio::task::spawn_blocking(trial).await;
+            let result = result.unwrap_or_else(|_| Err("the maps cannot be tried out".into()));
+            if let Some(commands) = commands.upgrade() {
+                let _ = commands.send(Command::Vetted { from, result }).await;
+            }
+        });
+    }
+
+    fn vetted(&mut self, from: Sender, result: Result<Box<RoomSettings>, String>) {
+        self.vetting = false;
+        if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) {
+            return;
+        }
+        match result {
+            Ok(settings) => self.room.set_settings_vetted(from.id, *settings),
+            Err(why) => self.room.refuse(from.id, &why),
+        }
+    }
+
+    fn publish(&self) {
+        let listing = Listing { public: self.room.settings().public, summary: self.room.summary() };
+        *self.listing.lock().unwrap() = listing;
     }
 
     fn remove(&mut self, id: PlayerId, why: &str) {
@@ -343,12 +483,13 @@ impl RoomTask {
     /// Hands outboxes and snapshots to the connections, dropping those that cannot keep up.
     fn deliver(&mut self) {
         for event in self.room.last_events() {
-            if let GameEvent::MatchEnded { standings } = event {
-                tracing::info!(room = %self.code, winner = standings[0].id, "match ended");
+            if let GameEvent::MatchEnded { standings, teams, .. } = event {
+                let winner = standings.first().map(|s| s.id);
+                let team = teams.first().map(|t| t.team);
+                tracing::info!(room = %self.code, winner, team, "match ended");
             }
         }
-        let late = self.room.match_nearly_over();
-        self.status.late.store(late, Ordering::Relaxed);
+        self.expel();
 
         let mut lost = vec![];
         for (&id, client) in &self.clients {
@@ -356,7 +497,10 @@ impl RoomTask {
             let failed = messages.find_map(|m| client.reliable.try_send(encode(&m).into()).err());
             if let Some(error) = failed {
                 let slow = matches!(error, mpsc::error::TrySendError::Full(_));
-                client.too_slow.store(slow, Ordering::Relaxed);
+                if slow {
+                    let why = "your connection is too slow".into();
+                    let _ = client.farewell.set((ErrorCode::Kicked, why));
+                }
                 lost.push((id, if slow { "too slow" } else { "disconnected" }));
                 continue;
             }
@@ -368,6 +512,6 @@ impl RoomTask {
         for (id, why) in lost {
             self.remove(id, why);
         }
-        self.status.humans.store(self.clients.len(), Ordering::Relaxed);
+        self.publish();
     }
 }

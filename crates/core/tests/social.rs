@@ -1,0 +1,431 @@
+//! Watching, chatting, voting, and clients that keep up with all of it.
+
+mod common;
+
+use common::{Game, config, timing};
+use std::collections::BTreeMap;
+use tumblefire_core::protocol::*;
+use tumblefire_core::room::{Guest, JoinError, Room, RoomConfig, Timing};
+use tumblefire_core::ticks;
+
+fn spectator(g: &mut Game) -> PlayerId {
+    let guest = Guest { name: "S".into(), spectate: true, ..Default::default() };
+    let id = g.room.admit(guest).unwrap();
+    g.ids.push(id);
+    id
+}
+
+fn refusal(g: &mut Game, id: PlayerId, msg: ClientMsg) -> Option<String> {
+    g.collect();
+    g.room.handle_msg(id, msg);
+    let mut why = None;
+    for m in g.room.drain_outbox(id) {
+        match m {
+            ServerMsg::Error { message, .. } => why = Some(message),
+            ServerMsg::Events(b) => g.log.entry(id).or_default().extend(b.events),
+            _ => {}
+        }
+    }
+    why
+}
+
+#[test]
+fn spectators_only_watch() {
+    let mut g = Game::new(config(0), 2);
+    let a = g.ids[0];
+    let s = spectator(&mut g);
+    assert!(g.entry(s).spectator);
+    g.until(Phase::Playing);
+    let snapshot = g.room.snapshot_for(s);
+    assert_eq!(snapshot.players.len(), 2);
+    assert!(snapshot.own.is_none());
+    // Nor do they count.
+    g.finish_round(Some(a));
+    g.until(Phase::CardPick);
+    g.tick();
+    assert!(g.last_offer(s).is_none());
+    g.pick(g.ids[1], 0);
+    g.run(0.3);
+    assert_eq!(g.phase(), Phase::Countdown);
+    let scores = g.log[&s].iter().find_map(|e| match e {
+        GameEvent::RoundEnded { scores, .. } => Some(scores.len()),
+        _ => None,
+    });
+    assert_eq!(scores, Some(2));
+    // Changing over waits for the end of the round.
+    g.until(Phase::Playing);
+    g.room.handle_msg(s, ClientMsg::SetSpectating(false));
+    g.run(0.2);
+    assert!(g.entry(s).spectator);
+    g.finish_round(None);
+    assert!(!g.entry(s).spectator);
+    g.until(Phase::Playing);
+    assert!(g.state(s).alive());
+    // And back.
+    g.finish_round(None);
+    g.room.handle_msg(s, ClientMsg::SetSpectating(true));
+    assert!(g.entry(s).spectator);
+    g.until(Phase::Playing);
+    assert_eq!(g.room.snapshot_for(s).players.len(), 2);
+}
+
+#[test]
+fn a_seat_for_everybody_who_watches() {
+    let mut g = Game::new(RoomConfig { max_players: 2, ..config(0) }, 2);
+    let watch = || Guest { spectate: true, ..Default::default() };
+    for _ in 0..MAX_SPECTATORS {
+        g.room.admit(watch()).unwrap();
+    }
+    assert_eq!(g.room.admit(watch()), Err(JoinError::Full));
+    let s = g.room.roster().find(|r| r.spectator).unwrap().id;
+    let play = ClientMsg::SetSpectating(false);
+    assert_eq!(refusal(&mut g, s, play.clone()).as_deref(), Some("the room is full"));
+    let a = g.ids[0];
+    let why = refusal(&mut g, a, ClientMsg::SetSpectating(true));
+    assert_eq!(why.as_deref(), Some("there are too many spectators"));
+    g.room.leave(g.ids[1]);
+    assert_eq!(refusal(&mut g, s, play), None);
+    assert!(!g.entry(s).spectator);
+    let summary = g.room.summary();
+    assert_eq!((summary.humans, summary.spectators as usize), (2, MAX_SPECTATORS - 1));
+}
+
+#[test]
+fn only_spectators_left() {
+    let mut g = Game::new(config(3), 1);
+    let s = spectator(&mut g);
+    let host = |g: &Game| g.room.host();
+    assert_eq!(host(&g), Some(g.ids[0]));
+    g.until(Phase::Playing);
+    g.room.leave(g.ids[0]);
+    g.tick();
+    assert_eq!((host(&g), g.room.player_count(), g.room.human_count()), (Some(s), 0, 1));
+    assert_eq!(g.seen(s, |e| *e == GameEvent::HostChanged { id: s }), 1);
+    g.run(5.0);
+}
+
+#[test]
+fn chatting() {
+    let mut g = Game::new(config(0), 2);
+    let (a, b) = (g.ids[0], g.ids[1]);
+    for preset in [3, 4, 5] {
+        g.room.handle_msg(a, ClientMsg::Chat(preset));
+    }
+    g.run(2.0);
+    g.room.handle_msg(a, ClientMsg::Chat(6));
+    g.room.handle_msg(b, ClientMsg::Chat(7));
+    g.tick();
+    let said: Vec<(PlayerId, u8)> = g.log[&b]
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::Chat { id, preset } => Some((*id, *preset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [(a, 3), (a, 6), (b, 7)]);
+    assert!(refusal(&mut g, a, ClientMsg::Chat(CHAT_PRESETS.len() as u8)).is_some());
+}
+
+#[test]
+fn a_private_host_decides_alone() {
+    let mut g = Game::new(RoomConfig { private: true, ..config(0) }, 3);
+    let (a, b, c) = (g.ids[0], g.ids[1], g.ids[2]);
+    let kick = ClientMsg::Kick { target: c };
+    assert!(refusal(&mut g, b, kick.clone()).is_some());
+    assert!(refusal(&mut g, a, ClientMsg::CallVote { target: c }).is_some());
+    assert!(refusal(&mut g, a, ClientMsg::Kick { target: a }).is_some());
+    let token = g.room.welcome_for(c).rejoin;
+    assert_eq!(refusal(&mut g, a, kick), None);
+    let removed = g.room.take_removed();
+    assert_eq!((removed.len(), removed[0].0), (1, c));
+    assert!(g.room.roster().all(|r| r.id != c));
+    let back = g.room.join_as("H", PlayerLook::default(), Some(token));
+    assert_eq!(back, Err(JoinError::Barred));
+    g.run(timing().ban);
+    assert!(g.room.join_as("H", PlayerLook::default(), Some(token)).is_ok());
+
+    // Not after opening the room to strangers.
+    let mut s = g.room.settings().clone();
+    s.public = true;
+    g.room.handle_msg(a, ClientMsg::SetSettings(Box::new(s)));
+    assert!(refusal(&mut g, a, ClientMsg::Kick { target: b }).is_some());
+    // And going private does not make a public room one's own.
+    let mut g = Game::new(config(0), 2);
+    let mut s = g.room.settings().clone();
+    s.public = false;
+    let (a, b) = (g.ids[0], g.ids[1]);
+    g.room.handle_msg(a, ClientMsg::SetSettings(Box::new(s)));
+    assert!(refusal(&mut g, a, ClientMsg::Kick { target: b }).is_some());
+}
+
+fn results(g: &Game, id: PlayerId) -> Vec<VoteResult> {
+    let result = |e: &GameEvent| match e {
+        GameEvent::VoteEnded { result, .. } => Some(*result),
+        _ => None,
+    };
+    g.log.get(&id).map_or(vec![], |l| l.iter().filter_map(result).collect())
+}
+
+fn vote_config() -> RoomConfig {
+    RoomConfig { timing: Timing { vote: 3.0, vote_cooldown: 10.0, ..timing() }, ..config(6) }
+}
+
+#[test]
+fn votes() {
+    let mut g = Game::new(vote_config(), 4);
+    let (a, b, c, d) = (g.ids[0], g.ids[1], g.ids[2], g.ids[3]);
+    let s = spectator(&mut g);
+    let call = |target| ClientMsg::CallVote { target };
+    let bot = g.room.roster().find(|r| r.bot).unwrap().id;
+    assert!(refusal(&mut g, a, call(bot)).is_some());
+    assert!(refusal(&mut g, a, call(a)).is_some());
+    assert!(refusal(&mut g, s, call(a)).is_some());
+    assert!(refusal(&mut g, a, ClientMsg::CastVote { yes: true }).is_some());
+
+    // Fails as soon as it cannot pass any more: 3 of 4 are needed.
+    assert_eq!(refusal(&mut g, a, call(d)), None);
+    assert!(refusal(&mut g, b, call(c)).is_some(), "one at a time");
+    assert!(refusal(&mut g, s, ClientMsg::CastVote { yes: true }).is_some());
+    g.room.handle_msg(d, ClientMsg::CastVote { yes: false });
+    g.room.handle_msg(b, ClientMsg::CastVote { yes: false });
+    g.tick();
+    assert_eq!(results(&g, c), [VoteResult::Failed]);
+    let progress: Vec<(u8, u8, u8)> = g.log[&c]
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::VoteProgress { yes, no, needed } => Some((*yes, *no, *needed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, [(1, 0, 3), (1, 1, 3), (1, 2, 3)]);
+    assert!(refusal(&mut g, a, call(d)).unwrap().contains("wait 10 seconds"));
+
+    // Times out.
+    assert_eq!(refusal(&mut g, b, call(d)), None);
+    g.run(3.1);
+    assert_eq!(results(&g, c).last(), Some(&VoteResult::TimedOut));
+
+    // Passes, and whoever joins meanwhile hears of it.
+    assert_eq!(refusal(&mut g, c, call(d)), None);
+    let e = g.join();
+    g.tick();
+    assert_eq!(g.seen(e, |e| matches!(e, GameEvent::VoteStarted { .. })), 1);
+    g.room.handle_msg(a, ClientMsg::CastVote { yes: false });
+    for id in [a, b] {
+        g.room.handle_msg(id, ClientMsg::CastVote { yes: true });
+    }
+    g.tick();
+    assert_eq!(results(&g, c).last(), Some(&VoteResult::Passed));
+    assert_eq!(g.room.take_removed()[0].0, d);
+    assert!(g.room.roster().all(|r| r.id != d));
+}
+
+#[test]
+fn votes_when_people_leave() {
+    // The target.
+    let mut g = Game::new(vote_config(), 4);
+    let (a, b, c, d) = (g.ids[0], g.ids[1], g.ids[2], g.ids[3]);
+    let call = |target| ClientMsg::CallVote { target };
+    g.room.handle_msg(a, call(d));
+    g.room.leave(d);
+    g.tick();
+    assert_eq!(results(&g, b), [VoteResult::TargetLeft]);
+    // The caller, which leaves it to the others; that they called it counts even if they return.
+    assert_eq!(refusal(&mut g, a, call(c)), None);
+    let token = g.room.welcome_for(a).rejoin;
+    let e = g.join();
+    g.room.leave(a);
+    g.tick();
+    assert_eq!(results(&g, b).len(), 1);
+    g.room.handle_msg(b, ClientMsg::CastVote { yes: true });
+    g.room.handle_msg(e, ClientMsg::CastVote { yes: true });
+    g.tick();
+    assert_eq!(results(&g, b).last(), Some(&VoteResult::Passed));
+    g.room.join_as("H", PlayerLook::default(), Some(token)).unwrap();
+    assert!(refusal(&mut g, a, call(b)).unwrap().starts_with("wait"));
+    // Too many.
+    assert_eq!(refusal(&mut g, b, call(e)), None);
+    g.room.leave(a);
+    g.tick();
+    assert_eq!(results(&g, b).last(), Some(&VoteResult::Cancelled));
+    assert!(refusal(&mut g, b, call(e)).unwrap().contains("at least 3"));
+}
+
+/// The state a client has to keep, fed with nothing but messages.
+struct Mirror {
+    roster: BTreeMap<PlayerId, RosterEntry>,
+    settings: RoomSettings,
+    setup: RoundSetup,
+    team_scores: Vec<u8>,
+    phase: Phase,
+    host: Option<PlayerId>,
+    map: String,
+}
+
+impl Mirror {
+    fn new(w: Welcome) -> Self {
+        Self {
+            roster: w.roster.into_iter().map(|r| (r.id, r)).collect(),
+            settings: *w.settings,
+            setup: w.setup,
+            team_scores: w.team_scores,
+            phase: w.phase.phase,
+            host: w.host,
+            map: w.map.def.name,
+        }
+    }
+
+    fn apply(&mut self, event: GameEvent) {
+        match event {
+            GameEvent::PlayerJoined(r) | GameEvent::RosterUpdated(r) => {
+                self.roster.insert(r.id, r);
+            }
+            GameEvent::PlayerLeft { id } => {
+                self.roster.remove(&id).expect("only known players leave");
+            }
+            GameEvent::CardPicked { id, card, .. } => {
+                self.roster.get_mut(&id).unwrap().cards.push(card);
+            }
+            GameEvent::RoundEnded { scores, team_scores, .. } => {
+                for (id, score) in scores {
+                    self.roster.get_mut(&id).unwrap().score = score;
+                }
+                self.team_scores = team_scores;
+            }
+            GameEvent::MatchReset => {
+                self.team_scores.fill(0);
+                for r in self.roster.values_mut() {
+                    (r.score, r.kills, r.deaths) = (0, 0, 0);
+                    r.cards.clear();
+                }
+            }
+            GameEvent::RoundSetup(setup) => {
+                if self.team_scores.len() != setup.teams as usize {
+                    self.team_scores = vec![0; setup.teams as usize];
+                }
+                self.setup = *setup;
+            }
+            GameEvent::SettingsChanged(s) => self.settings = *s,
+            GameEvent::PhaseChanged(p) => self.phase = p.phase,
+            GameEvent::HostChanged { id } => self.host = Some(id),
+            GameEvent::MapChanged(m) => self.map = m.def.name.clone(),
+            _ => {}
+        }
+    }
+}
+
+/// People and bots come, go, watch, vote and change everything they can, at random. Whoever
+/// follows the messages ends up with the truth.
+#[test]
+fn churn() {
+    use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+    let minutes: f32 = std::env::var("SOAK_MINUTES").map_or(4.0, |m| m.parse().unwrap());
+    for seed in 0..5 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let timing = Timing { ban: 5.0, vote: 5.0, vote_cooldown: 1.0, ..timing() };
+        let private = seed % 2 == 1;
+        let mut room =
+            Room::new(RoomConfig { points_to_win: 2, seed, timing, private, ..config(4) });
+        let mut mirrors: BTreeMap<PlayerId, Option<Mirror>> = BTreeMap::new();
+        let mut tokens = vec![];
+        let mut last = (Phase::Warmup, 0);
+        for tick in 0..ticks(minutes * 60.0) {
+            if rng.random_bool(0.005) {
+                let token = tokens.choose(&mut rng).copied().filter(|_| rng.random_bool(0.5));
+                let spectate = rng.random_bool(0.2);
+                let guest = Guest { name: "H".into(), token, spectate, ..Default::default() };
+                if let Ok(id) = room.admit(guest) {
+                    tokens.push(room.welcome_for(id).rejoin);
+                    mirrors.insert(id, None);
+                }
+            }
+            if rng.random_bool(0.003) && !mirrors.is_empty() {
+                let id = *mirrors.keys().nth(rng.random_range(0..mirrors.len())).unwrap();
+                room.leave(id);
+                mirrors.remove(&id);
+            }
+            if rng.random_bool(0.03) && !mirrors.is_empty() {
+                let host = room.host().filter(|_| rng.random_bool(0.6));
+                let any = *mirrors.keys().nth(rng.random_range(0..mirrors.len())).unwrap();
+                let ids: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
+                let target = *ids.choose(&mut rng).unwrap();
+                let level = *BotLevel::ALL.choose(&mut rng).unwrap();
+                let team = rng.random_bool(0.5).then(|| rng.random_range(0..4));
+                let msg = match rng.random_range(0..13) {
+                    0 | 1 => {
+                        let mut s = room.settings().clone();
+                        match rng.random_range(0..8) {
+                            0 => s.mode = *Mode::ALL.choose(&mut rng).unwrap(),
+                            1 => s.teams = [0, 2, 3, 4][rng.random_range(0..4)],
+                            2 => s.mutators = Mutators::from_bits_truncate(rng.random()),
+                            3 => s.max_players = rng.random_range(2..=8),
+                            4 => s.points_to_win = rng.random_range(1..4),
+                            5 => s.friendly_fire = rng.random(),
+                            6 => s.public = rng.random(),
+                            _ => s.bot_level = Some(level),
+                        }
+                        ClientMsg::SetSettings(Box::new(s))
+                    }
+                    2 => ClientMsg::AddBot { level, team },
+                    3 => ClientMsg::RemoveBot { id: target },
+                    4 => ClientMsg::SetBot { id: target, level, team },
+                    5 => ClientMsg::SetTeam { team: team.unwrap_or(0) },
+                    6 => ClientMsg::ShuffleTeams,
+                    7 => ClientMsg::SetSpectating(rng.random()),
+                    8 => ClientMsg::Chat(rng.random_range(0..20)),
+                    9 => ClientMsg::CallVote { target },
+                    10 => ClientMsg::CastVote { yes: rng.random() },
+                    11 => ClientMsg::SetBotFill(rng.random_range(0..9)),
+                    _ => ClientMsg::Kick { target },
+                };
+                room.handle_msg(host.unwrap_or(any), msg);
+            }
+            room.tick();
+            for (id, why) in room.take_removed() {
+                assert!(!why.is_empty());
+                mirrors.remove(&id).expect("only people are removed");
+            }
+            for (&id, mirror) in &mut mirrors {
+                for msg in room.drain_outbox(id) {
+                    match (msg, &mut *mirror) {
+                        (ServerMsg::Welcome(w), _) => *mirror = Some(Mirror::new(*w)),
+                        (ServerMsg::Events(batch), Some(m)) => {
+                            batch.events.into_iter().for_each(|e| m.apply(e));
+                        }
+                        (ServerMsg::Error { code, .. }, _) => {
+                            assert_eq!(code, ErrorCode::BadRequest);
+                        }
+                        (m, _) => panic!("before Welcome: {m:?}"),
+                    }
+                }
+                let mirror = mirror.as_ref().expect("a Welcome");
+                let truth: Vec<&RosterEntry> = room.roster().collect();
+                assert_eq!(mirror.roster.values().collect::<Vec<_>>(), truth);
+                assert_eq!(mirror.phase, room.phase().phase);
+                assert_eq!(mirror.settings, *room.settings());
+                assert_eq!(mirror.setup, *room.setup());
+                assert_eq!(mirror.team_scores, room.welcome_for(id).team_scores);
+                assert_eq!(mirror.host, room.host());
+                assert_eq!(mirror.map, room.sim().map().def.name);
+            }
+            // The room as a whole makes sense.
+            let players: Vec<&RosterEntry> = room.roster().filter(|r| !r.spectator).collect();
+            assert!(players.len() <= 8);
+            let teams = room.setup().teams;
+            for r in room.roster() {
+                assert_eq!(r.team.is_some(), teams > 0 && !r.spectator, "{r:?}");
+                assert!(r.team.is_none_or(|t| t < teams));
+                let blob = room.sim().blobs().contains_key(&r.id);
+                assert_eq!(blob, !r.spectator, "{r:?}");
+            }
+            if room.human_count() > 0 {
+                if room.phase().phase != last.0 || room.phase().phase == Phase::Warmup {
+                    last = (room.phase().phase, tick);
+                }
+                assert!(tick - last.1 < ticks(150.0), "stuck in {:?}", room.phase());
+            } else {
+                last.1 = tick;
+            }
+        }
+    }
+}

@@ -14,16 +14,21 @@ fn weight(rarity: Rarity) -> u32 {
     }
 }
 
-/// Draws up to [`OFFER_SIZE`] different cards that somebody holding `owned` may still take. Empty
-/// only when they own every card as often as allowed.
-pub fn draw(rng: &mut StdRng, owned: &[CardId]) -> Vec<CardId> {
-    draw_from(CARDS, rng, owned)
+/// Draws up to [`OFFER_SIZE`] different cards that somebody holding `owned` may still take, except
+/// for those that are `banned`. Empty only when they own every card as often as allowed.
+pub fn draw(rng: &mut StdRng, owned: &[CardId], banned: &[CardId]) -> Vec<CardId> {
+    draw_from(CARDS, rng, owned, banned)
 }
 
-fn draw_from(cards: &[CardDef], rng: &mut StdRng, owned: &[CardId]) -> Vec<CardId> {
+fn draw_from(
+    cards: &[CardDef],
+    rng: &mut StdRng,
+    owned: &[CardId],
+    banned: &[CardId],
+) -> Vec<CardId> {
     let copies = |id: CardId| owned.iter().filter(|&&o| o == id).count();
-    let mut left: Vec<&CardDef> =
-        cards.iter().filter(|c| copies(c.id) < c.max_stacks as usize).collect();
+    let open = |c: &&CardDef| copies(c.id) < c.max_stacks as usize && !banned.contains(&c.id);
+    let mut left: Vec<&CardDef> = cards.iter().filter(open).collect();
     let mut offer = vec![];
     while offer.len() < OFFER_SIZE && !left.is_empty() {
         // Rarity first, then a card of that rarity, so that the odds do not depend on how many
@@ -73,7 +78,7 @@ mod tests {
         let (cards, mut rng) = (catalogue(), StdRng::seed_from_u64(1));
         let mut seen = [0; 3];
         for _ in 0..4000 {
-            let offer = draw_from(&cards, &mut rng, &[]);
+            let offer = draw_from(&cards, &mut rng, &[], &[]);
             assert_eq!(offer.len(), OFFER_SIZE);
             assert!(offer[0] != offer[1] && offer[1] != offer[2] && offer[0] != offer[2]);
             for card in offer {
@@ -87,6 +92,15 @@ mod tests {
     }
 
     #[test]
+    fn banned_cards_never_come_up() {
+        let (cards, mut rng) = (catalogue(), StdRng::seed_from_u64(3));
+        let banned: Vec<CardId> = (0..9).map(CardId).collect();
+        let mut offer = draw_from(&cards, &mut rng, &[], &banned);
+        offer.sort();
+        assert_eq!(offer, [CardId(9), CardId(10), CardId(11)]);
+    }
+
+    #[test]
     fn full_stacks_are_not_offered() {
         let (cards, mut rng) = (catalogue(), StdRng::seed_from_u64(2));
         // Everything maxed out except card 7 (one copy left) and card 11 (untouched).
@@ -94,11 +108,11 @@ mod tests {
         owned.retain(|c| c.0 != 7);
         owned.push(CardId(7));
         for _ in 0..50 {
-            let mut offer = draw_from(&cards, &mut rng, &owned);
+            let mut offer = draw_from(&cards, &mut rng, &owned, &[]);
             offer.sort();
             assert_eq!(offer, [CardId(7), CardId(11)]);
         }
         owned.extend([CardId(7), CardId(11), CardId(11)]);
-        assert!(draw_from(&cards, &mut rng, &owned).is_empty());
+        assert!(draw_from(&cards, &mut rng, &owned, &[]).is_empty());
     }
 }

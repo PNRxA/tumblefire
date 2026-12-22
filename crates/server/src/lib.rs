@@ -9,10 +9,11 @@ mod connection;
 pub mod headless;
 mod rooms;
 
-pub use rooms::RoomSettings;
+pub use rooms::ServerConfig;
 
 use rooms::Rooms;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -23,8 +24,19 @@ use tokio::time::{sleep, timeout};
 /// How long connections get to say goodbye when shutting down.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
+/// The address, if it is likely to be somebody's own. Those of this machine and of the local network
+/// may just as well be a proxy's, or belong to a whole living room.
+fn identify(ip: IpAddr) -> Option<IpAddr> {
+    let ip = ip.to_canonical();
+    let local = match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    };
+    (!local).then_some(ip)
+}
+
 /// Accepts connections forever.
-pub async fn serve(listener: TcpListener, settings: RoomSettings) {
+pub async fn serve(listener: TcpListener, settings: ServerConfig) {
     serve_until(listener, settings, std::future::pending()).await;
 }
 
@@ -32,7 +44,7 @@ pub async fn serve(listener: TcpListener, settings: RoomSettings) {
 /// client has been told.
 pub async fn serve_until(
     listener: TcpListener,
-    settings: RoomSettings,
+    settings: ServerConfig,
     shutdown: impl Future<Output = ()>,
 ) {
     let slots = Arc::new(Semaphore::new(settings.max_connections));
@@ -53,10 +65,11 @@ pub async fn serve_until(
                     continue;
                 };
                 let rooms = rooms.clone();
+                let who = identify(peer.ip());
                 connections.spawn(async move {
                     let _slot = slot;
                     tracing::debug!(%peer, "connected");
-                    if let Err(e) = connection::run(stream, &rooms).await {
+                    if let Err(e) = connection::run(stream, who, &rooms).await {
                         tracing::debug!(%peer, "connection ended: {e:#}");
                     }
                 });

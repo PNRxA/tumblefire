@@ -118,6 +118,7 @@ pub struct MatchResult {
 
 pub struct HudState {
     pub you: PlayerId,
+    pub host: Option<PlayerId>,
     pub room: RoomInfo,
     /// Name of the current map.
     pub map: String,
@@ -155,6 +156,7 @@ impl HudState {
     pub fn new(w: &Welcome) -> Self {
         let mut s = Self {
             you: w.you,
+            host: w.host,
             room: w.room.clone(),
             map: w.map.def.name.clone(),
             roster: w.roster.iter().map(|r| (r.id, r.clone())).collect(),
@@ -207,9 +209,9 @@ impl HudState {
     pub fn me(&self) -> Option<&RosterEntry> {
         self.roster.get(&self.you)
     }
-    /// Whether you may change the number of bots: the human who has been here longest.
+    /// Whether you may change the settings of the room.
     pub fn hosting(&self) -> bool {
-        self.roster.values().find(|r| !r.bot).is_some_and(|r| r.id == self.you)
+        self.host == Some(self.you)
     }
     pub fn alive(&self, id: PlayerId) -> bool {
         self.states.get(&id).is_some_and(PlayerState::alive)
@@ -383,10 +385,11 @@ impl HudState {
             GameEvent::RosterUpdated(r) => {
                 self.roster.insert(r.id, r.clone());
             }
+            GameEvent::HostChanged { id } => self.host = Some(*id),
             GameEvent::BotFillChanged(n) => self.room.bot_fill = *n,
             GameEvent::PhaseChanged(phase) => self.phase_changed(*phase),
             GameEvent::MapChanged(map) => self.map = map.def.name.clone(),
-            GameEvent::RoundEnded { winner, scores } => self.round_ended(*winner, scores),
+            GameEvent::RoundEnded { winner, scores, .. } => self.round_ended(*winner, scores),
             GameEvent::PicksStarted { pickers } => {
                 // A repeated list only has those still choosing: remember who is done.
                 self.pickers.retain(|p| p.picked.is_some() && !pickers.contains(&p.id));
@@ -419,7 +422,7 @@ impl HudState {
                 self.sudden_death = true;
                 self.show(BannerKind::SuddenDeath, 2.6);
             }
-            GameEvent::MatchEnded { standings } => {
+            GameEvent::MatchEnded { standings, .. } => {
                 let rows = standings.iter().map(|s| (self.who(s.id), *s)).collect();
                 self.result = Some(MatchResult { rows, age: 0.0 });
                 self.banner = None;
@@ -556,18 +559,19 @@ pub fn stacks(cards: &[CardId]) -> Vec<(CardId, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tumblefire_core::room::RoomConfig;
 
     fn entry(id: PlayerId, name: &str) -> RosterEntry {
-        RosterEntry {
-            id,
-            name: name.into(),
-            look: PlayerLook { color: id, ..Default::default() },
-            bot: false,
-            score: 0,
-            kills: 0,
-            deaths: 0,
-            cards: vec![],
-        }
+        let look = PlayerLook { color: id, ..Default::default() };
+        RosterEntry::new(id, name.into(), look)
+    }
+
+    fn round_ended(winner: Option<PlayerId>, scores: Vec<(PlayerId, u8)>) -> GameEvent {
+        GameEvent::RoundEnded { winner, scores, team: None, team_scores: vec![] }
+    }
+
+    fn match_ended(standings: Vec<Standing>) -> GameEvent {
+        GameEvent::MatchEnded { standings, teams: vec![], cut_short: false }
     }
 
     fn welcome(phase: Phase) -> Welcome {
@@ -584,11 +588,16 @@ mod tests {
                 max_players: 8,
                 points_to_win: 5,
                 bot_fill: 0,
+                founded_private: false,
             },
             map: MapInstance { started: 0, def: MapDef::default() },
             extra_props: vec![],
             roster: vec![entry(1, "You"), entry(2, "Pip"), entry(3, "Bao")],
             phase: PhaseInfo { phase, round: 2, ticks_left: Some(120) },
+            settings: Box::new(RoomConfig::default().initial_settings()),
+            setup: RoundSetup::default(),
+            team_scores: vec![],
+            host: Some(1),
         }
     }
 
@@ -744,7 +753,7 @@ mod tests {
     fn round_and_match_results() {
         for flip in [false, true] {
             let mut h = hud(Phase::Playing);
-            let ended = GameEvent::RoundEnded { winner: Some(2), scores: vec![(1, 0), (2, 4)] };
+            let ended = round_ended(Some(2), vec![(1, 0), (2, 4)]);
             let mut batch = [ended, phase(Phase::RoundEnd, 2)];
             if flip {
                 batch.reverse();
@@ -757,8 +766,7 @@ mod tests {
             assert!(h.match_point(&h.roster[&2]) && !h.match_point(&h.roster[&1]));
 
             let row = Standing { id: 2, score: 5, kills: 3, deaths: 1, damage: 400 };
-            let mut batch =
-                [phase(Phase::MatchEnd, 2), GameEvent::MatchEnded { standings: vec![row] }];
+            let mut batch = [phase(Phase::MatchEnd, 2), match_ended(vec![row])];
             if flip {
                 batch.reverse();
             }
@@ -775,7 +783,7 @@ mod tests {
     fn the_result_waits_for_the_last_knock_out() {
         let mut h = hud(Phase::Playing);
         h.apply(&phase(Phase::RoundEnd, 2));
-        h.apply(&GameEvent::RoundEnded { winner: Some(1), scores: vec![(1, 1)] });
+        h.apply(&round_ended(Some(1), vec![(1, 1)]));
         h.update(FINALE_SECONDS * 0.5);
         assert!(h.banner.as_ref().unwrap().age < 0.0 && h.sounds.is_empty());
         h.update(FINALE_SECONDS);
@@ -791,7 +799,7 @@ mod tests {
         h.apply(&phase(Phase::RoundEnd, 2));
         assert!(h.offer.is_some() && !h.picking_fullscreen(), "the result is worth seeing");
         h.apply(&phase(Phase::MatchEnd, 2));
-        h.apply(&GameEvent::MatchEnded { standings: vec![] });
+        h.apply(&match_ended(vec![]));
         assert_eq!(h.offer, None);
     }
 
@@ -839,12 +847,12 @@ mod tests {
     }
 
     #[test]
-    fn the_first_human_hosts() {
+    fn the_room_says_who_hosts() {
         let mut h = hud(Phase::Playing);
         assert!(h.hosting());
-        h.apply(&GameEvent::PlayerJoined(RosterEntry { bot: true, ..entry(0, "Bot") }));
+        h.apply(&GameEvent::PlayerJoined(entry(0, "Low")));
         assert!(h.hosting());
-        h.apply(&GameEvent::PlayerJoined(entry(0, "Early")));
+        h.apply(&GameEvent::HostChanged { id: 2 });
         assert!(!h.hosting());
     }
 

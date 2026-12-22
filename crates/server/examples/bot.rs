@@ -83,7 +83,7 @@ fn report(event: &GameEvent, pilot: &Autopilot) {
         GameEvent::RoundEnded { winner, .. } => {
             println!("round goes to {}", winner.map_or("nobody".into(), name));
         }
-        GameEvent::MatchEnded { standings } => {
+        GameEvent::MatchEnded { standings, .. } => {
             for s in standings {
                 let (score, kills, deaths) = (s.score, s.kills, s.deaths);
                 println!("{:>16} {score} rounds, {kills} kills, {deaths} deaths", name(s.id));
