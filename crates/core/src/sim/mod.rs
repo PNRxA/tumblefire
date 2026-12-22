@@ -21,8 +21,8 @@ mod level;
 mod predict;
 
 pub use blob::Blob;
-pub use gadget::{Gadget, MOON_RADIUS, moon};
 pub use bullet::Bullet;
+pub use gadget::{Gadget, MOON_RADIUS, moon};
 pub use level::{Prop, collider};
 pub use predict::Moment;
 

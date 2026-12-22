@@ -136,9 +136,7 @@ impl Sim {
     /// How much of its way a bullet covers.
     pub(super) fn bullet_pace(&self, b: &Bullet) -> f32 {
         let slowed = self.gadgets.values().any(|g| {
-            g.kind == GadgetKind::Molasses
-                && g.owner != b.owner
-                && g.pos.distance(b.pos) < g.radius
+            g.kind == GadgetKind::Molasses && g.owner != b.owner && g.pos.distance(b.pos) < g.radius
         });
         if slowed { MOLASSES_BULLET_PACE } else { 1.0 }
     }

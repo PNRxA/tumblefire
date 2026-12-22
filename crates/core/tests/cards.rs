@@ -74,7 +74,38 @@ fn cards_tell_the_truth() {
             assert_eq!(good, (share > 0.0) != less, "{}: {line}", card.name);
         }
     }
-    assert!(checked > 70, "{checked}");
+    assert!(checked > 90, "{checked}");
+}
+
+/// Numbers in the middle of a sentence, for the behaviours that have a field of their own.
+#[test]
+fn prose_tells_the_truth() {
+    let claims: &[(&str, &str, fn(&Stats) -> f32)] = &[
+        ("Stubborn Streak", "45% less", |s| s.sturdy * 100.0),
+        ("Tourist Trap", "by 15", |s| s.travel_heal),
+        ("Battering Lamb", "40 damage", |s| s.ram),
+        ("Bad Landing", "45 damage", |s| s.stomp),
+        ("Pet Moon", "+1 small moon", |s| s.moons as f32),
+        ("Deep Breath", "+90% damage", |s| s.rested_shot * 100.0),
+        ("Running Start", "+60% damage", |s| s.momentum * 100.0),
+        ("Potholes", "40 damage", |s| s.mine),
+        ("Fish Story", "15% per metre", |s| s.swell * 100.0),
+        ("Second Opinion", "+1 bounce", |s| s.bounces as f32),
+        ("Loose Fuse", "50 damage", |s| s.prop_fuse),
+        ("Sinkhole", "0.9 s", |s| s.well),
+        ("Molasses", "2.5 s", |s| s.molasses),
+        ("Understudy", "35 damage", |s| s.decoy),
+        ("Spare Self", "35% health", |_| 35.0),
+    ];
+    for &(name, words, value) in claims {
+        let card = CARDS.iter().find(|c| c.name == name).expect(name);
+        assert!(card.lines.iter().any(|l| l.0.contains(words)), "{name}: {words}");
+        let digits = |c: char| c.is_ascii_digit() || c == '.';
+        let number: String =
+            words.chars().skip_while(|&c| !digits(c)).take_while(|&c| digits(c)).collect();
+        let real = value(&Stats::from_cards(&[card.id]));
+        assert!((number.parse::<f32>().unwrap() - real).abs() < 0.5, "{name}: {words} is {real}");
+    }
 }
 
 /// Three blobs and some furniture; blob 0 has the cards and does everything there is to do.
@@ -122,6 +153,8 @@ fn exercise(owned: &[CardId], map: MapDef, seconds: f32) -> (Vec<GameEvent>, usi
             players: sim.player_states(),
             bullets: sim.bullet_states(),
             props: sim.prop_states(),
+            gadgets: sim.gadget_states(),
+            crumbles: sim.crumble_states(),
             ..Default::default()
         };
         let bytes = encode(&snapshot);
@@ -188,6 +221,13 @@ fn headline(card: &CardDef, events: &[GameEvent], n: usize) {
         (s.sticky_time > 0.0, BulletFlags::STICKY),
         (s.lifesteal > 0.0, BulletFlags::LEECH),
         (s.pierce > 0, BulletFlags::PIERCING),
+        (s.seeking, BulletFlags::SEEKING),
+        (s.swell > 0.0, BulletFlags::SWELLING),
+        (s.well > 0.0, BulletFlags::WELL),
+        (s.swap, BulletFlags::SWAP),
+        (s.ghost, BulletFlags::GHOST),
+        (s.tether > 0.0, BulletFlags::TETHER),
+        (s.prop_fuse > 0.0, BulletFlags::FUSE),
     ] {
         assert!(!on || kinds(flag), "{name}: {flag:?}");
     }
@@ -196,6 +236,21 @@ fn headline(card: &CardDef, events: &[GameEvent], n: usize) {
     }
     if s.bounces > 0 {
         assert!(seen(&|e| matches!(e, GameEvent::BulletBounced { .. })), "{name}");
+    }
+    for (on, kind) in [
+        (s.mine > 0.0, GadgetKind::Mine),
+        (s.decoy > 0.0, GadgetKind::Decoy),
+        (s.well > 0.0, GadgetKind::Well),
+        (s.molasses > 0.0, GadgetKind::Molasses),
+    ] {
+        let placed = seen(&|e| matches!(e, GameEvent::GadgetPlaced(g) if g.kind == kind));
+        assert!(!on || placed, "{name}: {kind:?}");
+    }
+    if s.swap {
+        assert!(seen(&|e| matches!(e, GameEvent::Swapped { a: 0, .. })), "{name}");
+    }
+    if s.tether > 0.0 {
+        assert!(seen(&|e| matches!(e, GameEvent::Yanked { id: 0, .. })), "{name}");
     }
     if s.pulse_crate {
         assert!(seen(&|e| matches!(e, GameEvent::PropSpawned { .. })), "{name}");
@@ -222,6 +277,16 @@ fn extreme_builds_stay_cheap() {
             ("Skewer", 2),
         ]),
         pile(&[("Garden Hose", 1), ("Chewed Gum", 2), ("Gravel Mouth", 1), ("Parting Gift", 2)]),
+        pile(&[
+            ("Garden Hose", 1),
+            ("Sinkhole", 2),
+            ("Second Opinion", 2),
+            ("Rubber Rounds", 4),
+            ("Pet Moon", 3),
+            ("Molasses", 2),
+            ("Potholes", 2),
+            ("Loose Fuse", 2),
+        ]),
         CARDS.iter().flat_map(|c| vec![c.id; c.max_stacks as usize]).collect(),
     ];
     for (i, build) in builds.iter().enumerate() {

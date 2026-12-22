@@ -78,6 +78,26 @@ pub const ICONS: &[&str] = &[
     "star",
     "thorns",
     "trophy",
+    "balloon",
+    "comet",
+    "cue",
+    "decoy",
+    "fish",
+    "fuse",
+    "ghost",
+    "honey",
+    "hook",
+    "landmine",
+    "orbit",
+    "ramming",
+    "socks",
+    "stomp",
+    "suitcase",
+    "swap",
+    "tree",
+    "twin",
+    "well",
+    "yawn",
 ];
 
 pub fn get(id: CardId) -> Option<&'static CardDef> {
@@ -184,6 +204,36 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Survive one lethal hit per round at 35% health", - "-10% health"];
         |s| { s.extra_lives += 1; s.max_hp *= 0.9; }
 
+    54 Common "Sticky Socks", "socks", 0x7fd18c, x 1;
+        "Unwashed since the last tournament.";
+        [+ "Push against a wall to hang on to it", + "+20% jump height"];
+        |s| { s.wall_cling = true; s.jump_speed *= 1.0955; }
+
+    55 Common "Stubborn Streak", "tree", 0x7a9c59, x 2;
+        "Was told to move. Did not move.";
+        [+ "Shoves, blasts, wind and wells push you 45% less", + "+10% health"];
+        |s| { s.sturdy = 1.0 - (1.0 - s.sturdy) * 0.55; s.max_hp *= 1.1; }
+
+    56 Common "Tourist Trap", "suitcase", 0xffb86b, x 2;
+        "You have to see everything at least once.";
+        [+ "Bounce pads and portals heal you by 15", + "+10% speed", + "+10% health"];
+        |s| { s.travel_heal += 15.0; s.speed *= 1.1; s.max_hp *= 1.1; }
+
+    57 Uncommon "Battering Lamb", "ramming", 0xe8dcc8, x 2;
+        "Fluffy at rest. Not at rest.";
+        [+ "Ramming somebody at full tilt deals 40 damage", + "+15% speed", + "+10% weight"];
+        |s| { s.ram += 40.0; s.speed *= 1.15; s.density *= 1.1; }
+
+    58 Uncommon "Bad Landing", "stomp", 0xd98cff, x 2;
+        "Their head broke your fall. And vice versa.";
+        [+ "Landing on somebody deals up to 45 damage", + "You bounce off them", + "+25% jump height"];
+        |s| { s.stomp += 45.0; s.jump_speed *= 1.118; }
+
+    59 Uncommon "Pet Moon", "orbit", 0xc9c3e6, x 3;
+        "House-trained. Mostly.";
+        [+ "+1 small moon that circles you and eats bullets"];
+        |s| { s.moons += 1; }
+
     // ---- gun ----
     5 Common "Espresso Shot", "bolt", 0xc58b5a, x 3;
         "Can't sleep, shooting.";
@@ -259,6 +309,21 @@ pub static CARDS: &[CardDef] = cards! {
             s.magazine = s.magazine.div_ceil(3);
             s.bullet_speed *= 0.8;
         }
+
+    60 Common "Deep Breath", "yawn", 0x9ad0ff, x 2;
+        "In. Hold. Hold. Hold. Out.";
+        [+ "First shot after 1.2 s without shooting: +90% damage"];
+        |s| { s.rested_shot += 0.9; }
+
+    61 Common "Running Start", "comet", 0xff8f6b, x 2;
+        "Physics teachers hate this one bullet.";
+        [+ "Up to +60% damage while moving fast", - "-10% damage"];
+        |s| { s.momentum += 0.6; s.damage *= 0.9; }
+
+    62 Uncommon "Potholes", "landmine", 0xb0a08c, x 2;
+        "The council has been informed.";
+        [+ "Reloading leaves a mine behind (40 damage, at most 3)", - "+10% reload time"];
+        |s| { s.mine += 40.0; s.reload_time *= 1.1; }
 
     // ---- bullets ----
     2 Common "Rubber Rounds", "bounce", 0x7be36b, x 4;
@@ -365,6 +430,46 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Hits stun for 0.35 s", - "-15% fire rate"];
         |s| { s.stun = 0.35; s.fire_interval *= 1.18; }
 
+    63 Common "Fish Story", "fish", 0x6fb8ff, x 2;
+        "And every time it was THIS big.";
+        [+ "Bullets grow 15% per metre flown (up to x3)", - "-10% bullet speed"];
+        |s| { s.swell += 0.15; s.bullet_speed *= 0.9; }
+
+    64 Common "Contrary Rounds", "balloon", 0xff7a9c, x 1;
+        "Gravity said down. They took that personally.";
+        [+ "+25% damage", - "Bullets fall upwards"];
+        |s| { s.damage *= 1.25; s.bullet_gravity -= 0.45; }
+
+    65 Uncommon "Second Opinion", "cue", 0x4fd18a, x 2;
+        "The first wall was wrong about you.";
+        [+ "+1 bounce", + "After a bounce, bullets fly straight at an enemy", - "-15% damage"];
+        |s| { s.bounces += 1; s.seeking = true; s.damage *= 0.85; }
+
+    66 Uncommon "Loose Fuse", "fuse", 0xff6a3d, x 2;
+        "Everything is a bomb if you believe in it.";
+        [+ "Props you shoot blow up for 50 damage after 0.8 s", + "+10% fire rate"];
+        |s| { s.prop_fuse += 50.0; s.fire_interval /= 1.1; }
+
+    67 Uncommon "Sinkhole", "well", 0x8a6bff, x 2;
+        "Mind the gap. The gap minds you.";
+        [+ "Impacts leave a well that pulls others in for 0.9 s", - "-15% damage"];
+        |s| { s.well += 0.9; s.damage *= 0.85; }
+
+    68 Uncommon "Frog Tongue", "hook", 0xff6f91, x 2;
+        "Thip.";
+        [+ "Bullets yank you to what they hit, and victims to you", - "-10% damage"];
+        |s| { s.tether = (s.tether + 4.0).max(12.0); s.damage *= 0.9; }
+
+    69 Rare "Swap Meet", "swap", 0x59e0c5, x 1;
+        "One slightly used position, no refunds.";
+        [+ "Hits make you trade places with the victim", + "+20% damage"];
+        |s| { s.swap = true; s.damage *= 1.2; }
+
+    70 Rare "Tunnel Vision", "ghost", 0xd5d9f2, x 1;
+        "Walls are a matter of opinion.";
+        [+ "Bullets fly through walls", - "-15% damage", - "-15% bullet speed"];
+        |s| { s.ghost = true; s.damage *= 0.85; s.bullet_speed *= 0.85; }
+
     // ---- pulse ----
     14 Common "Big Breath", "pulse", 0x6fe0ff, x 3;
         "In through the nose, out through everyone.";
@@ -398,6 +503,21 @@ pub static CARDS: &[CardDef] = cards! {
         "Signature not required.";
         [+ "Pulse launches a crate at your crosshair", + "Your flying props deal +25% damage"];
         |s| { s.pulse_crate = true; s.crush += 0.25; }
+
+    71 Uncommon "Double Take", "twin", 0x8ff0e0, x 1;
+        "Wait. What? WHAT?";
+        [+ "A second pulse while the first one recharges", - "It takes twice as long to come back"];
+        |s| { s.spare_pulse = true; }
+
+    72 Uncommon "Molasses", "honey", 0xd98a2b, x 2;
+        "Everything in good time. A lot of time.";
+        [+ "Pulse leaves a puddle of slow air for 2.5 s", + "Slows others and their bullets", + "+15% pulse size"];
+        |s| { s.molasses += 2.5; s.pulse_radius *= 1.15; }
+
+    73 Uncommon "Understudy", "decoy", 0xffd1a6, x 2;
+        "Knows all your lines. Bursts into tears.";
+        [+ "Pulse leaves a decoy that stops a bullet and blows up", + "The blast deals 35 damage"];
+        |s| { s.decoy += 35.0; }
 
     // ---- kills and odds and ends ----
     38 Uncommon "Snack Break", "trophy", 0xffa07a, x 2;

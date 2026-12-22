@@ -141,8 +141,8 @@ impl Sim {
                     .active_hooks(hooks)
                     .user_data(s.belt.to_bits() as u128)
                     .friction(friction)
-                .restitution(restitution)
-                .restitution_combine_rule(CoefficientCombineRule::Max),
+                    .restitution(restitution)
+                    .restitution_combine_rule(CoefficientCombineRule::Max),
             );
             if s.motion.is_some() {
                 self.movers.push((i, handle));

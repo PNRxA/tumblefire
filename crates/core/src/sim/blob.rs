@@ -6,6 +6,8 @@ use std::sync::Arc;
 /// Force per kg while steering, on the ground and in the air.
 const GROUND_ACCEL: f32 = 80.0;
 const AIR_ACCEL: f32 = 46.0;
+/// Speed at which somebody standing still is blown along, per unit of acceleration by the wind.
+const DRIFT: f32 = 0.12;
 /// Fall speed while pressing against a wall, m/s.
 const WALL_SLIDE_SPEED: f32 = 3.5;
 /// The same for those who hold on to walls.
@@ -372,8 +374,11 @@ impl Sim {
         // Steering: push towards the wanted speed (relative to the ground), but never brake a
         // blob that is being launched in the direction it is already steering.
         let speed = blob.stats.speed * blob.effects.speed_factor() * around.pace;
-        let (accel, carried) =
-            if blob.grounded { (GROUND_ACCEL, blob.ground_vel.x) } else { (AIR_ACCEL, 0.0) };
+        let (accel, carried) = if blob.grounded {
+            (GROUND_ACCEL, blob.ground_vel.x + around.accel.x * DRIFT)
+        } else {
+            (AIR_ACCEL, 0.0)
+        };
         let accel = if blob.stagger > 0 { accel * STAGGER_CONTROL } else { accel };
         blob.stagger = blob.stagger.saturating_sub(1);
         let rel = vel.x - carried;

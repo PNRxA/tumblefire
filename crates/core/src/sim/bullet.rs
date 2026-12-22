@@ -23,6 +23,8 @@ const RUBBER_BOUNCES: u8 = 8;
 const MAX_SWELL: (f32, f32) = (3.0, 0.6);
 /// Bodies further away are nothing to turn to after a bounce, m.
 const SEEK_RANGE: f32 = 14.0;
+/// Time without much control after being pulled by a tether.
+const YANK_TICKS: u32 = 14;
 const WELL_RADIUS: f32 = 3.4;
 const SWAP_INTERVAL: u32 = crate::ticks(0.8);
 /// Direct hits, blasts and wall bounces one bullet can go through in one step.
@@ -282,7 +284,11 @@ impl Sim {
                 let from = (b.pos + b.vel * flown).into();
                 (b.pos, b.vel) = (p.pos, p.vel);
                 b.arm();
-                self.events.push(GameEvent::BulletTeleported { bullet: id, from, to: b.pos.into() });
+                self.events.push(GameEvent::BulletTeleported {
+                    bullet: id,
+                    from,
+                    to: b.pos.into(),
+                });
                 continue;
             }
             let Some((collider, _, normal)) = hit else { break };
@@ -566,7 +572,10 @@ impl Sim {
         let body = &mut self.world.bodies[body];
         // Swing rather than add up; weaker when almost there.
         let pull = dir * (speed * (way.length() / 3.0).min(1.0));
-        body.set_linvel((Vec2::from(body.linvel()) * 0.45 + pull).into(), true);
+        let lift = Vec2 { x: 0.0, y: -2.5 };
+        body.set_linvel((Vec2::from(body.linvel()) * 0.45 + pull + lift).into(), true);
+        let blob = self.blobs.get_mut(&id).expect("just seen");
+        blob.stagger = blob.stagger.max(YANK_TICKS);
         self.events.push(GameEvent::Yanked { id, to: to.into() });
     }
 
@@ -587,12 +596,7 @@ impl Sim {
         self.world.bodies[body_a].set_linvel(vels[1], true);
         self.world.bodies[body_b].set_linvel(vels[0], true);
         self.blobs.get_mut(&a).expect("just seen").swap_from = tick + SWAP_INTERVAL;
-        self.events.push(GameEvent::Swapped {
-            a,
-            from_a: from_a.into(),
-            b,
-            from_b: from_b.into(),
-        });
+        self.events.push(GameEvent::Swapped { a, from_a: from_a.into(), b, from_b: from_b.into() });
     }
 
     /// Releases smaller copies in a fan around `dir`. The original must not split again.

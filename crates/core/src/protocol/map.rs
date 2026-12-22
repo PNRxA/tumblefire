@@ -350,7 +350,11 @@ impl PortalDef {
 
 impl StaticDef {
     pub fn new(shape: Shape, pos: Vec2) -> Self {
-        Self { shape, pos, rot: 0.0, surface: Surface::Normal,
+        Self {
+            shape,
+            pos,
+            rot: 0.0,
+            surface: Surface::Normal,
             one_way: false,
             motion: None,
             belt: 0.0,

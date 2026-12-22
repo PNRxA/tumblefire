@@ -116,8 +116,8 @@ impl Sim {
         let body = self.world.colliders[collider].parent();
         let bodies = &self.world.bodies;
         if let Some(gadget) = self.gadgets.get_mut(&id).filter(|g| g.age == 0) {
-            gadget.anchor = body
-                .map(|b| (b, bodies[b].position().inverse_transform_point(at.into()).into()));
+            gadget.anchor =
+                body.map(|b| (b, bodies[b].position().inverse_transform_point(at.into()).into()));
         }
     }
 
@@ -212,9 +212,7 @@ impl Sim {
             .flat_map(|(&id, blob)| {
                 let centre = self.blob_pos(id).unwrap_or_default();
                 let n = blob.stats.moons;
-                (0..n).map(move |i| {
-                    moon(id, centre, blob.stats.radius, i, n, self.tick as f64)
-                })
+                (0..n).map(move |i| moon(id, centre, blob.stats.radius, i, n, self.tick as f64))
             })
             .filter_map(|at| Some((meets(b.pos, b.vel, time, at, MOON_RADIUS + b.radius)?, None)));
         decoys.chain(moons).min_by(|x, y| x.0.total_cmp(&y.0))
