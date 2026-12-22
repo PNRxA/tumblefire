@@ -39,7 +39,11 @@ impl Layer {
         RenderingServer::singleton().canvas_item_set_transform(self.item, t);
     }
 
-    /// Fills `r` with a shader that reads what is below it.
+    pub fn set_visible(&self, on: bool) {
+        RenderingServer::singleton().canvas_item_set_visible(self.item, on);
+    }
+
+    /// Fills `r` with a shader that needs nothing but its material.
     pub fn filter(self, material: Gd<Material>, r: Rect2) -> Self {
         let mut rs = RenderingServer::singleton();
         rs.canvas_item_add_rect(self.item, r, Color::WHITE);
@@ -51,6 +55,31 @@ impl Layer {
         let mut rs = RenderingServer::singleton();
         rs.canvas_item_add_texture_rect(self.item, r, texture.get_rid());
         self
+    }
+
+    /// Replaces the contents by parts of a picture, which the caller must keep.
+    pub fn show_texture(
+        &self,
+        texture: &Gd<Texture2D>,
+        points: &[Vector2],
+        uvs: &[Vector2],
+        indices: &[i32],
+    ) {
+        let mut rs = RenderingServer::singleton();
+        rs.canvas_item_clear(self.item);
+        if indices.is_empty() {
+            return;
+        }
+        let white = PackedColorArray::from([Color::WHITE].as_slice());
+        rs.canvas_item_add_triangle_array_ex(
+            self.item,
+            &PackedInt32Array::from(indices),
+            &PackedVector2Array::from(points),
+            &white,
+        )
+        .uvs(&PackedVector2Array::from(uvs))
+        .texture(texture.get_rid())
+        .done();
     }
 
     /// Adds words centred on `at`. [`Layer::show`] removes them.

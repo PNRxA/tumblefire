@@ -111,10 +111,17 @@ Godot's `--fixed-fps 30 --quit-after 200` makes two runs comparable.
 A frame of a fight must stay about as cheap as it was before all this. So:
 
 - What moves slowly is printed seldom: the wall six times a second (`Billboard`), the strip with the
-  players ten times (`ui/kit/still.rs`). Anything on the wall is free until the next print.
+  players at most ten times, and only if it looks different (`ui/kit/still.rs` compares what is
+  drawn). Anything on the wall is free until the next print.
+- What stands still is a picture that is drawn once per map and size of the window (`Plate` in
+  `style/finish.rs`): the scenery far and near, and the platforms that never move
+  (`arena/ground.rs`). The game goes back to the mesh of those when the camera comes closer.
 - Props and moving platforms keep their meshes (`Flock` in `arena/layers.rs`) and are only uploaded
   again when they look different. Their dots move along with them, too.
 - Reading the screen in a shader costs as much as a good part of the arena. The damage does it only in
-  the strips that slip; the grain never does.
+  the strips that slip, and has only those copied (`Finish`): a shader with a screen texture makes the
+  engine copy the whole screen otherwise. The grain never reads it.
 - Tinted areas (water, zones, light) go to the `dots` and `wash` layers, where the opacity of a vertex
   is the size of the dots.
+- `--net-debug` also logs how many pictures were drawn so far. In a fight that number grows by six per
+  second for the wall and by a few for the strip; if it grows with every frame, something is wrong.

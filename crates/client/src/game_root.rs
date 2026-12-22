@@ -299,11 +299,12 @@ impl INode2D for GameRoot {
                 *logged = self.elapsed;
                 let monitor = |m| godot::classes::Performance::singleton().get_monitor(m);
                 godot_print!(
-                    "[net] {} fps, {:.0} ms of work, {} draw calls, {} triangles; {}",
+                    "[net] {} fps, {:.0} ms of work, {} draw calls, {} triangles, {} pictures so far; {}",
                     monitor(Monitor::TIME_FPS),
                     monitor(Monitor::TIME_PROCESS) * 1000.0,
                     monitor(Monitor::RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
                     monitor(Monitor::RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+                    finish::pictures(),
                     text.replace('\n', "; ")
                 );
             }

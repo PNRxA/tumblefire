@@ -26,6 +26,10 @@ pub enum Pass {
     Concrete,
     /// Dots, larger where the vertices are more opaque.
     Dots,
+    /// Shows a [`Plate`]...
+    Picture,
+    /// ... or a picture that covers all of what is below it.
+    Backdrop,
     /// The wall behind the menus; only for [`Baked`].
     Wall,
     /// Over everything, as long as the picture is clean...
@@ -37,6 +41,16 @@ pub enum Pass {
 thread_local! {
     static GRIT: RefCell<Option<Gd<Texture2D>>> = const { RefCell::new(None) };
     static CALM: Cell<bool> = const { Cell::new(false) };
+    static PICTURES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// How many pictures have been drawn so far that are kept for a while. More than a few per second
+/// means that something is drawn again and again that should not be.
+pub fn pictures() -> u32 {
+    PICTURES.get()
+}
+pub fn count_picture() {
+    PICTURES.set(PICTURES.get() + 1);
 }
 
 /// "Reduce screen effects": no tape damage, no flicker, and grain that keeps still.
@@ -57,6 +71,8 @@ pub fn material(pass: Pass) -> Gd<ShaderMaterial> {
         Pass::Paste => "paste",
         Pass::Concrete => "concrete",
         Pass::Dots => "dots",
+        Pass::Picture => "picture",
+        Pass::Backdrop => "backdrop",
         Pass::Wall => "wall",
         Pass::Grain => "grain",
         Pass::Finish => "finish",
@@ -100,13 +116,85 @@ impl Baked {
     }
 }
 
+/// Something that is drawn once and shown as a picture after that, as drawing it takes many layers,
+/// triangles or an expensive shader. Whoever changes what is on its canvas has to say so.
+pub struct Plate {
+    stage: Gd<SubViewport>,
+    holder: Gd<Node2D>,
+    window: f32,
+}
+
+impl Plate {
+    /// `parent` is whatever shows it: the engine draws pictures before those that they are part of.
+    pub fn new(parent: &mut Gd<Node>, clear: bool) -> Self {
+        let mut stage = SubViewport::new_alloc();
+        stage.set_disable_3d(true);
+        stage.set_disable_input(true);
+        stage.set_transparent_background(clear);
+        stage.set_update_mode(UpdateMode::DISABLED);
+        let holder = Node2D::new_alloc();
+        stage.add_child(&holder);
+        parent.add_child(&stage);
+        Self { stage, holder, window: 0.0 }
+    }
+    /// Shows `area` of the canvas, pixel by pixel.
+    fn covering(parent: &mut Gd<Node>, clear: bool, area: Rect2) -> Self {
+        let mut plate = Self::new(parent, clear);
+        plate.stage.set_size(Vector2i::new(area.size.x as i32, area.size.y as i32));
+        plate.holder.set_position(-area.position);
+        plate
+    }
+    pub fn canvas(&self) -> Rid {
+        self.holder.get_canvas_item()
+    }
+    pub fn texture(&self) -> Gd<Texture2D> {
+        self.stage.get_texture().expect("a viewport has one").upcast()
+    }
+    /// Draws it again, with the next frame.
+    pub fn redo(&mut self) {
+        self.stage.set_update_mode(UpdateMode::ONCE);
+        count_picture();
+    }
+
+    /// Makes it a picture of the screen, whose size in the design is `size`, and at least `margin`
+    /// around it. It gets the pixels of a window that is `window` times as large, and in the same
+    /// places. Returns what it covers now, if that is not what it did before.
+    pub fn match_window(&mut self, size: Vector2, margin: f32, window: f32) -> Option<Rect2> {
+        if self.window == window {
+            return None;
+        }
+        self.window = window;
+        let (pixels, area) = window_pixels(size, margin, window);
+        self.stage.set_size(pixels);
+        self.holder.set_position(-area.position * window);
+        self.holder.set_scale(Vector2::ONE * window);
+        self.redo();
+        Some(area)
+    }
+}
+
+/// How many pixels there are, and what they cover in the design. Whole pixels of the window all
+/// around, or the picture would be blurred.
+fn window_pixels(size: Vector2, margin: f32, window: f32) -> (Vector2i, Rect2) {
+    let edge = (margin * window).ceil();
+    let whole = |v: f32| (v * window).round() + 2.0 * edge;
+    let pixels = Vector2::new(whole(size.x), whole(size.y));
+    let area = Rect2::new(Vector2::ONE * -edge / window, pixels / window);
+    (Vector2i::new(pixels.x as i32, pixels.y as i32), area)
+}
+
 /// The scenery, printed as posters on a wall. That happens in a picture of its own, only a few
 /// times a second: nothing back there is in a hurry, and it saves half of the work of a frame.
+///
+/// First comes the scenery: something that moves, between a distant and a near scene that never
+/// change and are therefore [`Plate`]s. Then all that is printed.
 pub struct Billboard {
     print: Gd<ShaderMaterial>,
     paste: Baked,
-    stage: Gd<SubViewport>,
-    holder: Gd<Node2D>,
+    scene: Plate,
+    pub far: Plate,
+    pub near: Plate,
+    wall: Plate,
     /// Number of the picture shown.
     take: Option<i32>,
 }
@@ -114,43 +202,59 @@ pub struct Billboard {
 /// What the billboard covers, a little more than the screen, as the picture shakes.
 pub const BILLBOARD: Rect2 =
     Rect2::new(Vector2::new(-1040.0, -620.0), Vector2::new(2080.0, 1240.0));
+/// How far the scenery can move for the parallax.
+pub const PARALLAX: f32 = 64.0;
+/// What its plates cover.
+pub const SCENERY: Rect2 = Rect2::new(
+    Vector2::new(BILLBOARD.position.x - PARALLAX, BILLBOARD.position.y - PARALLAX),
+    Vector2::new(BILLBOARD.size.x + 2.0 * PARALLAX, BILLBOARD.size.y + 2.0 * PARALLAX),
+);
+
+/// How often the wall is printed, however many frames there are.
+const PRINTS_PER_SECOND: f32 = 6.0;
+
+fn is_due(latest: &mut Option<i32>, time: f32) -> bool {
+    let take = Some((time * PRINTS_PER_SECOND) as i32);
+    std::mem::replace(latest, take) != take
+}
 
 impl Billboard {
-    const PER_SECOND: f32 = 6.0;
-
     pub fn new(parent: &mut Gd<Node>) -> Self {
+        let wall = Plate::covering(parent, false, BILLBOARD);
+        let mut wall_node = wall.stage.clone().upcast();
+        let scene = Plate::covering(&mut wall_node, false, BILLBOARD);
+        let mut scene_node = scene.stage.clone().upcast();
+        let far = Plate::covering(&mut scene_node, false, SCENERY);
+        let near = Plate::covering(&mut scene_node, true, SCENERY);
         let (w, h) = (BILLBOARD.size.x as i32, BILLBOARD.size.y as i32);
-        let paste = Baked::new(parent, Pass::Paste, w, h * 2);
+        let paste = Baked::new(&mut wall_node, Pass::Paste, w, h * 2);
         let mut print = material(Pass::Billboard);
         print.set_shader_parameter("paste", &paste.texture().to_variant());
-        let mut stage = SubViewport::new_alloc();
-        stage.set_size(Vector2i::new(w, h));
-        stage.set_disable_3d(true);
-        stage.set_update_mode(UpdateMode::ONCE);
-        let mut holder = Node2D::new_alloc();
-        holder.set_position(-BILLBOARD.position);
-        stage.add_child(&holder);
-        parent.add_child(&stage);
-        Self { print, paste, stage, holder, take: None }
+        print.set_shader_parameter("scenery", &scene.texture().to_variant());
+        Self { print, paste, scene, far, near, wall, take: None }
     }
-    /// What the scenery must be drawn on, and [`Billboard::material`] on top of it.
+    /// What the scenery must be drawn on: pictures of [`Billboard::far`] and [`Billboard::near`],
+    /// and what is between them.
+    pub fn scene(&self) -> Rid {
+        self.scene.canvas()
+    }
+    /// What [`Billboard::material`] must be drawn on, and whatever hangs on the wall.
     pub fn canvas(&self) -> Rid {
-        self.holder.get_canvas_item()
+        self.wall.canvas()
     }
     pub fn material(&self) -> Gd<Material> {
         self.print.clone().upcast()
     }
     /// The result, for [`BILLBOARD`].
     pub fn texture(&self) -> Gd<Texture2D> {
-        self.stage.get_texture().expect("a viewport has one").upcast()
+        self.wall.texture()
     }
     /// Takes another picture if it is time, and says so.
     pub fn update(&mut self, time: f32) -> bool {
-        let take = Some((time * Self::PER_SECOND) as i32);
-        let due = self.take != take;
+        let due = is_due(&mut self.take, time);
         if due {
-            self.take = take;
-            self.stage.set_update_mode(UpdateMode::ONCE);
+            self.scene.redo();
+            self.wall.redo();
         }
         due
     }
@@ -171,6 +275,8 @@ impl Billboard {
             }
         }
         self.paste.redo();
+        self.far.redo();
+        self.near.redo();
         self.take = None;
     }
 }
@@ -246,6 +352,9 @@ impl Damage {
 pub struct Finish {
     grain: Gd<ColorRect>,
     tape: Gd<Control>,
+    /// Each copies the picture below one of the strips, for the shader. Without them the engine
+    /// would copy all of it.
+    copies: Vec<Rid>,
     /// Number of the latest set of strips.
     take: u32,
     damage: Damage,
@@ -269,9 +378,20 @@ impl Finish {
         let mut tape = Control::new_alloc();
         add(tape.clone(), Pass::Finish);
         tape.set_visible(false);
+        let mut rs = RenderingServer::singleton();
+        let copies = (0..PLACES)
+            .map(|i| {
+                let item = rs.canvas_item_create();
+                rs.canvas_item_set_parent(item, tape.get_canvas_item());
+                // Before the strips themselves.
+                rs.canvas_item_set_draw_behind_parent(item, true);
+                rs.canvas_item_set_draw_index(item, i as i32);
+                item
+            })
+            .collect();
         let grain = ColorRect::new_alloc();
         add(grain.clone().upcast(), Pass::Grain);
-        Self { grain, tape, take: 0, damage: Damage::default(), shown: None }
+        Self { grain, tape, copies, take: 0, damage: Damage::default(), shown: None }
     }
 
     /// See [`Damage::update`].
@@ -298,18 +418,35 @@ impl Finish {
         let item = self.tape.get_canvas_item();
         rs.canvas_item_clear(item);
         let size = self.tape.get_size();
+        let mut copies = self.copies.iter();
         for (y, h, far) in strips(damage, self.take) {
             let r = Rect2::new(Vector2::new(0.0, y * size.y), Vector2::new(size.x, h * size.y));
+            if let Some(&copy) = copies.next() {
+                // A little more, as reading it blends neighbouring pixels.
+                rs.canvas_item_set_copy_to_backbuffer(copy, true, r.grow(2.0));
+            }
             // Red: how far to the side. Green: how badly the colours have come apart.
             rs.canvas_item_add_rect(item, r, Color::from_rgb(far * 0.5 + 0.5, damage, 0.0));
+        }
+        for &copy in copies {
+            rs.canvas_item_set_copy_to_backbuffer(copy, false, Rect2::default());
         }
     }
 }
 
+impl Drop for Finish {
+    fn drop(&mut self) {
+        let mut rs = RenderingServer::singleton();
+        self.copies.iter().for_each(|&item| rs.free_rid(item));
+    }
+}
+
+/// How many strips there can be.
+const PLACES: u32 = 9;
+
 /// Where the strips are, how tall, and how far they slip (-1..=1), top to bottom without overlap.
 /// Names, health and buttons along the edges of the screen stay readable.
 fn strips(damage: f32, take: u32) -> impl Iterator<Item = (f32, f32, f32)> {
-    const PLACES: u32 = 9;
     let r = move |i: u32| hash(take.wrapping_mul(31).wrapping_add(i * 977));
     (0..PLACES).filter(move |&i| r(i) < 0.12 + 0.3 * damage).map(move |i| {
         let room = 0.72 / PLACES as f32;
@@ -353,6 +490,30 @@ mod tests {
         let mut d = Damage::default();
         let bad = (0..1000).filter(|_| d.update(0.02, 0.0, false, true) > 0.0).count();
         assert!((80..220).contains(&bad), "{bad}");
+    }
+
+    #[test]
+    fn the_wall_is_printed_seldom_at_any_frame_rate() {
+        for fps in [30, 60, 144, 360] {
+            let mut latest = None;
+            let frames = 0..fps * 10;
+            let n = frames.filter(|&i| is_due(&mut latest, i as f32 / fps as f32)).count();
+            assert!((59..=61).contains(&n), "{n} times in ten seconds at {fps} fps");
+        }
+    }
+
+    #[test]
+    fn plates_have_the_pixels_of_the_window() {
+        let screen = Vector2::new(1920.0, 1080.0);
+        for window in [0.5, 2.0 / 3.0, 1.0, 1.25, 4.0 / 3.0, 2.0] {
+            let (pixels, area) = window_pixels(screen, 64.0, window);
+            assert!((area.size.x * window - pixels.x as f32).abs() < 0.01);
+            assert!((area.size.y * window - pixels.y as f32).abs() < 0.01);
+            // The corner of the screen is one of a pixel.
+            let corner = -area.position * window;
+            assert!((corner.x - corner.x.round()).abs() < 0.001 && corner.x == corner.y);
+            assert!(area.position.x <= -63.9 && area.end().x >= screen.x + 63.0);
+        }
     }
 
     #[test]

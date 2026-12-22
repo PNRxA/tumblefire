@@ -135,7 +135,9 @@ impl Arena {
         let scale = camera.zoom / PIXELS_PER_METRE;
         self.layers.world.set_transform(at(scale));
         self.layers.backdrop.set_transform(at(scale / fit(self.terrain.half)));
-        for layer in [&self.layers.far, &self.layers.moving, &self.layers.near] {
+        self.layers.ground.focus(None, 1.0);
+        let [far, near] = &self.layers.scene;
+        for layer in [far, &self.layers.moving, near] {
             layer.set_transform(Transform2D::IDENTITY);
         }
         self.paint(view, frame, &[]);

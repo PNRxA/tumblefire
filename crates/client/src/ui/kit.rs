@@ -20,6 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 mod sheets;
@@ -237,11 +238,42 @@ pub struct Pen {
     /// Multiplies the opacity of everything.
     pub alpha: f32,
     transform: Transform2D,
+    /// Sums up everything drawn, for those who want to know whether it is the same as before.
+    sum: Option<DefaultHasher>,
+}
+
+/// Bits of what goes into [`Pen::sum`].
+fn bits<const N: usize>(numbers: [f32; N]) -> [u32; N] {
+    numbers.map(f32::to_bits)
+}
+fn tint(c: Color) -> [u32; 4] {
+    bits([c.r, c.g, c.b, c.a])
+}
+fn frame(r: Rect2) -> [u32; 4] {
+    bits([r.position.x, r.position.y, r.size.x, r.size.y])
 }
 
 impl Pen {
     pub fn new(canvas: Gd<CanvasItem>, fonts: Fonts) -> Self {
-        Self { canvas, fonts, alpha: 1.0, transform: Transform2D::IDENTITY }
+        Self { canvas, fonts, alpha: 1.0, transform: Transform2D::IDENTITY, sum: None }
+    }
+    /// ... that can tell with [`Pen::sum`] what it has drawn.
+    fn summing(canvas: Gd<CanvasItem>, fonts: Fonts) -> Self {
+        Self { sum: Some(DefaultHasher::new()), ..Self::new(canvas, fonts) }
+    }
+    /// The same if everything drawn is the same.
+    fn sum(&self) -> Option<u64> {
+        self.sum.as_ref().map(Hasher::finish)
+    }
+    /// Everything that draws has to say what, with all that it depends on.
+    fn add_up(&mut self, what: impl Hash) {
+        if let Some(sum) = &mut self.sum {
+            what.hash(sum);
+        }
+    }
+    fn add_up_place(&mut self) {
+        let t = self.transform;
+        self.add_up(bits([t.a.x, t.a.y, t.b.x, t.b.y, t.origin.x, t.origin.y]));
     }
 
     /// Where the mouse is, relative to the control being drawn.
@@ -258,8 +290,10 @@ impl Pen {
         let local = Transform2D::from_angle_scale_skew_origin(rotation, scale, 0.0, pos);
         self.transform = before * local;
         self.canvas.draw_set_transform_matrix(self.transform);
+        self.add_up_place();
         f(self);
         self.transform = before;
+        self.add_up_place();
         self.canvas.draw_set_transform_matrix(before);
     }
     pub fn faded(&mut self, alpha: f32, f: impl FnOnce(&mut Self)) {
@@ -283,6 +317,11 @@ impl Pen {
         if brush.indices.is_empty() {
             return;
         }
+        if self.sum.is_some() {
+            self.add_up((&brush.indices, bits([self.alpha])));
+            brush.points.iter().for_each(|p| self.add_up(bits([p.x, p.y])));
+            brush.colors.iter().for_each(|&c| self.add_up(tint(c)));
+        }
         let colors: PackedColorArray = brush.colors.iter().map(|&c| self.a(c)).collect();
         RenderingServer::singleton().canvas_item_add_triangle_array(
             self.canvas.get_canvas_item(),
@@ -294,6 +333,9 @@ impl Pen {
     /// A picture that is painted once and kept: `key` must tell everything that `paint` depends
     /// on. It is painted around the origin and appears at `at`.
     pub fn cached(&mut self, key: &impl std::fmt::Debug, at: V2, paint: impl FnOnce(&mut Brush)) {
+        if self.sum.is_some() {
+            self.add_up((format!("{key:?}"), bits([self.alpha])));
+        }
         let mesh = Mesh::find(key, paint);
         if mesh.indices.is_empty() || self.alpha < 0.004 {
             return;
@@ -314,11 +356,13 @@ impl Pen {
         });
     }
     pub fn texture(&mut self, texture: &Gd<Texture2D>, r: Rect2) {
+        self.add_up((texture.get_rid().to_u64(), frame(r), bits([self.alpha])));
         let tint = self.a(Color::WHITE);
         self.canvas.draw_texture_rect_ex(texture, r, false).modulate(tint).done();
     }
 
     pub fn fill(&mut self, r: Rect2, color: Color) {
+        self.add_up((1, frame(r), tint(self.a(color))));
         let c = self.a(color);
         self.canvas.draw_rect(r, c);
     }
@@ -347,15 +391,18 @@ impl Pen {
     }
 
     pub fn circle(&mut self, p: V2, r: f32, color: Color) {
+        self.add_up((2, bits([p.x, p.y, r]), tint(self.a(color))));
         let c = self.a(color);
         self.canvas.draw_circle_ex(p, r, c).antialiased(true).done();
     }
     pub fn ring(&mut self, p: V2, r: f32, width: f32, color: Color) {
+        self.add_up((3, bits([p.x, p.y, r, width]), tint(self.a(color))));
         let c = self.a(color);
         let circle = self.canvas.draw_circle_ex(p, r, c);
         circle.filled(false).width(width).antialiased(true).done();
     }
     pub fn arc(&mut self, p: V2, r: f32, from: f32, to: f32, width: f32, color: Color) {
+        self.add_up((4, bits([p.x, p.y, r, from, to, width]), tint(self.a(color))));
         let c = self.a(color);
         let n = ((to - from).abs() / TAU * 64.0).ceil().max(6.0) as i32;
         self.canvas.draw_arc_ex(p, r, from, to, n, c).width(width).antialiased(true).done();
@@ -367,6 +414,7 @@ impl Pen {
     }
     /// With round ends.
     pub fn line(&mut self, a: V2, b: V2, width: f32, color: Color) {
+        self.add_up((5, bits([a.x, a.y, b.x, b.y, width]), tint(self.a(color))));
         let c = self.a(color);
         self.canvas.draw_line_ex(a, b, c).width(width).antialiased(true).done();
         if width > 4.0 && c.a > 0.99 {
@@ -375,6 +423,8 @@ impl Pen {
         }
     }
     pub fn path(&mut self, points: &[V2], width: f32, color: Color) {
+        points.iter().for_each(|p| self.add_up(bits([p.x, p.y])));
+        self.add_up((6, bits([width]), tint(self.a(color))));
         let c = self.a(color);
         let points: PackedVector2Array = points.iter().copied().collect();
         self.canvas.draw_polyline_ex(&points, c).width(width).antialiased(true).done();
@@ -393,6 +443,8 @@ impl Pen {
     }
     /// Filled polygon with smooth edges.
     pub fn poly(&mut self, points: &[V2], color: Color) {
+        points.iter().for_each(|p| self.add_up(bits([p.x, p.y])));
+        self.add_up((7, tint(self.a(color))));
         let c = self.a(color);
         // The engine does not fill outlines that come back to the first point by themselves.
         let points = match points {
@@ -434,6 +486,12 @@ impl Pen {
         if text.is_empty() {
             return;
         }
+        self.add_up((text, bits([at.x, at.y, style.size, style.align, style.outline])));
+        self.add_up((
+            tint(self.a(style.color)),
+            tint(self.a(style.outline_color)),
+            style.face as u8,
+        ));
         let font = self.font(style).clone();
         let size = style.size.round() as i32;
         let x = if style.align == 0.0 { 0.0 } else { self.width(text, style) * style.align };
@@ -489,6 +547,7 @@ impl Pen {
     }
 
     pub fn image(&mut self, texture: &Gd<ImageTexture>, r: Rect2) {
+        self.add_up((texture.get_rid().to_u64(), frame(r), bits([self.alpha])));
         let c = self.a(Color::WHITE);
         self.canvas.draw_texture_rect_ex(texture, r, false).modulate(c).done();
     }

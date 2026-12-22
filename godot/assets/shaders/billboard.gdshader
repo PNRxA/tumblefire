@@ -2,7 +2,7 @@ shader_type canvas_item;
 // The scenery becomes a billboard: sheets of cheap paper, two inks, pasted on a block wall. Paper
 // stays pale enough for anything in front of it, and never as colourful as a player.
 #include "res://assets/shaders/print.gdshaderinc"
-uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear;
+uniform sampler2D scenery : repeat_disable, filter_linear;
 uniform vec4 paper : source_color = vec4(0.55, 0.45, 0.38, 1.0);
 uniform vec4 ink : source_color = vec4(0.2, 0.15, 0.14, 1.0);
 uniform vec4 lamp : source_color = vec4(1.0, 0.66, 0.25, 1.0);
@@ -15,10 +15,10 @@ void vertex() {
 	p = VERTEX;
 }
 float tone_at(vec2 uv) {
-	return clamp((luma(texture(screen, uv).rgb) - lo) / max(hi - lo, 0.05), 0.0, 1.0);
+	return clamp((luma(textureLod(scenery, uv, 0.0).rgb) - lo) / max(hi - lo, 0.05), 0.0, 1.0);
 }
 void fragment() {
-	vec3 src = texture(screen, SCREEN_UV).rgb;
+	vec3 src = textureLod(scenery, UV, 0.0).rgb;
 	// Skies are darkest at the top, where the players' names are.
 	float lift = 0.45 * smoothstep(80.0, -520.0, p.y);
 	float tone = clamp((luma(src) - lo) / max(hi - lo, 0.05), 0.0, 1.0);
@@ -39,7 +39,7 @@ void fragment() {
 	float warm = clamp((src.r - src.b) * 2.2 - 0.45, 0.0, 1.0) * smoothstep(0.5, 1.0, t) * smoothstep(-160.0, 260.0, p.y);
 	c = mix(c, lamp.rgb * 0.78, 0.60 * rows(p + 3.0, 12.0, vec2(0.9664, 0.2571), warm * 0.8));
 	vec2 px = 1.6 * SCREEN_PIXEL_SIZE;
-	float edge = abs(tone_at(SCREEN_UV + vec2(px.x, 0.0)) - tone) + abs(tone_at(SCREEN_UV + vec2(0.0, px.y)) - tone);
+	float edge = abs(tone_at(UV + vec2(px.x, 0.0)) - tone) + abs(tone_at(UV + vec2(0.0, px.y)) - tone);
 	c = mix(c, dark, 0.75 * smoothstep(0.03, 0.10, edge));
 	c = mix(c * light.rgb * 2.0, torn.rgb, torn.a);
 	COLOR = vec4(contrast(c), 1.0);

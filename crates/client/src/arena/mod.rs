@@ -6,6 +6,7 @@
 //!
 //! * [`brush`] - anti-aliased vector shapes as triangle meshes, and polygon helpers.
 //! * [`layers`] - uploading brushes and text to the engine.
+//! * [`ground`] - a picture of all platforms that never move.
 //! * [`slab`], [`signs`] - what platforms are built from, and what is written on them.
 //! * [`dressing`] - what makes a wall a place: things on it, words on its posters, specks in the
 //!   air, and what grows on platforms.
@@ -29,6 +30,7 @@ pub mod edit;
 pub(crate) mod elements;
 pub mod faces;
 pub mod flair;
+mod ground;
 pub mod hats;
 mod hill;
 pub mod layers;
@@ -47,7 +49,7 @@ use crate::fx::effects;
 use crate::fx::particles::Particles;
 use crate::fx::shake::{Shake, Shaken};
 use crate::fx::stains::Stains;
-use crate::style::finish::{self, Billboard, Pass};
+use crate::style::finish::{self, Billboard, Pass, Plate};
 use crate::style::{colors, fonts::Fonts};
 use crate::view::{Frame, View};
 use blob::{Blob, Look};
@@ -56,6 +58,7 @@ use bullets::Bullets;
 use elements::Elements;
 use godot::classes::Material;
 use godot::prelude::*;
+use ground::Ground;
 use layers::{Flock, Layer, Text};
 use props::Props;
 use std::collections::BTreeMap;
@@ -84,6 +87,12 @@ pub fn to_world(map: &MapDef, screen: Vector2) -> Vec2 {
 /// The opposite of [`to_world`], ignoring camera shake.
 pub fn to_screen(map: &MapDef, world: Vec2) -> Vector2 {
     px(world) * fit(px(map.half_size)) + SCREEN * 0.5
+}
+
+/// How large the window is, compared with the design.
+fn window_scale(root: &Gd<Node2D>) -> f32 {
+    let viewport = root.get_viewport();
+    viewport.map_or(1.0, |v| v.get_screen_transform().a.length()).clamp(0.5, 3.0)
 }
 
 pub struct Arena {
@@ -123,9 +132,12 @@ pub struct Arena {
 /// Bottom to top. The first and last groups have their own transforms.
 struct Layers {
     backdrop: Layer,
+    /// Distant and near scenery, each on a plate of its own...
     far: Layer,
-    moving: Layer,
     near: Layer,
+    /// ... and pictures of them, with what moves in between.
+    scene: [Layer; 2],
+    moving: Layer,
     /// Prints what is below it on a wall.
     billboard: (Billboard, Layer),
     /// What hangs on that wall, or is written on it. Part of the same picture.
@@ -135,7 +147,7 @@ struct Layers {
     /// Tinted areas behind everything, printed as dots.
     dots: Layer,
     shadow: Layer,
-    ground: Layer,
+    ground: Ground,
     /// On the parts of it that never move.
     stains: Layer,
     /// Platforms that move or change, with the texture of the ground.
@@ -173,33 +185,41 @@ impl Arena {
         let item = root.get_canvas_item();
         let add = layers::additive();
         let print = Billboard::new(&mut root.clone().upcast());
-        let backdrop = Layer::new(item, 0).picture(&print.texture(), finish::BILLBOARD);
+        let backdrop = Layer::new(item, 0)
+            .with_material(finish::material(Pass::Backdrop).upcast())
+            .picture(&print.texture(), finish::BILLBOARD);
         let world = Layer::new(item, 1);
+        let scenery = |plate: &Plate, i, pass| {
+            Layer::new(print.scene(), i)
+                .with_material(finish::material(pass).upcast())
+                .picture(&plate.texture(), finish::SCENERY)
+        };
         let back = |i| Layer::new(print.canvas(), i);
         let front = |i| Layer::new(world.rid(), i);
         let concrete: Gd<Material> = finish::material(Pass::Concrete).upcast();
         let dots: Gd<Material> = finish::material(Pass::Dots).upcast();
-        let poster = back(3).filter(print.material(), finish::BILLBOARD);
+        let poster = back(0).filter(print.material(), finish::BILLBOARD);
         let fonts = Fonts::load();
         let layers = Layers {
-            far: back(0),
-            moving: back(1),
-            near: back(2),
-            tags: back(4),
+            far: Layer::new(print.far.canvas(), 0),
+            near: Layer::new(print.near.canvas(), 0),
+            scene: [scenery(&print.far, 0, Pass::Backdrop), scenery(&print.near, 2, Pass::Picture)],
+            moving: Layer::new(print.scene(), 1),
+            tags: back(1),
             billboard: (print, poster),
             ground_shadow: front(0),
             dots: front(1).with_material(dots.clone()),
             shadow: front(2),
-            ground: front(3).with_material(concrete.clone()),
-            stains: front(4),
-            slabs: Flock::new(front(5), concrete.clone()),
-            movers: front(6).with_material(concrete.clone()),
-            props: Flock::new(front(7), concrete),
-            main: front(8),
-            wash: front(9).with_material(dots),
-            glow: front(10).with_material(add),
-            over: front(11),
-            labels: front(12),
+            ground: Ground::new(&mut root.clone().upcast(), front(3), front(4), concrete.clone()),
+            stains: front(5),
+            slabs: Flock::new(front(6), concrete.clone()),
+            movers: front(7).with_material(concrete.clone()),
+            props: Flock::new(front(8), concrete),
+            main: front(9),
+            wash: front(10).with_material(dots),
+            glow: front(11).with_material(add),
+            over: front(12),
+            labels: front(13),
             backdrop,
             world,
         };
@@ -249,10 +269,12 @@ impl Arena {
     pub fn trauma(&self) -> f32 {
         self.shake.strength()
     }
-    fn show_ground(&self, ground: &Brush) {
-        self.layers.ground.show(ground);
-        let theme = self.terrain.palette.theme;
-        signs::notices(&self.layers.ground, &self.terrain, theme, &self.fonts);
+    fn show_ground(&mut self, mesh: &Brush) {
+        let Self { terrain, fonts, layers, .. } = self;
+        let theme = terrain.palette.theme;
+        layers.ground.show(mesh, fit(terrain.half), |layer| {
+            signs::notices(layer, terrain, theme, fonts);
+        });
     }
 
     /// Shows one frame. `events` are what [`View::advance`] just returned; `local_aim` is the
@@ -419,15 +441,21 @@ impl Arena {
         let fit = fit(self.terrain.half);
         let drift = center * (fit * (1.0 - zoom));
         self.layers.world.set_transform(at(fit * zoom, offset + drift, roll));
+        self.layers.ground.focus(Some(zoom), window_scale(&self.root));
         self.layers.backdrop.set_transform(at(
             1.0 + (zoom - 1.0) * 0.4,
             offset * 0.3 + drift * 0.3,
             0.0,
         ));
-        let shift = |k: f32| Transform2D::IDENTITY.translated(self.focus * -k);
-        self.layers.far.set_transform(shift(0.008));
+        // By whole pixels, so that pictures stay sharp.
+        let shift = |k: f32| {
+            let most = Vector2::ONE * finish::PARALLAX;
+            Transform2D::IDENTITY.translated((self.focus * -k).clamp(-most, most).round())
+        };
+        let [far, near] = &self.layers.scene;
+        far.set_transform(shift(0.008));
         self.layers.moving.set_transform(shift(0.018));
-        self.layers.near.set_transform(shift(0.032));
+        near.set_transform(shift(0.032));
     }
 
     fn paint(&mut self, view: &View, frame: &Frame, seats: &[(PlayerId, usize)]) {

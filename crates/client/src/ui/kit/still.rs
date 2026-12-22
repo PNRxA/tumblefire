@@ -1,6 +1,8 @@
 //! Drawings that are kept as a picture, for what is made of many small things and changes little.
+//! They are only printed again when `f` draws something else than the last time.
 
 use super::*;
+use crate::style::finish::count_picture;
 use godot::classes::canvas_item_material::BlendMode;
 use godot::classes::sub_viewport::UpdateMode;
 use godot::classes::{CanvasItemMaterial, SubViewport};
@@ -27,7 +29,17 @@ pub fn still(
     sheet.set_size(r.size);
     stage.add_child(&sheet);
     let (canvas, fonts) = (sheet.clone().upcast::<CanvasItem>(), ctx.fonts.clone());
-    sheet.signals().draw().connect(move || f(&mut Pen::new(canvas.clone(), fonts.clone())));
+    // What the picture shows, if anything.
+    let printed: Rc<Cell<Option<u64>>> = Rc::default();
+    let (known, mut print) = (printed.clone(), stage.clone());
+    sheet.signals().draw().connect(move || {
+        let mut pen = Pen::summing(canvas.clone(), fonts.clone());
+        f(&mut pen);
+        if known.replace(pen.sum()) != pen.sum() {
+            print.set_update_mode(UpdateMode::ONCE);
+            count_picture();
+        }
+    });
 
     let mut latest = None;
     let mut picture = stage.clone();
@@ -46,9 +58,9 @@ pub fn still(
             latest = take;
             if picture.get_size() != size {
                 picture.set_size(size);
+                printed.set(None);
             }
             sheet.queue_redraw();
-            picture.set_update_mode(UpdateMode::ONCE);
         }
         if let Some(texture) = picture.get_texture() {
             pen.texture(&texture.upcast(), Rect2::new(V2::ZERO, r.size));
