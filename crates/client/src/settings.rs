@@ -55,6 +55,8 @@ pub struct Settings {
     pub vsync: bool,
     /// Show the own blob ahead of the server's word; see `predict.rs`.
     pub prediction: bool,
+    /// The rules of the last offline game, as `ui::rules::to_line` writes them.
+    pub offline_setup: String,
 }
 
 impl Default for Settings {
@@ -77,6 +79,7 @@ impl Default for Settings {
             fullscreen: false,
             vsync: true,
             prediction: true,
+            offline_setup: String::new(),
         }
     }
 }
@@ -154,6 +157,7 @@ impl Settings {
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
+                "offline_setup" => s.offline_setup = string().unwrap_or_default(),
                 _ => {
                     s.controls.read(key, value);
                 }
@@ -186,6 +190,9 @@ impl Settings {
             self.vsync,
             self.shake,
         );
+        if !self.offline_setup.is_empty() {
+            out += &format!("[game]\noffline_setup=\"{}\"\n\n", escape(&self.offline_setup));
+        }
         out + &self.controls.to_text()
     }
 }
@@ -254,6 +261,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             prediction: false,
+            offline_setup: "7x00ff".into(),
             ..Default::default()
         };
         s.profiles[0].name = "A\"b\\c = d".into();

@@ -73,6 +73,7 @@ struct Label {
     pos: Vector2,
     scale: f32,
     color: Color,
+    outlined: bool,
 }
 
 impl Text {
@@ -85,7 +86,11 @@ impl Text {
     }
     /// Outlined text, centred horizontally on `pos`, which is on the baseline.
     pub fn label(&mut self, text: &str, pos: Vector2, scale: f32, color: Color) {
-        self.labels.push(Label { text: text.into(), pos, scale, color });
+        self.labels.push(Label { text: text.into(), pos, scale, color, outlined: true });
+    }
+    /// The same without an outline, for light backgrounds.
+    pub fn plain(&mut self, text: &str, pos: Vector2, scale: f32, color: Color) {
+        self.labels.push(Label { text: text.into(), pos, scale, color, outlined: false });
     }
 
     /// How wide a label will be.
@@ -112,11 +117,13 @@ impl Text {
             rs.canvas_item_add_set_transform(layer.item, t);
             let at = Vector2::new(-width / 2.0, 0.0);
             let line = fade(rgb(INK), l.color.a);
-            font.draw_string_outline_ex(layer.item, at, &l.text)
-                .font_size(size)
-                .size((size as f32 * 0.32) as i32)
-                .modulate(line)
-                .done();
+            if l.outlined {
+                font.draw_string_outline_ex(layer.item, at, &l.text)
+                    .font_size(size)
+                    .size((size as f32 * 0.32) as i32)
+                    .modulate(line)
+                    .done();
+            }
             font.draw_string_ex(layer.item, at, &l.text).font_size(size).modulate(l.color).done();
         }
     }

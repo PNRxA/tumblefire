@@ -328,7 +328,7 @@ impl Couch {
             Some(ErrorCode::RoomFull) => "The room is full",
             Some(ErrorCode::ServerFull) => "The server is full",
             Some(ErrorCode::RoomNotFound | ErrorCode::Closed) => "The room is gone",
-            Some(ErrorCode::Kicked) => "Dropped by the server",
+            Some(ErrorCode::Kicked) => "Removed from the room",
             Some(_) => "The server said no",
             None if seat.tries > RETRIES => "Lost the connection",
             None => {

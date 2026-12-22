@@ -8,7 +8,7 @@ mod remote;
 pub use demo::{Demo, Scenario};
 pub use laggy::{Lag, Laggy};
 pub use local::{Local, LocalRoom};
-pub use remote::Remote;
+pub use remote::{Remote, RoomLister};
 
 use tumblefire_core::protocol::{ClientMsg, ServerMsg};
 

@@ -133,11 +133,28 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             };
             if let Some((top, below, color)) = &trouble {
                 line(pen, top, below, *color);
+            } else if entry.is_some_and(|e| e.spectator) {
+                let jump = s.settings.controls.label(s.kind_of(seat.slot), Deed::Jump);
+                let below = match local.and_then(|l| l.changing) {
+                    Some(false) => "In next round".to_string(),
+                    _ => format!("{jump}: join the game"),
+                };
+                line(pen, "Watching", &below, CREAM);
             } else if let Some(me) = state {
                 vitals(pen, r, me);
             } else if let Some(l) = local {
                 let name = entry.map_or("", |e| e.name.as_str());
-                line(pen, hud.sidelined(l).unwrap_or(name), "", CREAM);
+                let below = l.respawning().map_or(String::new(), |s| format!("{s:.1} s"));
+                line(pen, hud.sidelined(l).unwrap_or(name), &below, CREAM);
+            }
+            if let Some(team) = entry.and_then(|e| e.team) {
+                super::teams::emblem(pen, r.position + v2(56.0, 56.0), 9.0, team);
+            }
+            if let Some(n) = local.and_then(|l| hud.lives(l.id)) {
+                for i in 0..n.min(5) {
+                    let at = v2(r.position.x + 80.0 + 22.0 * i as f32, r.position.y - 4.0);
+                    glyph(pen, "heart", at, 9.5, rgb(0xff5a6e), rgb(INK));
+                }
             }
             if seat.leaving > 0.0 {
                 pen.round(r, 20.0, rgb(INK).with_alpha(0.85));

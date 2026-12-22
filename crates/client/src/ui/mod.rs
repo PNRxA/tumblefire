@@ -6,18 +6,29 @@
 //! * [`couch`] - what is different with several people on this machine; [`controls`] - the page
 //!   for changing keys.
 //! * [`pages`] - menu, settings and the like; [`hud`] - in-game overlays; [`pick`] - card picks.
+//! * [`lobby`] - rules and players of a game ([`rules`], [`custom`]); [`browser`] - public rooms.
+//! * [`modes`], [`teams`] - what modes and teams add to the HUD; [`talk`] - chat and votes
+//!   ([`social`]).
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
 mod blob;
+pub mod browser;
 mod cards;
 pub mod controls;
 pub mod couch;
-mod hud;
+mod custom;
+pub mod hud;
 mod icons;
 mod kit;
+pub mod lobby;
+mod modes;
 mod pages;
 mod pick;
+pub mod rules;
+pub mod social;
 pub mod state;
+pub mod talk;
+pub mod teams;
 mod theme;
 
 use crate::app::{Remedy, Stage};
@@ -25,17 +36,19 @@ use crate::controls::{Deed, Kind};
 use crate::couch::{Device, Status};
 use crate::settings::Settings;
 pub use blob::player_color;
+use browser::Browser;
 use controls::Capture;
 use godot::classes::{CanvasLayer, Control, Node};
 use godot::prelude::*;
 use kit::Fonts;
 pub use kit::set_nav;
 pub use pages::shuffled as shuffled_look;
+use rules::{Form, Purpose};
 use state::HudState;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use tumblefire_core::protocol::RoomSelector;
+use tumblefire_core::protocol::{ClientMsg, PlayerId, RoomSelector};
 
 /// Things to look at that take over the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,6 +56,10 @@ pub enum Page {
     Menu,
     Customize,
     Join,
+    /// The rules of a game: before it, or in the middle.
+    Lobby,
+    /// Public rooms.
+    Browser,
     Settings,
     Controls,
     Connecting,
@@ -60,6 +77,8 @@ impl Page {
             "menu" => Self::Menu,
             "customize" | "customise" => Self::Customize,
             "join" => Self::Join,
+            "setup" | "lobby" => Self::Lobby,
+            "browser" | "rooms" => Self::Browser,
             "settings" => Self::Settings,
             "controls" => Self::Controls,
             "connecting" => Self::Connecting,
@@ -77,7 +96,17 @@ pub enum Action {
     /// Play a sound of the interface.
     Sound(&'static str),
     PlayOnline(RoomSelector),
-    PlayOffline,
+    /// The same, but only to look on.
+    Watch(RoomSelector),
+    /// Decide on the rules.
+    Setup(Purpose),
+    /// Play by the rules in `Shared::form`.
+    Start,
+    /// Tell the room something: from this seat, or as the host (else, from whoever opened the
+    /// page).
+    Send(Option<usize>, ClientMsg),
+    /// Stop hearing from somebody, or start again.
+    Mute(PlayerId),
     Open(Page),
     /// Close the current page.
     Back,
@@ -100,7 +129,6 @@ pub enum Action {
     /// Whether to take a key away from what it was for.
     AnswerRebind(bool),
     ResetControls(Kind),
-    SetBotFill(u8),
     CopyCode,
 }
 
@@ -137,6 +165,13 @@ pub struct Shared {
     /// There is a gamepad that nobody uses.
     pub free_pads: bool,
     pub capture: Option<Capture>,
+    /// The rules being decided on.
+    pub form: Option<Form>,
+    pub looking: lobby::Looking,
+    pub library: Vec<custom::Custom>,
+    pub browser: Browser,
+    /// Whose chat menu the mouse is on.
+    pub on_menu: Option<usize>,
 }
 
 /// A copy of what is worth knowing about a [`crate::couch::Seat`].
@@ -216,6 +251,11 @@ impl Ui {
             owner: None,
             free_pads: false,
             capture: None,
+            form: None,
+            looking: Default::default(),
+            library: vec![],
+            browser: Default::default(),
+            on_menu: None,
         };
         let ctx = Ctx {
             fonts,
@@ -289,6 +329,7 @@ impl Ui {
         let s = self.ctx.shared.borrow();
         self.covers()
             || (!self.stack.is_empty() && s.owner.is_none_or(|o| o == slot))
+            || s.on_menu == Some(slot)
             || s.hud.as_ref().is_some_and(|h| h.is_picking(slot))
     }
 

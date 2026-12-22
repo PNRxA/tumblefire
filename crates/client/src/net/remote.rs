@@ -44,8 +44,9 @@ impl Remote {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let thread = thread::spawn(move || {
+            let hello = ClientMsg::Hello(hello);
             let result =
-                open(&url, hello, tls, &flag).and_then(|ws| pump(ws, &from_game, &to_game));
+                open(&url, &hello, tls, &flag).and_then(|ws| pump(ws, &from_game, &to_game));
             let reason = match result {
                 Ok(()) => "the server closed the connection".to_string(),
                 Err(e) => e.to_string(),
@@ -114,9 +115,10 @@ fn tls_config(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
     Arc::new(config)
 }
 
+/// Connects and says the first thing.
 fn open(
     url: &str,
-    hello: Hello,
+    first: &ClientMsg,
     tls: Arc<rustls::ClientConfig>,
     cancelled: &AtomicBool,
 ) -> Result<Socket, Box<dyn Error>> {
@@ -173,7 +175,7 @@ fn open(
         }
     })?;
     wanted()?;
-    ws.send(Message::Binary(encode(&ClientMsg::Hello(hello)).into()))?;
+    ws.send(Message::Binary(encode(first).into()))?;
     let tcp = match ws.get_ref() {
         MaybeTlsStream::Plain(s) => s,
         MaybeTlsStream::Rustls(s) => s.get_ref(),
@@ -241,6 +243,98 @@ fn pump(
             Err(e) => return Err(describe(e).into()),
         }
     }
+}
+
+/// How long to wait for the list of rooms.
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Asks a server for its public rooms, on a connection of its own that is kept open between
+/// questions. Nothing here blocks the caller.
+pub struct RoomLister {
+    questions: Sender<()>,
+    answers: Receiver<Result<Vec<RoomSummary>, String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl RoomLister {
+    pub fn new(url: String) -> Self {
+        let (questions, asked) = channel::<()>();
+        let (answer, answers) = channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        thread::spawn(move || {
+            let tls = tls_config(bundled_roots());
+            let mut ws = None;
+            while asked.recv().is_ok() {
+                // The server hangs up on those who only look for too long.
+                let reused = ws.is_some();
+                let mut result = list_rooms(&url, &mut ws, &tls, &flag);
+                if result.is_err() && reused {
+                    ws = None;
+                    result = list_rooms(&url, &mut ws, &tls, &flag);
+                }
+                if result.is_err() {
+                    ws = None;
+                }
+                if answer.send(result.map_err(|e| e.to_string())).is_err() {
+                    break;
+                }
+            }
+            if let Some(mut ws) = ws {
+                let _ = ws.close(None);
+                let _ = ws.flush();
+            }
+        });
+        Self { questions, answers, cancelled }
+    }
+    pub fn ask(&self) {
+        let _ = self.questions.send(());
+    }
+    /// The newest answer since the last time.
+    pub fn answer(&self) -> Option<Result<Vec<RoomSummary>, String>> {
+        self.answers.try_iter().last()
+    }
+}
+
+impl Drop for RoomLister {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn list_rooms(
+    url: &str,
+    ws: &mut Option<Socket>,
+    tls: &Arc<rustls::ClientConfig>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<RoomSummary>, Box<dyn Error>> {
+    let question = ClientMsg::ListRooms { version: PROTOCOL_VERSION };
+    let ws = match ws {
+        Some(ws) => {
+            ws.send(Message::Binary(encode(&question).into())).map_err(describe)?;
+            ws
+        }
+        None => ws.insert(open(url, &question, tls.clone(), cancelled)?),
+    };
+    let deadline = Instant::now() + LIST_TIMEOUT;
+    while Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) {
+        match ws.read() {
+            Ok(Message::Binary(bytes)) => match decode(&bytes) {
+                Ok(ServerMsg::RoomList(rooms)) => return Ok(rooms),
+                Ok(ServerMsg::Error { code: ErrorCode::VersionMismatch, .. }) => {
+                    return Err("this server runs a different version of Tumblefire".into());
+                }
+                Ok(ServerMsg::Error { message, .. }) => return Err(message.into()),
+                Ok(_) => {}
+                Err(_) => return Err("the server sent something this version cannot read".into()),
+            },
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => return Err(describe(e).into()),
+        }
+    }
+    Err("the server did not answer in time".into())
 }
 
 /// For errors after the connection was up.
@@ -317,6 +411,32 @@ mod tests {
         let pong = ServerMsg::Pong { time, tick: 7 };
         ws.send(Message::Binary(encode(&pong).into())).unwrap();
         assert_eq!(decode::<ClientMsg>(&ws.read().unwrap().into_data()), Ok(ClientMsg::Leave));
+    }
+
+    /// One question on each of two connections, as the first one is closed after an answer.
+    #[test]
+    fn lists_rooms() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for code in ["AAAA", "BBBB"] {
+                let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+                let asked = decode::<ClientMsg>(&ws.read().unwrap().into_data());
+                assert_eq!(asked, Ok(ClientMsg::ListRooms { version: PROTOCOL_VERSION }));
+                let rooms = vec![RoomSummary { code: code.into(), ..Default::default() }];
+                let list = ServerMsg::RoomList(rooms);
+                ws.send(Message::Binary(encode(&list).into())).unwrap();
+            }
+        });
+        let lister = RoomLister::new(url);
+        for code in ["AAAA", "BBBB"] {
+            lister.ask();
+            let answer = lister.answers.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            assert_eq!(answer[0].code, code);
+        }
+        server.join().unwrap();
+        lister.ask();
+        assert!(lister.answers.recv_timeout(Duration::from_secs(10)).unwrap().is_err());
     }
 
     #[test]

@@ -13,10 +13,11 @@ use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::{self, Change, Couch, Device, Outcome, Place, Status};
 use crate::cues::Cues;
 use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
-use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, Scenario};
+use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, RoomLister, Scenario};
 use crate::session::{News, Session};
 use crate::settings::{self, Settings};
 use crate::ui::controls::Capture;
+use crate::ui::rules::{self, Form, Purpose};
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{self, Action, Page, SeatView, Ui};
 use godot::classes::{
@@ -29,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use tumblefire_core::Vec2;
 use tumblefire_core::protocol::*;
-use tumblefire_core::room::RoomConfig;
+use tumblefire_core::room::{BotSpec, RoomConfig};
 
 const SETTINGS_FILE: &str = "user://settings.cfg";
 /// A connection that lasted this long was fine.
@@ -51,6 +52,16 @@ pub struct GameRoot {
     couch: Couch,
     /// Offline, this is where they all are.
     room: Option<LocalRoom>,
+    /// The rules of offline games.
+    rules: Option<(RoomSettings, Vec<BotSpec>)>,
+    /// What a room that is being opened is going to be like.
+    founding: Option<(RoomSettings, Vec<BotSpec>)>,
+    /// Only here to watch.
+    spectate: bool,
+    /// The game stands still, and somebody has asked the room for something.
+    asked: bool,
+    /// While the list of rooms is open: the server it is from, and what asks it.
+    lister: Option<(String, RoomLister)>,
     /// What the server said before hanging up on somebody.
     errors: BTreeMap<usize, (ErrorCode, String)>,
     input: InputReader,
@@ -88,6 +99,11 @@ impl INode2D for GameRoot {
             session: None,
             couch: Couch::default(),
             room: None,
+            rules: None,
+            founding: None,
+            spectate: false,
+            asked: false,
+            lister: None,
             errors: BTreeMap::new(),
             input: InputReader::default(),
             cancel: false,
@@ -135,6 +151,8 @@ impl INode2D for GameRoot {
                 self.couch.join(Device::Pad(n - 1));
             }
         }
+        self.rules = args.rules.clone();
+        self.spectate = args.spectate;
         self.args = args;
         self.apply_settings();
         if self.args.net_debug {
@@ -399,6 +417,9 @@ impl GameRoot {
     /// Opens a connection for the first player; the others follow as soon as it is clear where to.
     /// What comes of it arrives through `poll`.
     fn connect(&mut self, target: Target) {
+        // Whoever only watched wants to do so again.
+        let watched = self.ui().ctx.shared.borrow().hud.as_ref().map(HudState::watching);
+        self.spectate = watched.unwrap_or(self.spectate);
         self.close_session();
         let description = match &target {
             Target::Server { url, room } => match room {
@@ -409,7 +430,11 @@ impl GameRoot {
             _ => String::new(),
         };
         let seed = godot::classes::Time::singleton().get_ticks_usec();
-        self.room = Some(LocalRoom::new(RoomConfig { seed, ..Default::default() }));
+        let mut config = RoomConfig { seed, ..Default::default() };
+        if let Some((settings, bots)) = self.rules.clone() {
+            (config.settings, config.bots) = (Some(Box::new(settings)), bots);
+        }
+        self.room = Some(LocalRoom::new(config));
         let first = self.couch.first();
         let net = self.backend(first, &target).expect("the room is empty");
         self.couch.set_status(first, Status::Connecting);
@@ -433,7 +458,7 @@ impl GameRoot {
                 look: profile.look,
                 room,
                 rejoin: self.flow.rejoin(slot),
-                spectate: false,
+                spectate: self.spectate,
             }
         };
         Some(match target {
@@ -459,7 +484,8 @@ impl GameRoot {
         self.boards.clear();
         self.couch.disconnect();
         let mut shared = self.ui().ctx.shared.borrow_mut();
-        (shared.hud, shared.owner) = (None, None);
+        (shared.hud, shared.owner, shared.on_menu) = (None, None, None);
+        shared.form = None;
     }
 
     /// Everybody's connection is gone.
@@ -522,17 +548,18 @@ impl GameRoot {
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
                         hud.doubt(welcome.you);
                     }
+                    self.found(slot);
+                    // Offline there is nobody to say it to beforehand.
+                    if self.spectate && self.flow.offline() {
+                        self.tell(Some(slot), ClientMsg::SetSpectating(true));
+                    }
                 }
                 News::Snapshot(snapshot) => {
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
                         hud.observe(&snapshot);
                     }
                 }
-                News::Refused(message) => {
-                    if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
-                        hud.toast(ToastKind::Info, None, message);
-                    }
-                }
+                News::Refused(message) => self.refused(&message),
                 News::Error(code, message) => {
                     godot_print!("server error for P{}: {code:?}: {message}", slot + 1);
                     self.errors.insert(slot, (code, message));
@@ -557,12 +584,18 @@ impl GameRoot {
         if session.age > SETTLED {
             self.flow.settled();
         }
+        let mut heard = vec![];
         let sounds = {
             let mut shared = self.ui().ctx.shared.borrow_mut();
             let Some(hud) = &mut shared.hud else { return };
             hud.update(dt);
             for event in &events {
                 hud.apply(event);
+                if let &GameEvent::Chat { id, preset } = event
+                    && !hud.social.muted.contains(&id)
+                {
+                    heard.extend(CHAT_PRESETS.get(preset as usize).map(|line| (id, *line)));
+                }
             }
             for (slot, event) in &private {
                 hud.apply_private(*slot, event);
@@ -572,6 +605,11 @@ impl GameRoot {
         };
         events.extend(private.into_iter().map(|e| e.1));
         self.update_arena(&events, dt);
+        for (id, line) in heard {
+            if let Some(arena) = &mut self.arena {
+                arena.say(id, line);
+            }
+        }
         // The same thing happening to several people is not louder.
         let mut played = BTreeSet::new();
         for id in sounds.into_iter().filter(|s| played.insert(*s)) {
@@ -786,10 +824,23 @@ impl GameRoot {
         match action {
             Action::Sound("") => {}
             Action::Sound(id) => self.audio().play_ui(id),
-            Action::PlayOffline => self.start(Target::Offline),
             Action::PlayOnline(room) => {
+                (self.spectate, self.founding) = (false, None);
                 let url = self.server();
                 self.start(Target::Server { url, room });
+            }
+            Action::Watch(room) => {
+                (self.spectate, self.founding) = (true, None);
+                let url = self.server();
+                self.start(Target::Server { url, room });
+            }
+            Action::Setup(purpose) => self.open_lobby(purpose),
+            Action::Start => self.start_as_decided(),
+            Action::Send(slot, msg) => self.tell(slot, msg),
+            Action::Mute(id) => {
+                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                    hud.social.toggle_mute(id);
+                }
             }
             Action::Open(page) => self.ui().open(page),
             Action::Back => {
@@ -851,17 +902,6 @@ impl GameRoot {
                 self.ui().refresh();
                 self.perform(Action::SettingsChanged);
             }
-            Action::SetBotFill(n) => {
-                let host = self.ui().ctx.shared.borrow().hud.as_ref().and_then(|h| h.hosting());
-                self.send(host.unwrap_or(0), Some(ClientMsg::SetBotFill(n)));
-                // Offline, the world is on hold: show the result anyway.
-                let offline = self.flow.offline();
-                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud
-                    && offline
-                {
-                    hud.room.bot_fill = n;
-                }
-            }
             Action::CopyCode => {
                 let shared = self.ui().ctx.shared.clone();
                 if let Some(hud) = &shared.borrow().hud {
@@ -874,6 +914,148 @@ impl GameRoot {
     fn send(&mut self, slot: usize, msg: Option<ClientMsg>) {
         if let (Some(session), Some(msg)) = (&mut self.session, msg) {
             session.send(slot, msg);
+        }
+    }
+
+    /// Tells the room something for the person on this seat, or for the host, or for whoever has
+    /// the page open.
+    fn tell(&mut self, slot: Option<usize>, msg: ClientMsg) {
+        let first = self.couch.first();
+        let slot = {
+            let shared = self.ui().ctx.shared.clone();
+            let mut s = shared.borrow_mut();
+            let owner = s.owner;
+            let hud = s.hud.as_mut();
+            let host = hud.as_ref().and_then(|h| h.hosting());
+            let slot = slot.or(host).or(owner).unwrap_or(first);
+            if let (Some(hud), ClientMsg::SetSpectating(watch)) = (hud, &msg) {
+                hud.wish(slot, *watch);
+            }
+            slot
+        };
+        self.send(slot, Some(msg));
+        self.asked = true;
+    }
+
+    /// The room did not like something.
+    fn refused(&mut self, why: &str) {
+        let covered = self.ui().page() == Some(Page::Lobby);
+        let mut s = self.ui().ctx.shared.borrow_mut();
+        let s = &mut *s;
+        match (&mut s.form, &mut s.hud) {
+            (Some(form), _) if covered => form.refused(why),
+            (_, Some(hud)) => hud.toast(ToastKind::Info, None, why),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ rules
+
+    fn open_lobby(&mut self, purpose: Purpose) {
+        let new = RoomConfig::default().initial_settings();
+        let shared = self.ui().ctx.shared.clone();
+        let mut s = shared.borrow_mut();
+        let (settings, bots) = match purpose {
+            Purpose::Live => match &s.hud {
+                Some(hud) => (hud.settings.clone(), vec![]),
+                None => return,
+            },
+            Purpose::Offline => {
+                let last = || rules::from_line(&s.settings.offline_setup);
+                self.rules.clone().or_else(last).unwrap_or((new, vec![]))
+            }
+            Purpose::Create { public } => (RoomSettings { public, ..new }, vec![]),
+        };
+        s.form = Some(Form::new(purpose, settings, bots));
+        (s.looking.maps, s.looking.cards) = (0, 0);
+        drop(s);
+        self.ui().open(Page::Lobby);
+    }
+
+    /// The form is filled in.
+    fn start_as_decided(&mut self) {
+        let shared = self.ui().ctx.shared.clone();
+        let Some(form) = shared.borrow_mut().form.take() else { return };
+        let decided = (form.draft, form.bots);
+        self.spectate = false;
+        match form.purpose {
+            Purpose::Live => {}
+            Purpose::Offline => {
+                shared.borrow_mut().settings.offline_setup = rules::to_line(&decided.0, &decided.1);
+                self.save_in = Some(1.0);
+                self.rules = Some(decided);
+                self.start(Target::Offline);
+            }
+            Purpose::Create { .. } => {
+                let room = RoomSelector::Create { private: !decided.0.public };
+                self.founding = Some(decided);
+                let url = self.server();
+                self.start(Target::Server { url, room });
+            }
+        }
+    }
+    /// We have just come into a room that was opened for us: makes it what it is meant to be.
+    fn found(&mut self, slot: usize) {
+        let Some((settings, bots)) = self.founding.take() else { return };
+        self.send(slot, Some(ClientMsg::SetSettings(Box::new(settings))));
+        for b in bots {
+            self.send(slot, Some(ClientMsg::AddBot { level: b.level, team: b.team }));
+        }
+    }
+
+    /// Keeps the open form and the room in step, and the list of rooms fresh.
+    fn update_forms(&mut self, dt: f64) {
+        let page = self.ui().page();
+        let shared = self.ui().ctx.shared.clone();
+        if self.asked
+            && self.frozen()
+            && let Some(still) = self.room.as_ref().and_then(LocalRoom::look)
+        {
+            if let Some(hud) = &mut shared.borrow_mut().hud {
+                hud.look_at(still.settings, still.roster);
+            }
+            for (_, why) in still.refusals {
+                self.refused(&why);
+            }
+        }
+        self.asked = false;
+        let news = {
+            let mut s = shared.borrow_mut();
+            let s = &mut *s;
+            let live = s.form.as_ref().is_some_and(Form::live);
+            match (&mut s.form, &s.hud) {
+                (Some(form), Some(hud)) if live && page == Some(Page::Lobby) => {
+                    form.confirmed(&hud.settings);
+                    form.update(dt)
+                }
+                (Some(form), _) if live => {
+                    let last = form.flush();
+                    s.form = None;
+                    last
+                }
+                (Some(form), _) => form.update(dt),
+                _ => None,
+            }
+        };
+        if let Some(settings) = news {
+            self.tell(None, ClientMsg::SetSettings(settings));
+        }
+
+        if page != Some(Page::Browser) {
+            self.lister = None;
+            return;
+        }
+        let server = self.server();
+        if self.lister.as_ref().is_none_or(|l| l.0 != server) {
+            self.lister = Some((server.clone(), RoomLister::new(server)));
+        }
+        let lister = &self.lister.as_ref().expect("just made").1;
+        let browser = &mut shared.borrow_mut().browser;
+        if let Some(answer) = lister.answer() {
+            browser.answered(answer);
+        }
+        if browser.update(dt) {
+            lister.ask();
         }
     }
 
@@ -902,6 +1084,10 @@ impl GameRoot {
                 || (unset && input.just_source(device, usual))
         };
         let seats: Vec<_> = self.couch.seats().map(|(i, s)| (i, s.device)).collect();
+        let chatting = |slot: &usize| {
+            let s = shared.borrow();
+            s.hud.as_ref().is_some_and(|h| h.social.menus.contains_key(slot))
+        };
         let paused: Vec<_> = seats.iter().filter(|s| pause(s.1)).map(|s| s.0).collect();
         if let Some(page) = self.ui().page() {
             if shared.borrow().capture.is_some() {
@@ -925,6 +1111,12 @@ impl GameRoot {
                 return;
             }
         } else if playing && let Some(&slot) = paused.first() {
+            if chatting(&slot) {
+                if let Some(hud) = &mut shared.borrow_mut().hud {
+                    hud.social.back(slot);
+                }
+                return;
+            }
             return self.open_pause(Some(slot));
         }
         if !playing {
@@ -938,10 +1130,59 @@ impl GameRoot {
                 self.boards.insert(n);
             }
             let busy = shared.borrow().owner == Some(slot) && self.ui().page().is_some();
-            if !busy {
+            if !busy && !self.talk(slot, device) {
                 self.choose_or_emote(slot, device);
             }
         }
+    }
+
+    /// Chat, votes, and going from watching to playing. Returns whether that was what a key was
+    /// for, which may mean other things as well.
+    fn talk(&mut self, slot: usize, device: Device) -> bool {
+        let shared = self.ui().ctx.shared.clone();
+        let mut guard = shared.borrow_mut();
+        let s = &mut *guard;
+        let (controls, couch) = (&s.settings.controls, self.couch.count() > 1);
+        let mouse = self.base().get_global_mouse_position();
+        let input = &self.input;
+        let just = |deed| input.just(device, deed, controls);
+        let click = device == Device::Keyboard && input.just_source(device, Source::Mouse(1));
+        let Some(hud) = &mut s.hud else { return false };
+        let mut msg = None;
+        for (deed, yes) in [(Deed::VoteYes, true), (Deed::VoteNo, false)] {
+            if just(deed) && !hud.spectates(slot) {
+                msg = msg.or(hud.social.cast(slot, yes));
+            }
+        }
+        let picking = hud.is_picking(slot);
+        if just(Deed::Chat) && !picking {
+            hud.social.toggle_menu(slot);
+        } else if picking {
+            hud.social.menus.remove(&slot);
+        }
+        let open = hud.social.menus.contains_key(&slot);
+        let on_menu = device == Device::Keyboard && open && ui::talk::on_menu(couch, slot, mouse);
+        if device == Device::Keyboard {
+            s.on_menu = on_menu.then_some(slot);
+        }
+        let mut used = false;
+        if open {
+            let pressed = Deed::EMOTES.iter().position(|&d| just(d));
+            let clicked = click.then(|| ui::talk::row_at(couch, slot, mouse)).flatten();
+            if let Some(i) = pressed.or(clicked) {
+                used = true;
+                msg = hud.social.press(slot, i).map(ClientMsg::Chat).or(msg);
+            }
+        }
+        let on_button = !couch && ui::hud::join_rect().contains_point(mouse);
+        if hud.spectates(slot) && !picking && (just(Deed::Jump) || (click && on_button)) {
+            let watch = hud.local(slot).and_then(|l| l.changing) == Some(false);
+            hud.wish(slot, watch);
+            msg = Some(ClientMsg::SetSpectating(watch));
+        }
+        drop(guard);
+        self.send(slot, msg);
+        used
     }
 
     /// The keys for that are partly the same.
@@ -1009,6 +1250,7 @@ impl GameRoot {
         if self.flow.stage() == Stage::Lost && self.ui().page() == Some(Page::Menu) {
             self.flow.leave(); // by way of the "join" page
         }
+        self.update_forms(dt);
         let playing = self.flow.stage() == Stage::Playing;
         // Let something happen first, so that there is something behind the page.
         if playing && self.session.as_ref().is_some_and(|s| s.age > 1.0) {
@@ -1042,7 +1284,13 @@ impl GameRoot {
                 entry.filter(|_| alive || solo).map(|e| e.look)
             };
             let color = look.filter(|_| !solo).map(ui::player_color);
+            let watches = {
+                let s = shared.borrow();
+                s.hud.as_ref().is_some_and(|h| h.spectates(slot))
+            };
             match seat.device {
+                Device::Keyboard if watches => cursor = Cursor::Normal,
+                Device::Pad(_) if watches => {}
                 Device::Keyboard if mine => {
                     let dot = color.unwrap_or(Color::from_rgb(1.0, 0.42, 0.29));
                     cursor = Cursor::Crosshair(dot);
@@ -1137,6 +1385,13 @@ impl GameRoot {
                 if page == Page::CouchPause {
                     let last = self.couch.seats().last().map(|s| s.0);
                     return self.open_pause(last);
+                }
+                if page == Page::Lobby {
+                    if let Some(tab) = self.args.tab {
+                        self.ui().ctx.shared.borrow_mut().looking.tab = tab;
+                    }
+                    let live = self.flow.stage() == Stage::Playing;
+                    return self.open_lobby(if live { Purpose::Live } else { Purpose::Offline });
                 }
                 self.ui().open(page);
             }

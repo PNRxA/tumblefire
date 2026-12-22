@@ -170,7 +170,8 @@ impl Arena {
                 }
             }
             &GameEvent::PulseUsed { id, pos, radius } => {
-                let stats = view.roster.get(&id).map(|r| Stats::from_cards(&r.cards));
+                let stats =
+                    view.roster.get(&id).map(|r| Stats::for_player(&r.cards, view.setup.mutators));
                 let pull = stats.is_some_and(|s| s.pulse_pull);
                 effects::pulse(ps, px(pos.get()), radius.get() * PIXELS_PER_METRE, color(id), pull);
                 if let Some(blob) = self.blobs.get_mut(&id) {
@@ -219,12 +220,38 @@ impl Arena {
                 }
             }
 
-            GameEvent::RoundEnded { winner, .. } => {
+            GameEvent::RoundEnded { winner, team, .. } => {
                 self.finale = Some((self.last_death, 0.0));
-                if let Some(blob) = winner.and_then(|id| self.blobs.get_mut(&id)) {
+                let won = |id: &PlayerId| {
+                    let theirs = view.roster.get(id).and_then(|r| r.team);
+                    *winner == Some(*id) || (team.is_some() && theirs == *team)
+                };
+                for (_, blob) in self.blobs.iter_mut().filter(|(id, _)| won(id)) {
                     blob.happy = true;
                 }
             }
+            &GameEvent::BombPassed { from, to, fuse } => {
+                let Some(blob) = self.blobs.get_mut(&to) else { return };
+                blob.jumped();
+                let at = blob.pos;
+                if from.is_none() {
+                    self.fuse = fuse;
+                    effects::spawn(ps, at, rgb(0xffb52e));
+                }
+                effects::sparks(ps, at, -std::f32::consts::FRAC_PI_2, rgb(0xffd23f), 14);
+                self.pass = Some((from, to, 0.0));
+                self.shake.add(if own(to) { 0.35 } else { 0.1 });
+            }
+            &GameEvent::HillTaken { by: Some(by), .. } => {
+                let Some(zone) = view.setup.hill else { return };
+                let c = match by {
+                    Side::Team(t) => crate::ui::teams::team_color(t),
+                    Side::Player(id) => color(id),
+                };
+                effects::spawn(ps, px(zone.feet()), c);
+            }
+            // The mutes are the interface's: see `Arena::say`.
+            GameEvent::Chat { .. } => {}
             &GameEvent::ShieldHit { id, pos, broken } => {
                 effects::shield_hit(ps, px(pos.get()), broken);
                 self.shake.add(if own(id) { 0.2 } else { 0.05 });
@@ -332,9 +359,7 @@ impl Arena {
             | GameEvent::RoundSetup(_)
             | GameEvent::CardsDealt { .. }
             | GameEvent::HillTaken { .. }
-            | GameEvent::BombPassed { .. }
             | GameEvent::BombGone { .. }
-            | GameEvent::Chat { .. }
             | GameEvent::VoteStarted { .. }
             | GameEvent::VoteProgress { .. }
             | GameEvent::VoteEnded { .. }

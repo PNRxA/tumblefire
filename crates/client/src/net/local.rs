@@ -53,6 +53,35 @@ impl LocalRoom {
     }
 }
 
+/// What can be told about a room whose time stands still.
+pub struct Still {
+    pub settings: RoomSettings,
+    pub roster: Vec<RosterEntry>,
+    /// What it did not like, by player.
+    pub refusals: Vec<(PlayerId, String)>,
+}
+
+impl LocalRoom {
+    /// Events come with the next tick. While the game is on hold there is none, but whoever
+    /// changes the rules then wants to see what comes of it.
+    pub fn look(&self) -> Option<Still> {
+        let house = &mut *self.0.borrow_mut();
+        let mut refusals = vec![];
+        for guest in &mut house.guests {
+            for msg in house.room.drain_outbox(guest.id) {
+                match msg {
+                    ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
+                        refusals.push((guest.id, message));
+                    }
+                    msg => guest.out.push(NetEvent::Message(msg)),
+                }
+            }
+        }
+        let now = house.room.welcome_for(house.guests.first()?.id);
+        Some(Still { settings: *now.settings, roster: now.roster, refusals })
+    }
+}
+
 impl House {
     fn tick(&mut self) {
         self.since = (self.since - 1.0).max(0.0);
@@ -202,6 +231,33 @@ mod tests {
         }
         assert!(ticks(&b) >= 176);
         assert_eq!(room.0.borrow().room.human_count(), 1);
+    }
+
+    #[test]
+    fn changing_the_rules_while_time_stands_still() {
+        let room = LocalRoom::new(RoomConfig { bot_fill: 0, ..Default::default() });
+        let mut a = room.join(hello("Ada")).unwrap();
+        a.send(input(1));
+        let settings = RoomSettings { teams: 2, ..*a.welcome().settings };
+        a.send(ClientMsg::SetSettings(Box::new(settings.clone())));
+        a.send(ClientMsg::AddBot { level: BotLevel::Expert, team: None });
+        a.send(ClientMsg::RemoveBot { id: a.me });
+        let still = room.look().unwrap();
+        assert_eq!(still.settings, settings);
+        assert_eq!(still.roster.len(), 2);
+        assert_eq!(still.refusals, vec![(a.me, "that is not a bot".to_string())]);
+        assert!(room.look().unwrap().refusals.is_empty());
+        // And later the news arrive in the usual way.
+        a.poll(DT as f64);
+        a.send(input(2));
+        let news = a.poll(DT as f64);
+        let told = news.iter().any(|e| match e {
+            NetEvent::Message(ServerMsg::Events(b)) => {
+                b.events.iter().any(|e| matches!(e, GameEvent::SettingsChanged(_)))
+            }
+            _ => false,
+        });
+        assert!(told);
     }
 
     #[test]

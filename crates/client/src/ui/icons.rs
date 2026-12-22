@@ -804,6 +804,15 @@ pub fn glyph(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color
             let b = around(p(0.0, 0.85), v2(0.72, 0.75) * s, PI, TAU, 14);
             pen.poly(&b, color);
         }
+        "chat" => {
+            let r = rect(c.x - s, c.y - s * 0.8, s * 2.0, s * 1.3);
+            pen.round(r, s * 0.45, color);
+            let tail = [v2(-0.55, 0.4), v2(0.1, 0.4), v2(-0.6, 1.0)].map(|p| c + p * s);
+            pen.poly(&tail, color);
+            for x in [-0.5, 0.0, 0.5] {
+                pen.circle(c + v2(x, -0.15) * s, s * 0.14, hole);
+            }
+        }
         "check" => pen.path(&[p(-0.7, 0.05), p(-0.2, 0.55), p(0.75, -0.55)], s * 0.28, color),
         "cross" => {
             pen.line(p(-0.6, -0.6), p(0.6, 0.6), s * 0.28, color);

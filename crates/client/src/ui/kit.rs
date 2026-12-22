@@ -159,6 +159,11 @@ impl Pen {
         Self { canvas, fonts, alpha: 1.0, transform: Transform2D::IDENTITY }
     }
 
+    /// Where the mouse is, relative to the control being drawn.
+    pub fn mouse(&self) -> V2 {
+        self.canvas.get_local_mouse_position()
+    }
+
     /// Draws with the origin moved to `pos`, rotated and scaled.
     pub fn at(&mut self, pos: V2, rotation: f32, scale: V2, f: impl FnOnce(&mut Self)) {
         let before = self.transform;

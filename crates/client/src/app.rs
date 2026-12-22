@@ -37,6 +37,8 @@ pub enum Remedy {
     EnterCode(String),
     /// That room is not to be had, but others are.
     QuickPlay,
+    /// The others did not want us there any more: only other rooms will do.
+    Banned,
 }
 
 #[derive(Debug, Default)]
@@ -154,16 +156,25 @@ impl Flow {
             },
             ErrorCode::ServerFull => "The server is full. Try again in a minute.".into(),
             ErrorCode::Kicked if message.is_empty() => "The server dropped you.".into(),
+            // The room may have closed rather than the server.
+            ErrorCode::Closed if !message.is_empty() => sentence(message),
             ErrorCode::Closed => "The server is shutting down.".into(),
             _ => sentence(message),
         };
         self.remedy = match (code, &self.asked, self.room_code()) {
             (ErrorCode::RoomFull, ..) => Remedy::QuickPlay,
+            // The server also drops people for other reasons (a flood of messages); those words
+            // are always about a room.
+            (ErrorCode::Kicked, ..) if message.contains("room") => Remedy::Banned,
             // It was right before, so there is nothing to correct.
             (ErrorCode::RoomNotFound, Some(RoomSelector::Code(_)), _) => Remedy::QuickPlay,
             (ErrorCode::RoomNotFound, None, Some(c)) => Remedy::EnterCode(c.into()),
             _ => Remedy::Retry,
         };
+        if self.remedy == Remedy::Banned {
+            // Nothing to come back to.
+            self.tickets.clear();
+        }
         // The room does not exist any more: another attempt has to find a new one.
         if matches!(code, ErrorCode::RoomNotFound | ErrorCode::Closed)
             && let Some(Target::Server { room, .. }) = &mut self.target
@@ -290,6 +301,25 @@ mod tests {
                 assert_eq!((f.closed(""), f.reason.contains("gone")), (None, true));
             }
             assert_eq!(f.retry(), Some(quick()));
+        }
+    }
+
+    #[test]
+    fn nobody_returns_to_where_they_were_thrown_out() {
+        for words in [
+            "the host has removed you from the room",
+            "the others have voted you out of the room",
+            "you were removed from that room not long ago",
+        ] {
+            let mut f = Flow::default();
+            f.start(quick());
+            f.joined(0, "ABCD", TOKEN);
+            assert!(f.rejoin(0).is_some());
+            f.error(ErrorCode::Kicked, words);
+            assert_eq!(f.closed(""), None);
+            assert_eq!((f.stage(), &f.remedy), (Stage::Lost, &Remedy::Banned));
+            assert!(f.reason.contains("room"), "{}", f.reason);
+            assert_eq!(f.rejoin(0), None);
         }
     }
 

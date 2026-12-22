@@ -1,0 +1,322 @@
+//! What the modes add to the arena: the hill and its flag, the bomb and its fuse, lives, and team
+//! colours on blobs.
+
+use super::blob::Blob;
+use super::brush::*;
+use super::layers::Text;
+use super::theme::*;
+use crate::ui::teams::{emblem_points, team_color};
+use crate::view::View;
+use godot::builtin::{Color, Vector2};
+use std::collections::BTreeMap;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use tumblefire_core::TICK_RATE;
+use tumblefire_core::protocol::*;
+
+const NEUTRAL: u32 = 0xfff1cf;
+const BOMB_FLASH: f32 = 0.45;
+
+/// How far a colour strip runs along the outline of a closed shape, for marching dashes.
+fn dashes(b: &mut Brush, corners: &[Vector2], dash: f32, shift: f32, width: f32, color: Color) {
+    let period = dash * 1.8;
+    let mut at = -(shift.rem_euclid(period));
+    for (i, &from) in corners.iter().enumerate() {
+        let to = corners[(i + 1) % corners.len()];
+        let (len, way) = (from.distance_to(to), (to - from).normalized_or_zero());
+        while at < len {
+            let (s, e) = (at.max(0.0), (at + dash).min(len));
+            if e - s > 1.0 {
+                b.line(from + way * s, from + way * e, width, color);
+            }
+            at += period;
+        }
+        at -= len;
+    }
+}
+
+/// Which colour stands for a side.
+fn side_color(side: Side, blobs: &BTreeMap<PlayerId, Blob>, view: &View) -> Color {
+    match side {
+        Side::Team(t) => team_color(t),
+        Side::Player(id) => blobs
+            .get(&id)
+            .map(|b| b.look.color)
+            .or_else(|| view.roster.get(&id).map(player_color))
+            .unwrap_or(rgb(NEUTRAL)),
+    }
+}
+
+/// The hill: a lit-up zone in the colour of whoever has it, and a flag with the time held.
+/// `back` is behind platforms.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_hill(
+    view: &View,
+    objective: &Objective,
+    blobs: &BTreeMap<PlayerId, Blob>,
+    t: f32,
+    back: &mut Brush,
+    main: &mut Brush,
+    glow: &mut Brush,
+    over: &mut Brush,
+    text: &mut Text,
+) {
+    let Some(zone) = view.setup.hill else { return };
+    let (owner, contested, held) = match objective {
+        Objective::Hill { owner, contested, held } => (*owner, *contested, held.as_slice()),
+        _ => (None, false, &[][..]),
+    };
+    let (at, half) = (px(zone.pos), px(zone.half));
+    let color = owner.map_or(rgb(NEUTRAL), |s| side_color(s, blobs, view));
+    let shown = if contested { mix(rgb(0xff4b3e), rgb(0xffffff), 0.12) } else { color };
+    let busy = owner.is_some() || contested;
+    let beat = 0.5 + 0.5 * (t * if contested { 11.0 } else { 3.0 }).sin();
+
+    // Light from the ground up.
+    let area = rect_points(at, half);
+    let strong = if busy { 0.42 } else { 0.26 };
+    let top = at.y - half.y;
+    back.poly_with(&area, |p| {
+        let up = ((p.y - top) / (2.0 * half.y)).clamp(0.0, 1.0);
+        fade(shown, 0.1 + strong * up)
+    });
+    if contested {
+        // Warning tape across it.
+        let step = 74.0;
+        let shift = (t * 60.0).rem_euclid(step);
+        let mut x = -half.x - 2.0 * half.y + shift;
+        while x < half.x {
+            let stripe = [
+                at + v2(x, half.y),
+                at + v2(x + step * 0.5, half.y),
+                at + v2(x + step * 0.5 + 2.0 * half.y, -half.y),
+                at + v2(x + 2.0 * half.y, -half.y),
+            ];
+            let inside = clip(&stripe, &area);
+            if inside.len() > 2 {
+                back.poly(&inside, fade(rgb(0xffe25e), 0.2 + 0.14 * beat));
+            }
+            x += step;
+        }
+    }
+    glow.glow(at + v2(0.0, half.y), half.x * 1.25, fade(shown, 0.2 + 0.12 * beat));
+    let march = t * if busy { 46.0 } else { 18.0 };
+    dashes(main, &area, 30.0, march, 11.0, fade(rgb(INK), 0.75));
+    dashes(main, &area, 30.0, march, 6.0, shown);
+
+    // The flag.
+    let foot = at + v2(0.0, half.y);
+    let tip = v2(at.x, at.y - half.y - 34.0);
+    for (w, c) in [(13.0, rgb(INK)), (7.0, rgb(0xe9dcc0))] {
+        main.line(foot, tip, w, c);
+    }
+    let cloth: Vec<Vector2> = (0..=8)
+        .map(|i| (i as f32 / 8.0, -1.0))
+        .chain((0..=8).rev().map(|i| (i as f32 / 8.0, 1.0)))
+        .map(|(u, side)| {
+            let wave = (t * 6.0 - u * 5.0).sin() * 5.0 * u;
+            tip + v2(6.0 + u * 78.0, 26.0 + side * (22.0 - 5.0 * u) + wave)
+        })
+        .collect();
+    main.poly(&inset(&cloth, -4.5), rgb(INK));
+    main.poly(&cloth, shown);
+    let sign = tip + v2(42.0, 26.0 + (t * 6.0 - 2.5).sin() * 2.5);
+    match owner {
+        Some(Side::Team(team)) => paint_emblem(main, sign, 12.0, team, rgb(INK)),
+        _ => paint_crown(main, sign + v2(0.0, 2.0), 13.0, rgb(INK), rgb(INK)),
+    }
+    main.circle(tip, 9.0, rgb(INK));
+    main.circle(tip, 5.5, rgb(0xffd23f));
+
+    // How long the leader (or whoever is on it) has held it.
+    let goal = view.setup.hold_ticks.max(1) as f32;
+    let best = held.iter().max_by_key(|h| h.1).map(|h| h.0);
+    let Some(side) = owner.or(best) else {
+        let label = if contested { "CONTESTED" } else { "THE HILL" };
+        text.label(label, tip - v2(0.0, 22.0), 0.7, lighter(shown, 0.3));
+        return;
+    };
+    let ticks = held.iter().find(|h| h.0 == side).map_or(0, |h| h.1) as f32;
+    let c = side_color(side, blobs, view);
+    let bar = tip - v2(0.0, 30.0);
+    let w = 86.0;
+    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 24.0, rgb(INK));
+    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 15.0, rgb(0x443c5c));
+    let done = (ticks / goal).min(1.0);
+    if done > 0.01 {
+        over.line(bar - v2(w, 0.0), bar + v2(w * (2.0 * done - 1.0), 0.0), 15.0, c);
+    }
+    let label = if contested {
+        "CONTESTED".to_string()
+    } else {
+        format!("{:.1} / {:.0}", ticks / TICK_RATE as f32, goal / TICK_RATE as f32)
+    };
+    let c = if contested { lighter(rgb(0xff4b3e), 0.5 * beat) } else { Color::WHITE };
+    text.label(&label, bar - v2(0.0, 19.0), 0.62, c);
+}
+
+/// The bomb in the hands of its carrier. Its fuse can be read from anywhere: a ring that burns
+/// down around the blob, and the seconds above it. `total` is what the fuse started with.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_bomb(
+    blob: &Blob,
+    seconds: f32,
+    total: f32,
+    own: bool,
+    t: f32,
+    back: &mut Brush,
+    glow: &mut Brush,
+    over: &mut Brush,
+    text: &mut Text,
+) {
+    let left = (seconds / total.max(0.1)).clamp(0.0, 1.0);
+    let hurry = 1.0 - left;
+    // Ticks faster and faster.
+    let rate = 1.4 + 9.0 * hurry * hurry;
+    let beat = 0.5 + 0.5 * (t * rate * PI).sin();
+    let hot = mix(rgb(0xffc93c), rgb(0xff2f2f), (hurry * 1.3).min(1.0));
+    let (at, r) = (blob.pos, blob.radius);
+
+    glow.glow(at, r * (2.6 + 1.2 * hurry + 0.6 * beat), fade(hot, 0.32 + 0.3 * hurry * beat));
+    let ring = r + 24.0 + 5.0 * beat * hurry;
+    over.ring(at, ring, 14.0, fade(rgb(INK), 0.8));
+    over.arc(at, ring, 8.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * left.max(0.004), hot);
+    // The spark on the ring.
+    let spark = at + dir(-FRAC_PI_2 + TAU * left) * ring;
+    over.star(
+        spark,
+        &star_points(spark, 17.0 + 5.0 * beat, 7.0, 6, t * 5.0),
+        Color::WHITE,
+        rgb(0xffb52e),
+    );
+    glow.glow(spark, 40.0, fade(rgb(0xffb52e), 0.7));
+
+    // Held up high.
+    let size = 21.0 + 3.5 * beat * hurry;
+    let hold = at + v2(0.0, -r - 30.0 - 3.0 * beat);
+    let hold = if blob.pos.y < -400.0 { at + v2(0.0, r + 34.0) } else { hold };
+    back.circle(hold, size + 3.0, fade(rgb(INK), 0.2));
+    over.circle(hold, size + 5.0, rgb(INK));
+    let flash = if (t * rate).fract() < 0.5 && left < 0.5 { 1.0 } else { 0.0 };
+    over.circle(hold, size, mix(rgb(0x35304c), rgb(0xff3b30), flash * 0.9));
+    over.circle(hold + v2(-6.0, -7.0), 5.0, fade(Color::WHITE, 0.55));
+    let neck = hold + v2(size * 0.62, -size * 0.72);
+    over.line(hold + v2(size * 0.4, -size * 0.5), neck, 9.0, rgb(INK));
+    let burn = neck + v2(8.0, -9.0);
+    over.line(neck, burn, 4.0, rgb(0xe9dcc0));
+    over.star(burn, &star_points(burn, 12.0 + 4.0 * beat, 5.0, 5, -t * 7.0), Color::WHITE, hot);
+
+    let digits = if seconds < 9.95 { format!("{seconds:.1}") } else { format!("{seconds:.0}") };
+    let scale = (if own { 1.25 } else { 1.0 }) + 0.35 * hurry * beat;
+    text.label(&digits, hold - v2(0.0, size + 18.0), scale, lighter(hot, 0.35));
+}
+
+/// The bomb on its way from one blob to another.
+pub fn paint_pass(from: Vector2, to: Vector2, age: f32, over: &mut Brush, glow: &mut Brush) {
+    if age > BOMB_FLASH {
+        return;
+    }
+    let k = age / BOMB_FLASH;
+    let (tail, head) = (from.lerp(to, k * k), from.lerp(to, (k * 2.5).min(1.0)));
+    over.taper(tail, head, 4.0, 22.0 * (1.0 - k), fade(rgb(0xffe25e), 1.0 - k));
+    over.ring(to, 40.0 + 110.0 * k, 12.0 * (1.0 - k), fade(rgb(0xff5a3c), 1.0 - k));
+    glow.glow(to, 160.0, fade(rgb(0xffb52e), 0.8 * (1.0 - k)));
+}
+
+/// Behind the blob: a rim in the colour of its team.
+pub fn paint_rim(blob: &Blob, team: u8, b: &mut Brush) {
+    b.circle(blob.pos, blob.radius + 9.5, rgb(INK));
+    b.circle(blob.pos, blob.radius + 7.0, team_color(team));
+}
+
+pub fn paint_emblem(b: &mut Brush, at: Vector2, r: f32, team: u8, color: Color) {
+    let points: Vec<Vector2> = emblem_points(team, r).iter().map(|p| *p + at).collect();
+    if team % 4 == 3 {
+        b.star(at, &points, color, color);
+    } else {
+        b.poly(&points, color);
+    }
+}
+
+/// The emblem with a dark edge, for small sizes on any background.
+pub fn paint_badge(b: &mut Brush, at: Vector2, r: f32, team: u8) {
+    paint_emblem(b, at, r * 1.45, team, rgb(INK));
+    paint_emblem(b, at, r, team, team_color(team));
+}
+
+pub fn paint_crown(b: &mut Brush, at: Vector2, r: f32, color: Color, edge: Color) {
+    let shape = |k: f32, grow: f32| -> Vec<Vector2> {
+        [
+            (-1.0, 0.7),
+            (-1.15, -0.55),
+            (-0.5, 0.05),
+            (0.0, -0.95),
+            (0.5, 0.05),
+            (1.15, -0.55),
+            (1.0, 0.7),
+        ]
+        .iter()
+        .map(|&(x, y)| at + v2(x, y) * r * k + v2(0.0, grow))
+        .collect()
+    };
+    if edge != color {
+        b.stroke(&shape(1.0, 0.0), r * 0.42, edge, true);
+    }
+    // Fans from the bottom middle, as it is not convex.
+    let points = shape(1.0, 0.0);
+    let base = at + v2(0.0, r * 0.7);
+    for pair in points.windows(2) {
+        b.poly(&[base, pair[0], pair[1]], color);
+    }
+}
+
+/// Lives left, as small hearts in a row.
+pub fn paint_lives(b: &mut Brush, at: Vector2, left: u8, of: u8) {
+    let n = left.max(of).min(8);
+    for i in 0..n {
+        let c = at + v2((i as f32 - (n - 1) as f32 * 0.5) * 15.0, 0.0);
+        let heart = |b: &mut Brush, r: f32, color: Color| {
+            for x in [-0.45, 0.45] {
+                b.circle(c + v2(x * r, -0.2 * r), r * 0.58, color);
+            }
+            b.poly(
+                &[c + v2(-r, 0.05 * r), c + v2(0.0, -0.4 * r), c + v2(r, 0.05 * r), c + v2(0.0, r)],
+                color,
+            );
+        };
+        heart(b, 9.5, rgb(INK));
+        heart(b, 6.2, if i < left { rgb(0xff5a6e) } else { rgb(0x4d4568) });
+    }
+}
+
+/// Something somebody says, next to their blob. `half` is half the size of the arena.
+pub fn paint_speech(
+    blob: &Blob,
+    words: &str,
+    age: f32,
+    half: Vector2,
+    b: &mut Brush,
+    text: &mut Text,
+) {
+    let k = (age / 0.18).min(1.0);
+    let grow = 1.0 + 2.7 * (k - 1.0).powi(3) + 1.7 * (k - 1.0).powi(2);
+    let grow = grow * ((SPEECH_LIFE - age) * 7.0).clamp(0.0, 1.0);
+    let w = text.width(words, 0.55) * 0.5 + 20.0;
+    let mut at = blob.pos + v2(0.0, -blob.radius - 96.0);
+    if at.y < -half.y + 130.0 {
+        at.y = blob.pos.y + blob.radius + 96.0;
+    }
+    at.x = at.x.clamp(-half.x + w + 14.0, half.x - w - 14.0);
+    let xf = Xf::at(at).scale(grow, grow);
+    let up = if at.y < blob.pos.y { 1.0 } else { -1.0 };
+    let lean = (blob.pos.x - at.x).clamp(-w + 30.0, w - 30.0);
+    let tail = [v2(lean - 13.0, 16.0 * up), v2(lean + 13.0, 16.0 * up), v2(lean, 44.0 * up)];
+    let panel = rounded(&rect_points(v2(0.0, 0.0), v2(w, 23.0)), 20.0);
+    b.poly(&xf.all(&inset(&panel, -4.5)), rgb(INK));
+    b.stroke(&xf.all(&tail), 9.0, rgb(INK), true);
+    b.poly(&xf.all(&panel), Color::WHITE);
+    b.poly(&xf.all(&tail), Color::WHITE);
+    if grow > 0.8 {
+        text.plain(words, at + v2(0.0, 8.0), 0.55, rgb(INK));
+    }
+}
+pub const SPEECH_LIFE: f32 = 3.2;

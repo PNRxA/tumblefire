@@ -25,12 +25,12 @@ pub struct Capture {
 
 const FRAME: Rect2 = rect(90.0, 96.0, 1740.0, 920.0);
 const TOP: f32 = 212.0;
-const ROW: f32 = 45.0;
-const CELL: V2 = v2(178.0, 38.0);
+const ROW: f32 = 38.5;
+const CELL: V2 = v2(178.0, 33.0);
 
 fn cell(kind: Kind, row: usize, place: usize) -> Rect2 {
     let x = if kind == Kind::Keyboard { 396.0 } else { 986.0 };
-    let at = v2(x + place as f32 * (CELL.x + 8.0), TOP + row as f32 * ROW + 3.0);
+    let at = v2(x + place as f32 * (CELL.x + 8.0), TOP + row as f32 * ROW + 2.75);
     Rect2::new(at, CELL)
 }
 
@@ -43,7 +43,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             if i % 2 == 0 {
                 pen.round(rect(116.0, y, 1246.0, ROW), 12.0, rgb(NIGHT));
             }
-            let style = body(23.0, rgb(CREAM)).left();
+            let style = body(21.0, rgb(CREAM)).left();
             pen.text(deed.title(), v2(134.0, y + ROW / 2.0), style);
         }
         let head = display(25.0, rgb(YELLOW)).left();
@@ -54,9 +54,17 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.text("GAMEPADS", v2(1032.0, y), head);
         let hint =
             "Pick a box, then press what you want there.   Esc: never mind   Delete: empty it";
-        pen.text(hint, v2(134.0, TOP + 16.0 * ROW + 32.0), body(20.0, rgb(LILAC)).left());
+        pen.text(
+            hint,
+            v2(134.0, TOP + Deed::ALL.len() as f32 * ROW + 26.0),
+            body(20.0, rgb(LILAC)).left(),
+        );
         let more = "Menus, joining (A) and dropping out (hold View) always work the same.";
-        pen.text(more, v2(134.0, TOP + 16.0 * ROW + 60.0), body(20.0, rgb(LILAC)).left());
+        pen.text(
+            more,
+            v2(134.0, TOP + Deed::ALL.len() as f32 * ROW + 52.0),
+            body(20.0, rgb(LILAC)).left(),
+        );
     });
 
     let mut first = None;
@@ -232,6 +240,7 @@ fn as_verb(title: &str) -> String {
         Some(which) => format!("show the {which} emote"),
         None => match title {
             "scoreboard" => "see the scoreboard".into(),
+            "quick chat" => "open the quick chat".into(),
             _ => title.into(),
         },
     }
@@ -272,6 +281,7 @@ pub fn overview(c: &Controls) -> Vec<(&'static str, String, String)> {
         ("Reload", all(Deed::Reload)),
         ("Pick card", picks),
         ("Emotes", emotes),
+        ("Quick chat", all(Deed::Chat)),
     ];
     rows.map(|(what, (keys, pad))| (what, keys, sided(pad))).to_vec()
 }

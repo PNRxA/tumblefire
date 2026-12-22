@@ -37,9 +37,9 @@ pub struct Gun {
 }
 
 impl Look {
-    pub fn new(entry: &RosterEntry) -> Self {
+    pub fn new(entry: &RosterEntry, mutators: Mutators) -> Self {
         let color = player_color(entry);
-        let s = Stats::from_cards(&entry.cards);
+        let s = Stats::for_player(&entry.cards, mutators);
         let gun = Gun {
             length: (20.0 + (s.bullet_speed - 31.0) * 0.45).clamp(12.0, 36.0),
             calibre: (s.bullet_radius * PIXELS_PER_METRE * 1.05).clamp(5.0, 15.0),
