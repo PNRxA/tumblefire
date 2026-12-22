@@ -463,18 +463,19 @@ fn banner(pen: &mut Pen, hud: &HudState) {
             });
         }
         BannerKind::SuddenDeath => {
-            let y = 400.0;
-            band(pen, y, 180.0, open, rgb(0xc22440));
+            // The fight goes on: stay near the top.
+            let y = 232.0;
+            band(pen, y, 128.0, open, rgb(0xc22440));
             pen.faded(open, |pen| {
                 let k = 1.0 + 0.03 * (age * 16.0).sin();
-                pen.at(v2(W / 2.0, y - 14.0), -0.025, v2(k, k), |pen| {
-                    pen.text("SUDDEN DEATH", V2::ZERO, shout(120.0));
-                    for x in [-520.0, 520.0] {
-                        glyph(pen, "skull", v2(x, 0.0), 60.0, rgb(INK), rgb(INK));
-                        glyph(pen, "skull", v2(x, 0.0), 52.0, rgb(CREAM), rgb(INK));
+                pen.at(v2(W / 2.0, y - 12.0), -0.025, v2(k, k), |pen| {
+                    pen.text("SUDDEN DEATH", V2::ZERO, shout(84.0));
+                    for x in [-370.0, 370.0] {
+                        glyph(pen, "skull", v2(x, 0.0), 44.0, rgb(INK), rgb(INK));
+                        glyph(pen, "skull", v2(x, 0.0), 38.0, rgb(CREAM), rgb(INK));
                     }
                 });
-                pen.text("Stay inside!", v2(W / 2.0, y + 66.0), body(28.0, rgb(CREAM)));
+                pen.text("Stay inside!", v2(W / 2.0, y + 44.0), body(26.0, rgb(CREAM)));
             });
         }
     }

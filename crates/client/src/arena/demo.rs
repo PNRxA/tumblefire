@@ -5,14 +5,15 @@
 //! extra events) and `closing` (sudden death from the start).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
-//! out some cards.
+//! out some cards at the start of each match; `absurd` hands out the piles that fill the arena with
+//! bullets and explosions, to see whether everything keeps up.
 
 use crate::net::{Backend, NetEvent};
 use godot::classes::Os;
 use godot::obj::Singleton;
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
-use tumblefire_core::cards::CARDS;
+use tumblefire_core::cards::{CARDS, CardId};
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig};
@@ -25,6 +26,8 @@ pub struct Demo {
     tick: u32,
     calm: bool,
     closing: bool,
+    /// Who gets which cards when a match starts.
+    piles: Vec<(PlayerId, Vec<CardId>)>,
     /// Explosive bullets seen, so that their hits can blow up.
     bullets: BTreeMap<BulletId, BulletFlags>,
 }
@@ -59,12 +62,23 @@ impl Demo {
         let look = PlayerLook { color: 0, face: 0, hat: 2 };
         let me = room.join("Ada", look).expect("a new room has space");
         let players: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
-        for (i, id) in players.into_iter().enumerate() {
-            for k in (0..4).filter(|_| !calm || has("cards")) {
-                let card = &CARDS[(i * 11 + k * 7) % CARDS.len()];
-                room.grant_card(id, card.id, true);
+        let pile = |i: usize| -> Vec<CardId> {
+            // Garden Hose with: Mitosis, Rubber Rounds, Popcorn / Gravel Mouth, Hiccups, Skewer /
+            // Gravel Mouth, Chewed Gum, Parting Gift.
+            const ABSURD: [&[u16]; 3] = [
+                &[40, 24, 24, 2, 2, 2, 2, 21, 21, 21],
+                &[40, 3, 20, 20, 23, 23, 24, 24],
+                &[40, 3, 25, 25, 35, 35, 5, 5, 5],
+            ];
+            if has("absurd") {
+                ABSURD[i % 3].iter().map(|&c| CardId(c)).collect()
+            } else if !calm || has("cards") {
+                (0..4).map(|k| CARDS[(i * 11 + k * 7) % CARDS.len()].id).collect()
+            } else {
+                vec![]
             }
-        }
+        };
+        let piles = players.into_iter().enumerate().map(|(i, id)| (id, pile(i))).collect();
         Self {
             room,
             me,
@@ -72,6 +86,7 @@ impl Demo {
             tick: 0,
             calm,
             closing: has("closing"),
+            piles,
             bullets: BTreeMap::new(),
         }
     }
@@ -175,6 +190,11 @@ impl Backend for Demo {
             self.backlog -= DT as f64;
             self.tick += 1;
             self.room.tick();
+            if self.room.last_events().contains(&GameEvent::MatchReset) {
+                for (id, pile) in &self.piles {
+                    pile.iter().for_each(|&card| self.room.grant_card(*id, card, true));
+                }
+            }
             let mut events = vec![];
             let mut tick = 0;
             let mut snapshot = self.room.snapshot_for(self.me);
