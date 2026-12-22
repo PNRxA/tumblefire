@@ -6,7 +6,8 @@ use super::cards;
 use super::icons::glyph;
 use super::kit::*;
 use super::state::stacks;
-use super::{Action, Ctx, Page};
+use super::{Action, Ctx, Page, Shared};
+use crate::app::Remedy;
 use crate::settings::{normalize_code, normalize_server};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Control, LineEdit};
@@ -64,10 +65,22 @@ fn page(root: &Gd<Control>) -> Gd<Control> {
 
 /// Panel with a title tab, popping in when shown.
 fn window(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, title: &'static str) {
+    window_with(ctx, parent, r, move |_| title);
+}
+
+/// A window whose title depends on what is going on.
+fn window_with(
+    ctx: &Ctx,
+    parent: &Gd<Control>,
+    r: Rect2,
+    title: impl Fn(&Shared) -> &'static str + 'static,
+) {
+    let c = ctx.clone();
     let color = rgb(ORANGE);
     sketch(ctx, parent, r, move |pen| {
         let r = Rect2::new(V2::ZERO, r.size);
         pen.panel(r, 36.0);
+        let title = title(&c.shared.borrow());
         let style = display(46.0, rgb(CREAM)).outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
         let w = pen.width(title, style) + 90.0;
         pen.at(v2(r.size.x / 2.0, 2.0), -0.012, V2::ONE, |pen| {
@@ -477,14 +490,19 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(560.0, 270.0, 800.0, 520.0);
-    window(ctx, &root, frame, "JOIN A ROOM");
-    label(
-        ctx,
-        &root,
-        v2(W / 2.0, 368.0),
-        "Ask a friend for the code on their screen",
-        body(28.0, rgb(LILAC)),
-    );
+    // Also where one ends up after entering a code that does not exist.
+    let wrong = |s: &Shared| matches!(s.remedy, Remedy::EnterCode(_));
+    window_with(ctx, &root, frame, move |s| if wrong(s) { "COULDN'T JOIN" } else { "JOIN A ROOM" });
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(W / 2.0, 368.0, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        if wrong(&s) {
+            pen.paragraph(&s.reason, v2(0.0, -4.0), 640.0, body(28.0, rgb(0xff8f8f)));
+        } else {
+            let hint = "Ask a friend for the code on their screen";
+            pen.text(hint, V2::ZERO, body(28.0, rgb(LILAC)));
+        }
+    });
     let code = line_edit(&root, rect(710.0, 408.0, 500.0, 140.0), "", ROOM_CODE_LEN, 96);
     let mut me = code.clone();
     code.signals().text_changed().connect(move |text: GString| {
@@ -511,12 +529,17 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     button(ctx, &root, rect(610.0, 640.0, 250.0, 96.0), "BACK", GREY, move || c.act(Action::Back));
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 592.0, 1.0, 1.0), move |pen| {
-        let line = format!("on {}", c.shared.borrow().settings.server);
+        let line = format!("on {}", c.shared.borrow().server);
         pen.text_fit(&line, V2::ZERO, 700.0, body(22.0, rgb(GREY)));
     });
     let mut field = code.clone();
     let mut node = PageNode::new(root, &code);
-    node.refresh = Box::new(move || field.set_text(""));
+    let c = ctx.clone();
+    // Selected as soon as the field gets the focus, so that typing replaces it.
+    node.refresh = Box::new(move || match &c.shared.borrow().remedy {
+        Remedy::EnterCode(code) => field.set_text(code),
+        _ => field.set_text(""),
+    });
     node
 }
 
@@ -655,7 +678,7 @@ fn connecting(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(480.0, 250.0, 960.0, 560.0);
-    window(ctx, &root, frame, "DISCONNECTED");
+    window_with(ctx, &root, frame, |s| if s.dropped { "DISCONNECTED" } else { "COULDN'T JOIN" });
     let c = ctx.clone();
     sketch(ctx, &root, frame, move |pen| {
         let s = c.shared.borrow();
@@ -674,7 +697,18 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
     let c = ctx.clone();
     let r = rect(940.0, 680.0, 420.0, 90.0);
-    let retry = button(ctx, &root, r, "TRY AGAIN", ORANGE, move || c.act(Action::Retry));
+    let act = move || {
+        let quick = c.shared.borrow().remedy == Remedy::QuickPlay;
+        c.act(if quick { Action::PlayOnline(RoomSelector::Quick) } else { Action::Retry });
+    };
+    let c = ctx.clone();
+    let retry = button_with(ctx, &root, r, ORANGE, act, move |pen, size| {
+        let quick = c.shared.borrow().remedy == Remedy::QuickPlay;
+        let label = if quick { "QUICK PLAY" } else { "TRY AGAIN" };
+        let style = display(size.y * 0.42, rgb(CREAM));
+        let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
+        pen.text_fit(label, size / 2.0, size.x - 40.0, style);
+    });
     let c = ctx.clone();
     button(ctx, &root, rect(560.0, 680.0, 350.0, 90.0), "MAIN MENU", GREY, move || {
         c.act(Action::Leave)

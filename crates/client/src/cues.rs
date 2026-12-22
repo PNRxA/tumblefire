@@ -3,7 +3,7 @@
 
 use crate::audio::{Audio, Music};
 use crate::view::{Frame, View};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tumblefire_core::protocol::*;
 use tumblefire_core::stats::Stats;
 use tumblefire_core::{TICK_RATE, Vec2};
@@ -32,6 +32,8 @@ pub struct Cues {
     /// Cues that would otherwise repeat every tick: earliest next time.
     not_before: BTreeMap<(&'static str, PlayerId), f64>,
     status: BTreeMap<PlayerId, StatusFlags>,
+    /// People who left; it is no news when they return with the same id.
+    gone: BTreeSet<PlayerId>,
     pulse_waiting: bool,
     /// Where an explosive barrel has just burst.
     barrel: Option<(Vec2, f64)>,
@@ -344,7 +346,10 @@ impl Cues {
             }
 
             // ---- people
-            GameEvent::PlayerJoined(r) if !r.bot => {
+            &GameEvent::PlayerLeft { id } => {
+                self.gone.insert(id);
+            }
+            GameEvent::PlayerJoined(r) if !self.gone.remove(&r.id) && !r.bot => {
                 audio.say("vo_new_challenger", CHATTER);
             }
             // ---- match

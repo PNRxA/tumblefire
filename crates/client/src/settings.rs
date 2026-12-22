@@ -3,6 +3,24 @@
 
 use tumblefire_core::protocol::{MAX_NAME_CHARS, PlayerLook};
 
+/// A name for people who have not chosen one yet, e.g. "Zesty Noodle".
+pub fn made_up_name(random: u64) -> String {
+    let (a, b) = (ADJECTIVES.len() as u64, NOUNS.len() as u64);
+    let (i, j) = (random % a, random / a % b);
+    format!("{} {}", ADJECTIVES[i as usize], NOUNS[j as usize])
+}
+
+const ADJECTIVES: [&str; 24] = [
+    "Bouncy", "Breezy", "Cosmic", "Crispy", "Dizzy", "Fizzy", "Fluffy", "Fuzzy", "Giddy", "Jolly",
+    "Lucky", "Mighty", "Nimble", "Peppy", "Plucky", "Salty", "Sneaky", "Snappy", "Speedy",
+    "Toasty", "Turbo", "Wacky", "Zesty", "Zippy",
+];
+const NOUNS: [&str; 24] = [
+    "Badger", "Beetle", "Biscuit", "Bobcat", "Cactus", "Comet", "Cricket", "Ferret", "Gecko",
+    "Hippo", "Kettle", "Llama", "Mango", "Moose", "Muffin", "Newt", "Noodle", "Otter", "Pancake",
+    "Pebble", "Radish", "Teapot", "Walrus", "Yeti",
+];
+
 pub const DEFAULT_SERVER: &str = "ws://127.0.0.1:7777";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +59,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What was saved, if anything, and whether something had to be made up that should be saved.
+    pub fn load(saved: Option<&str>, random: u64) -> (Self, bool) {
+        let saved = saved.unwrap_or_default();
+        let mut s = Self::parse(saved);
+        let named = saved.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == "name"));
+        if !named {
+            s.name = made_up_name(random);
+        }
+        (s, !named)
+    }
+
     /// Anything missing or malformed keeps its default.
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
@@ -145,6 +174,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn first_run_makes_up_a_name() {
+        let (s, new) = Settings::load(None, 12345);
+        assert!(new && s.name != Settings::default().name);
+        assert_eq!(Settings::load(Some(&s.to_text()), 999), (s, false));
+        let (s, new) = Settings::load(Some("music=0.5\n"), 1);
+        assert!(new && s.music == 0.5 && s.name != Settings::default().name);
+        assert_eq!(Settings::load(Some("name=\"Player\""), 1), (Settings::default(), false));
+
+        let combinations = (ADJECTIVES.len() * NOUNS.len()) as u64;
+        let names: std::collections::BTreeSet<_> = (0..combinations).map(made_up_name).collect();
+        assert_eq!(names.len(), combinations as usize);
+        for name in names {
+            assert!(name.len() <= MAX_NAME_CHARS, "{name}");
+            assert!(!tumblefire_core::bots::BOT_NAMES.contains(&name.as_str()));
+        }
     }
 
     #[test]

@@ -111,6 +111,7 @@ async fn bad_first_messages_are_explained() {
         name: "old".into(),
         look: PlayerLook::default(),
         room: RoomSelector::Quick,
+        rejoin: None,
     };
     for (msg, expected) in [
         (ClientMsg::Hello(hello), ErrorCode::VersionMismatch),
@@ -249,10 +250,9 @@ async fn play(url: String, name: String, time: Option<Duration>) -> (String, Vec
     (c.welcome.room.code.clone(), phases)
 }
 
-/// Four players dropping in and out of one room, through several short rounds.
-#[tokio::test]
-async fn drop_in_and_out_of_a_running_match() {
-    let timing = Timing {
+/// Rounds that are over in a few seconds, whatever people do.
+fn short_rounds() -> Timing {
+    Timing {
         warmup_grace: 0.2,
         countdown: 0.3,
         sudden_death_after: 2.0,
@@ -262,7 +262,13 @@ async fn drop_in_and_out_of_a_running_match() {
         card_pick_linger: 0.1,
         match_end: 0.5,
         ..Default::default()
-    };
+    }
+}
+
+/// Four players dropping in and out of one room, through several short rounds.
+#[tokio::test]
+async fn drop_in_and_out_of_a_running_match() {
+    let timing = short_rounds();
     let settings = RoomSettings { bot_fill: 2, points_to_win: 2, timing, ..Default::default() };
     let url = start_server_with(settings).await;
     let mut players = vec![];
@@ -297,4 +303,98 @@ async fn silence_means_a_dead_link() {
     };
     let code = timeout(Duration::from_secs(20), kicked).await.expect("still connected");
     assert_eq!(code, ErrorCode::Kicked);
+}
+
+async fn come_back(url: &str, was: &Welcome) -> HeadlessClient {
+    let room = RoomSelector::Code(was.room.code.clone());
+    HeadlessClient::join_as(url, "Back", room, Some(was.rejoin)).await.unwrap()
+}
+
+fn phase_is(phase: Phase) -> impl FnMut(&ServerMsg) -> Option<()> {
+    move |m| event(m, |e| matches!(e, GameEvent::PhaseChanged(p) if p.phase == phase))
+}
+
+#[tokio::test]
+async fn coming_back_is_not_a_second_life() {
+    let settings = RoomSettings {
+        bot_fill: 4,
+        points_to_win: 20,
+        timing: Timing { sudden_death_after: 4.0, ..short_rounds() },
+        ..Default::default()
+    };
+    let url = start_server_with(settings).await;
+    let _witness = HeadlessClient::join(&url, "Witness", RoomSelector::Quick).await.unwrap();
+    let mut me = HeadlessClient::join(&url, "Me", RoomSelector::Quick).await.unwrap();
+    let id = me.welcome.you;
+    // Until there is something to lose, and a round to miss.
+    let picked = |m: &ServerMsg| {
+        event(m, |e| matches!(e, GameEvent::CardPicked { id: who, .. } if *who == id))
+    };
+    wait_for(&mut me, picked).await;
+    wait_for(&mut me, phase_is(Phase::Playing)).await;
+
+    // First the server notices that we are gone, then it does not.
+    for noticed in [true, false] {
+        let old = me;
+        let was = old.welcome.clone();
+        let mut old = Some(old);
+        if noticed {
+            drop(old.take());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        me = come_back(&url, &was).await;
+        assert_eq!((me.welcome.you, me.welcome.rejoin), (id, was.rejoin));
+        assert_eq!(me.welcome.phase.phase, Phase::Playing);
+        let entry = me.welcome.roster.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(entry.cards.len(), 1);
+        let snapshot = |m: &ServerMsg| match m {
+            ServerMsg::Snapshot(s) => s.players.iter().find(|p| p.id == id).copied(),
+            _ => None,
+        };
+        let state = wait_for(&mut me, snapshot).await;
+        assert!(!state.alive() && state.flags.contains(PlayerFlags::WAITING));
+        if let Some(mut old) = old {
+            // The old connection ends, which does not affect the new one.
+            let ended = async { while old.recv().await.is_ok() {} };
+            timeout(Duration::from_secs(5), ended).await.expect("still connected");
+        }
+    }
+    let spawned = |m: &ServerMsg| {
+        let start = SpawnKind::RoundStart;
+        event(
+            m,
+            |e| matches!(e, GameEvent::Spawned { id: who, kind, .. } if *who == id && *kind == start),
+        )
+    };
+    wait_for(&mut me, spawned).await;
+
+    // With somebody else's token, or none, one is somebody else.
+    for rejoin in [None, Some(RejoinToken(7))] {
+        let room = RoomSelector::Code(me.welcome.room.code.clone());
+        let other = HeadlessClient::join_as(&url, "Me", room, rejoin).await.unwrap();
+        assert_ne!(other.welcome.you, id);
+        let entry = other.welcome.roster.iter().find(|r| r.id == other.welcome.you).unwrap();
+        assert_eq!((entry.score, entry.cards.len()), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn an_abandoned_room_waits_for_its_players() {
+    let grace = Timing { rejoin_grace: 18.0, ..short_rounds() };
+    let settings = RoomSettings { timing: grace, ..Default::default() };
+    let url = start_server_with(settings).await;
+    let private = RoomSelector::Create { private: true };
+    let mut me = HeadlessClient::join(&url, "Me", private).await.unwrap();
+    wait_for(&mut me, phase_is(Phase::Playing)).await;
+    let was = me.welcome.clone();
+    drop(me);
+    // Longer than an empty room lasts otherwise.
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    let mut me = come_back(&url, &was).await;
+    assert_eq!((me.welcome.you, me.welcome.phase.phase), (was.you, Phase::Playing));
+    wait_for(&mut me, phase_is(Phase::Countdown)).await;
+    drop(me);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let gone = HeadlessClient::join(&url, "Me", RoomSelector::Code(was.room.code)).await;
+    assert!(gone.is_err_and(|e| e.to_string().contains("RoomNotFound")));
 }

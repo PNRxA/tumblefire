@@ -802,6 +802,7 @@ fn offline_there_is_no_delay() {
         name: "Me".into(),
         look: PlayerLook::default(),
         room: RoomSelector::Quick,
+        rejoin: None,
     };
     let config = RoomConfig { bot_fill: 0, maps: vec![flat()], ..Default::default() };
     let mut session = Session::new(Box::new(crate::net::Local::new(hello, config)), false);

@@ -27,6 +27,8 @@ pub struct Timing {
     pub bot_pick: (f32, f32),
     pub respawn_shield: f32,
     pub drop_in_shield: f32,
+    /// How long somebody who left can come back as the same player; see [`super::ghosts`].
+    pub rejoin_grace: f32,
 }
 
 impl Default for Timing {
@@ -46,6 +48,7 @@ impl Default for Timing {
             bot_pick: (1.0, 4.0),
             respawn_shield: 1.5,
             drop_in_shield: 2.0,
+            rejoin_grace: 90.0,
         }
     }
 }

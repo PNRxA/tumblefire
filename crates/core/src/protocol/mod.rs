@@ -27,7 +27,7 @@ use crate::Vec2;
 use crate::cards::CardId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 16;
 /// Upper bound on an encoded `ClientMsg`; servers may drop anything larger.
@@ -37,7 +37,8 @@ pub const ROOM_CODE_LEN: usize = 4;
 
 /// Simulation step counter. Starts at 0 when the room is created and never resets.
 pub type Tick = u32;
-/// Unique among current room members; not reused until 255 others have joined.
+/// Unique among current room members and those who may return, and kept by the latter; otherwise
+/// not reused until 255 others have joined.
 pub type PlayerId = u8;
 /// Wraps around; unique among live bullets.
 pub type BulletId = u16;
@@ -76,7 +77,15 @@ pub struct Hello {
     pub name: String,
     pub look: PlayerLook,
     pub room: RoomSelector,
+    /// From an earlier [`Welcome`], to carry on as the same player. Rooms ignore tokens they do
+    /// not know, so it may be sent along whatever `room` is.
+    pub rejoin: Option<RejoinToken>,
 }
+
+/// Proves that somebody is a player who was in the room before. Known only to that player and
+/// the room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejoinToken(pub u128);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomSelector {
@@ -176,6 +185,8 @@ pub struct Welcome {
     /// Includes the recipient.
     pub roster: Vec<RosterEntry>,
     pub phase: PhaseInfo,
+    /// Present it in [`Hello::rejoin`] after losing the connection. Stays the same when used.
+    pub rejoin: RejoinToken,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

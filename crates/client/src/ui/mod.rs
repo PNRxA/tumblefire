@@ -16,7 +16,7 @@ mod pick;
 pub mod state;
 mod theme;
 
-use crate::app::Stage;
+use crate::app::{Remedy, Stage};
 use crate::settings::Settings;
 use godot::classes::{CanvasLayer, Control, Node};
 use godot::prelude::*;
@@ -91,8 +91,12 @@ pub struct Shared {
     /// Address or description of what we are connecting to.
     pub target: String,
     pub reconnecting: bool,
-    /// Why there is no connection.
+    /// Why there is no connection, whether there was one, and what to do about it.
     pub reason: String,
+    pub dropped: bool,
+    pub remedy: Remedy,
+    /// Where joining a room would take us.
+    pub server: String,
     /// Round trip in ms; `None` offline.
     pub ping: Option<u32>,
     pub offline: bool,
@@ -147,6 +151,9 @@ impl Ui {
             target: String::new(),
             reconnecting: false,
             reason: String::new(),
+            dropped: false,
+            remedy: Remedy::Retry,
+            server: String::new(),
             ping: None,
             offline: true,
             scoreboard: false,

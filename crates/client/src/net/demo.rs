@@ -406,7 +406,8 @@ mod tests {
 
     fn hello() -> Hello {
         let room = RoomSelector::Quick;
-        Hello { version: PROTOCOL_VERSION, name: "Ada".into(), look: PlayerLook::default(), room }
+        let (name, look) = ("Ada".into(), PlayerLook::default());
+        Hello { version: PROTOCOL_VERSION, name, look, room, rejoin: None }
     }
 
     fn run(demo: &mut Demo, seconds: f32) -> Vec<GameEvent> {

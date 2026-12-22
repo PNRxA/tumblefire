@@ -11,8 +11,8 @@ use crate::offers;
 pub(super) struct Offer {
     id: u16,
     cards: Vec<CardId>,
-    deadline: Tick,
-    catch_up: bool,
+    pub deadline: Tick,
+    pub catch_up: bool,
     /// When a bot will answer.
     bot_pick_at: Option<Tick>,
 }
@@ -21,9 +21,18 @@ pub(super) struct Offer {
 const LATE_PICK_TICKS: u32 = ticks(4.0);
 
 impl Room {
-    /// Advances one step of [`crate::DT`] seconds.
+    /// Advances one step of [`crate::DT`] seconds. The match stands still while there is nobody to
+    /// play it.
     pub fn tick(&mut self) {
         self.recent.clear();
+        self.clock = self.clock.wrapping_add(1);
+        let forgotten = self.forget_ghosts();
+        if self.deserted() {
+            if forgotten && self.ghosts.is_empty() {
+                self.start_over();
+            }
+            return;
+        }
         self.drive_bots();
         for (&id, member) in &mut self.members {
             member.inputs.next(|input| self.sim.set_input(id, input));
@@ -199,14 +208,11 @@ impl Room {
                     self.emit(GameEvent::SuddenDeath);
                 }
             }
-            Phase::RoundEnd => {
-                let won = self.roster().any(|r| r.score >= self.config.points_to_win.max(1));
-                match expired {
-                    true if won => self.end_match(),
-                    true => self.start_picking(),
-                    false => {}
-                }
-            }
+            Phase::RoundEnd => match expired {
+                true if self.decided() => self.end_match(),
+                true => self.start_picking(),
+                false => {}
+            },
             Phase::CardPick => {
                 let choosing = self.choosing();
                 if choosing.is_empty() {
@@ -231,6 +237,7 @@ impl Room {
         self.round = 0;
         self.last_round = None;
         self.standings.clear();
+        self.ghosts.iter_mut().for_each(Ghost::reset);
         for (&id, m) in &mut self.members {
             (m.entry.score, m.entry.kills, m.entry.deaths, m.damage) = (0, 0, 0, 0);
             m.entry.cards.clear();
@@ -269,6 +276,7 @@ impl Room {
             return self.start_warmup();
         }
         self.round += 1;
+        self.rounds = self.rounds.wrapping_add(1);
         self.sudden_death = None;
         self.sim.set_closing(0.0);
         self.enter(Phase::Countdown, Some(self.config.timing.countdown));
@@ -356,6 +364,7 @@ impl Room {
             m.offer = None;
             m.owed = 0;
         }
+        self.ghosts.iter_mut().for_each(Ghost::forgo_cards);
         self.enter(Phase::MatchEnd, Some(self.config.timing.match_end));
         self.emit(GameEvent::MatchEnded { standings });
         // Everybody is welcome on the dance floor.
@@ -373,6 +382,7 @@ impl Room {
         for m in self.members.values_mut() {
             m.picked = false;
         }
+        self.ghosts.iter_mut().for_each(|g| g.miss_pick(winner));
         self.enter(Phase::CardPick, Some(self.config.timing.card_pick));
         let deadline = self.phase_end.unwrap_or_default();
         let ids: Vec<PlayerId> =
@@ -392,7 +402,7 @@ impl Room {
     }
 
     /// Draws cards for a player. Returns whether there were any left to offer.
-    fn prepare_offer(&mut self, id: PlayerId, catch_up: bool, deadline: Tick) -> bool {
+    pub(super) fn prepare_offer(&mut self, id: PlayerId, catch_up: bool, deadline: Tick) -> bool {
         let Some(m) = self.members.get_mut(&id) else { return false };
         let cards = offers::draw(&mut self.rng, &m.entry.cards);
         if cards.is_empty() {
@@ -408,7 +418,7 @@ impl Room {
         true
     }
 
-    fn send_offer(&mut self, id: PlayerId) {
+    pub(super) fn send_offer(&mut self, id: PlayerId) {
         if let Some(event) = self.offer_event(id) {
             self.send_private(id, event);
         }
@@ -428,7 +438,7 @@ impl Room {
     }
 
     /// Shows the next catch-up offer unless something is being offered already.
-    fn offer_catch_up(&mut self, id: PlayerId) {
+    pub(super) fn offer_catch_up(&mut self, id: PlayerId) {
         let deadline = self.sim.tick() + ticks(self.config.timing.catch_up_pick);
         if self.members.get(&id).is_some_and(|m| m.owed > 0 && m.offer.is_none())
             && self.prepare_offer(id, true, deadline)
@@ -483,49 +493,70 @@ impl Room {
 
     /// Finds a place in the current phase for somebody who just joined.
     pub(super) fn place_newcomer(&mut self, id: PlayerId, bot: bool) {
-        let others = self.median_cards(id);
-        let mut owed = others;
+        let mut owed = self.median_cards(id);
+        // A bot appearing out of thin air in the middle of a fight would be unfair.
+        self.enter_arena(id, !bot);
         match self.phase {
-            Phase::Warmup | Phase::MatchEnd => {
-                owed = 0;
-                self.drop_in(id);
-            }
-            Phase::Countdown => {
-                self.sim.set_frozen(id, true);
-                let pos = self.safest_spawn();
-                self.spawn(id, pos, 0, SpawnKind::RoundStart);
-            }
-            // A bot appearing out of thin air in the middle of a fight would be unfair.
-            Phase::Playing if self.sudden_death.is_none() && self.settling.is_none() && !bot => {
-                self.drop_in(id)
-            }
-            Phase::Playing => {}
-            Phase::RoundEnd => {
-                if let Some(winner) = self.last_round {
-                    self.send_private(id, self.round_ended(winner));
+            Phase::Warmup | Phase::MatchEnd => owed = 0,
+            Phase::RoundEnd if self.decided() => owed = 0,
+            Phase::CardPick => match self.time_to_pick() {
+                None => owed += 1,
+                Some(deadline) => {
+                    if self.prepare_offer(id, false, deadline) {
+                        self.announce_pickers();
+                    }
                 }
-                if self.roster().any(|r| r.score >= self.config.points_to_win.max(1)) {
-                    owed = 0; // the match is over
-                }
-            }
-            Phase::CardPick => {
-                let deadline = self.phase_end.unwrap_or_default();
-                if deadline.saturating_sub(self.sim.tick()) < LATE_PICK_TICKS {
-                    owed += 1;
-                } else if self.prepare_offer(id, false, deadline) {
-                    // An updated list for everybody, including the newcomer.
-                    self.emit(GameEvent::PicksStarted { pickers: self.choosing() });
-                }
-            }
-        }
-        if self.phase == Phase::MatchEnd {
-            self.send_private(id, GameEvent::MatchEnded { standings: self.standings.clone() });
+            },
+            _ => {}
         }
         if let Some(m) = self.members.get_mut(&id) {
             m.owed = owed;
         }
         self.send_offer(id);
         self.offer_catch_up(id);
+    }
+
+    /// Puts somebody who just joined into the arena, if this is a good time, and tells them what
+    /// the `Welcome` does not. `fight`: whether they may enter a round that is under way.
+    pub(super) fn enter_arena(&mut self, id: PlayerId, fight: bool) {
+        match self.phase {
+            Phase::Warmup => self.drop_in(id),
+            Phase::MatchEnd => {
+                self.drop_in(id);
+                let standings = self.standings.clone();
+                self.send_private(id, GameEvent::MatchEnded { standings });
+            }
+            Phase::Countdown => {
+                self.sim.set_frozen(id, true);
+                let pos = self.safest_spawn();
+                self.spawn(id, pos, 0, SpawnKind::RoundStart);
+            }
+            Phase::Playing if fight && self.sudden_death.is_none() && self.settling.is_none() => {
+                self.drop_in(id);
+            }
+            Phase::RoundEnd => {
+                if let Some(winner) = self.last_round {
+                    self.send_private(id, self.round_ended(winner));
+                }
+            }
+            Phase::Playing | Phase::CardPick => {}
+        }
+    }
+
+    /// Whether somebody has won the match.
+    pub(super) fn decided(&self) -> bool {
+        self.roster().any(|r| r.score >= self.config.points_to_win.max(1))
+    }
+
+    /// The deadline for regular offers, unless it is too late for another one.
+    pub(super) fn time_to_pick(&self) -> Option<Tick> {
+        let deadline = self.phase_end.filter(|_| self.phase == Phase::CardPick)?;
+        (deadline.saturating_sub(self.sim.tick()) >= LATE_PICK_TICKS).then_some(deadline)
+    }
+
+    /// An updated list for everybody, when somebody joins in the middle of the card pick.
+    pub(super) fn announce_pickers(&mut self) {
+        self.emit(GameEvent::PicksStarted { pickers: self.choosing() });
     }
 
     /// Median number of cards among everybody but `id`, as of the last completed card pick.

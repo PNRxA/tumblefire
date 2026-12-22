@@ -15,8 +15,18 @@ pub struct HeadlessClient {
 impl HeadlessClient {
     /// Connects and joins. Fails if the server answers anything but `Welcome`.
     pub async fn join(url: &str, name: &str, room: RoomSelector) -> anyhow::Result<Self> {
+        Self::join_as(url, name, room, None).await
+    }
+
+    /// Like [`Self::join`], as somebody who has been there before.
+    pub async fn join_as(
+        url: &str,
+        name: &str,
+        room: RoomSelector,
+        rejoin: Option<RejoinToken>,
+    ) -> anyhow::Result<Self> {
         let look = PlayerLook::default();
-        let hello = Hello { version: PROTOCOL_VERSION, name: name.into(), look, room };
+        let hello = Hello { version: PROTOCOL_VERSION, name: name.into(), look, room, rejoin };
         let (mut socket, first) = Self::handshake(url, &ClientMsg::Hello(hello)).await?;
         match first {
             ServerMsg::Welcome(welcome) => Ok(Self { socket, welcome: *welcome }),

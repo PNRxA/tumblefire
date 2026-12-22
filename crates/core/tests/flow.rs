@@ -1,5 +1,8 @@
 //! The match flow, seen from the outside: join, tick, read the outbox.
 
+mod common;
+
+use common::{Game, config, timing};
 use std::collections::BTreeMap;
 use tumblefire_core::cards::{self, CardId};
 use tumblefire_core::math::vec2;
@@ -7,125 +10,6 @@ use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig, Timing};
 use tumblefire_core::stats::Stats;
 use tumblefire_core::ticks;
-
-/// Short enough to wait for, long enough to do something in between.
-fn timing() -> Timing {
-    Timing {
-        warmup_grace: 0.2,
-        countdown: 0.5,
-        round_end: 0.5,
-        card_pick: 6.0,
-        card_pick_linger: 0.1,
-        match_end: 1.0,
-        catch_up_pick: 5.0,
-        bot_pick: (0.1, 0.5),
-        ..Default::default()
-    }
-}
-
-fn config(bot_fill: u8) -> RoomConfig {
-    RoomConfig { bot_fill, timing: timing(), ..Default::default() }
-}
-
-struct Game {
-    room: Room,
-    ids: Vec<PlayerId>,
-    /// Everything each human was sent, in order.
-    log: BTreeMap<PlayerId, Vec<GameEvent>>,
-}
-
-impl Game {
-    fn new(config: RoomConfig, humans: usize) -> Self {
-        let mut game = Self { room: Room::new(config), ids: vec![], log: BTreeMap::new() };
-        for _ in 0..humans {
-            game.join();
-        }
-        game
-    }
-
-    fn join(&mut self) -> PlayerId {
-        let id = self.room.join("H", PlayerLook::default()).unwrap();
-        self.ids.push(id);
-        id
-    }
-
-    fn collect(&mut self) {
-        for &id in &self.ids {
-            for msg in self.room.drain_outbox(id) {
-                if let ServerMsg::Events(batch) = msg {
-                    self.log.entry(id).or_default().extend(batch.events);
-                }
-            }
-        }
-    }
-
-    fn tick(&mut self) {
-        self.room.tick();
-        self.collect();
-    }
-
-    fn run(&mut self, seconds: f32) {
-        (0..ticks(seconds)).for_each(|_| self.tick());
-    }
-
-    fn until(&mut self, phase: Phase) {
-        self.until_or(phase, |_| {});
-    }
-
-    /// Ticks until the phase starts, calling `each` before every tick.
-    fn until_or(&mut self, phase: Phase, mut each: impl FnMut(&mut Self)) {
-        for _ in 0..ticks(300.0) {
-            if self.phase() == phase {
-                return;
-            }
-            each(self);
-            self.tick();
-        }
-        panic!("{phase:?} never came, stuck in {:?}", self.room.phase());
-    }
-
-    fn phase(&self) -> Phase {
-        self.room.phase().phase
-    }
-
-    fn state(&self, id: PlayerId) -> PlayerState {
-        let snapshot = self.room.snapshot_for(id);
-        snapshot.players.into_iter().find(|p| p.id == id).unwrap()
-    }
-
-    fn entry(&self, id: PlayerId) -> &RosterEntry {
-        self.room.roster().find(|r| r.id == id).unwrap()
-    }
-
-    fn seen(&self, id: PlayerId, f: impl Fn(&GameEvent) -> bool) -> usize {
-        self.log.get(&id).map_or(0, |l| l.iter().filter(|e| f(e)).count())
-    }
-
-    fn last_offer(&self, id: PlayerId) -> Option<CardOffer> {
-        self.log.get(&id)?.iter().rev().find_map(|e| match e {
-            GameEvent::CardOffered(o) => Some(o.clone()),
-            _ => None,
-        })
-    }
-
-    fn pick(&mut self, id: PlayerId, index: u8) {
-        let offer_id = self.last_offer(id).expect("an offer").offer_id;
-        self.room.handle_msg(id, ClientMsg::PickCard { offer_id, index });
-        self.tick();
-    }
-
-    /// Ends the round in favour of `winner`, or in a draw.
-    fn finish_round(&mut self, winner: Option<PlayerId>) {
-        self.until(Phase::Playing);
-        let losers: Vec<PlayerId> =
-            self.room.roster().map(|r| r.id).filter(|&id| Some(id) != winner).collect();
-        for id in losers {
-            self.room.eliminate(id);
-        }
-        self.run(0.3);
-        assert_eq!(self.phase(), Phase::RoundEnd);
-    }
-}
 
 /// The match flow events only, by name.
 fn outline(events: &[GameEvent]) -> Vec<String> {
@@ -539,7 +423,12 @@ fn leaving_in_every_phase_is_survived() {
                 g.until(Phase::Playing);
             }
             g.room.leave(g.ids[0]);
-            g.room.tick();
+            // For a while, somebody might come back.
+            let before = g.room.phase();
+            g.run(timing().rejoin_grace - 3.0);
+            assert_eq!(g.room.phase(), before);
+            g.run(3.1);
+            assert!(!g.room.haunted());
             assert_eq!(g.room.roster().count(), 0);
             assert_eq!(g.phase(), Phase::Warmup);
             // Good as new.
@@ -663,7 +552,7 @@ fn soak() {
 /// People and bots come and go at random; clients that only follow events end up with the truth.
 #[test]
 fn churn_keeps_clients_in_sync() {
-    use rand::{RngExt, SeedableRng, rngs::StdRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     struct Mirror {
         roster: BTreeMap<PlayerId, RosterEntry>,
         phase: Phase,
@@ -672,10 +561,13 @@ fn churn_keeps_clients_in_sync() {
     let config = RoomConfig { points_to_win: 2, seed: 5, ..config(4) };
     let mut room = Room::new(config);
     let mut mirrors: BTreeMap<PlayerId, Mirror> = BTreeMap::new();
+    let mut tokens = vec![];
     for _ in 0..ticks(15.0 * 60.0) {
+        let token = tokens.choose(&mut rng).copied().filter(|_| rng.random_bool(0.5));
         if rng.random_bool(0.004)
-            && let Ok(id) = room.join("H", PlayerLook::default())
+            && let Ok(id) = room.join_as("H", PlayerLook::default(), token)
         {
+            tokens.push(room.welcome_for(id).rejoin);
             mirrors.insert(id, Mirror { roster: BTreeMap::new(), phase: Phase::Warmup });
         }
         if rng.random_bool(0.004) && !mirrors.is_empty() {
