@@ -14,6 +14,12 @@ pub struct Args {
     pub demo: Option<Scenario>,
     /// `--screen=<page>`: open this page straight away, in the menu or on top of a game.
     pub screen: Option<Page>,
+    /// `--editor-map=<map>`: open the editor with a built-in map (`blank` is one, too), a map of
+    /// one's own, a file, or a share code.
+    pub editor_map: Option<String>,
+    /// `--maps-dir=<path>`: where the maps are that were made in the editor. By default, scripted
+    /// runs start with none, in a directory of their own.
+    pub maps_dir: Option<String>,
     /// `--name=...`
     pub name: Option<String>,
     /// `--room=CODE`
@@ -87,6 +93,8 @@ impl Args {
                     set(&mut out.couch, n.filter(|n| (1..=crate::couch::SEATS).contains(n)))
                 }
                 "--lag" => set(&mut out.lag, value.as_deref().and_then(Lag::parse)),
+                "--editor-map" => set(&mut out.editor_map, value),
+                "--maps-dir" => set(&mut out.maps_dir, value),
                 "--name" => set(&mut out.name, value),
                 "--room" => set(&mut out.room, value),
                 "--shot" => set(&mut out.shot, value),

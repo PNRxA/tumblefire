@@ -110,7 +110,7 @@ pub struct Editor {
     pub step: f32,
     /// Changes happen on both sides.
     pub mirror: bool,
-    clipboard: Option<MapDef>,
+    pub clipboard: Option<MapDef>,
     gesture: Gesture,
     /// Where the button went down, and where the mouse is.
     start: Vec2,
@@ -1028,9 +1028,6 @@ impl Editor {
         if self.copy() {
             self.delete();
         }
-    }
-    pub fn can_paste(&self) -> bool {
-        self.clipboard.is_some()
     }
     /// Pastes around the pointer, or a point nearby.
     pub fn paste(&mut self, at: Vec2) {

@@ -7,9 +7,9 @@ use crate::couch::{Device, Press as Meaning};
 use godot::classes::{
     DisplayServer, Image, ImageTexture, Input, InputEvent, InputEventAction,
     InputEventJoypadButton, InputEventJoypadMotion, InputEventKey, InputEventMouseButton,
-    InputEventMouseMotion, Os, image, input,
+    InputEventMouseMotion, InputEventWithModifiers, Os, image, input,
 };
-use godot::global::{JoyAxis, JoyButton, Key, MouseButton};
+use godot::global::{JoyAxis, JoyButton, Key, MouseButton, MouseButtonMask};
 use godot::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use tumblefire_core::Vec2;
@@ -50,6 +50,14 @@ pub enum Pressed {
     Click(i32, i32),
     /// Only move the mouse there.
     Point(i32, i32),
+    /// Any mouse button (or wheel, by its number) with modifiers, to work with the map editor.
+    Mouse(i32, V, Mods),
+    /// Moving the mouse while the left button is down.
+    Drag(V, Mods),
+    /// A key with modifiers.
+    Key(i32, Mods),
+    /// Puts text on the clipboard.
+    Clip(String),
     /// The first axis of a stick, and where to push it in percent.
     Stick(i32, i32, i32),
     /// Keys of a keyboard, one after the other: letters and digits.
@@ -62,6 +70,78 @@ pub enum Pressed {
     Plug(bool),
     /// Save a screenshot and carry on.
     Shot(String),
+}
+
+type V = (i32, i32);
+/// Shift, Ctrl and Alt.
+type Mods = [bool; 3];
+
+fn parse_mods(names: &str) -> Option<Mods> {
+    let mut mods = [false; 3];
+    for name in names.split('+').filter(|n| !n.is_empty()) {
+        mods[["shift", "ctrl", "alt"].iter().position(|n| *n == name)?] = true;
+    }
+    Some(mods)
+}
+fn parse_place(place: &str) -> Option<V> {
+    let (x, y) = place.split_once('x')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+/// The steps that need more than one event: `None` for others.
+fn gesture(at: f64, what: &str) -> Option<Vec<Press>> {
+    let (kind, rest) = what.split_once('@')?;
+    let step = |after: f64, what, down| Press { at: at + after, pad: None, what, down };
+    // `click@1x2@shift`
+    let (rest, mods) = match rest.split_once('@') {
+        Some((rest, names)) if kind != "clip" => (rest, parse_mods(names)?),
+        _ => (rest, [false; 3]),
+    };
+    Some(match kind {
+        "drag" => {
+            let places: Option<Vec<V>> = rest.split('>').map(parse_place).collect();
+            let places = places.filter(|p| p.len() > 1)?;
+            let mut out = vec![step(0.0, Pressed::Mouse(1, places[0], mods), true)];
+            let mut t = 0.0;
+            for pair in places.windows(2) {
+                for i in 1..=4 {
+                    t += 0.07;
+                    let along = |a: i32, b: i32| a + (b - a) * i / 4;
+                    let p = (along(pair[0].0, pair[1].0), along(pair[0].1, pair[1].1));
+                    out.push(step(t, Pressed::Drag(p, mods), true));
+                }
+            }
+            out.push(step(t + 0.07, Pressed::Mouse(1, places[places.len() - 1], mods), false));
+            out
+        }
+        "mclick" | "rclick" => {
+            let what = Pressed::Mouse(1 + (kind == "rclick") as i32, parse_place(rest)?, mods);
+            vec![step(0.0, what.clone(), true), step(0.1, what, false)]
+        }
+        "wheelup" | "wheeldown" => {
+            let what = Pressed::Mouse(4 + (kind == "wheeldown") as i32, parse_place(rest)?, mods);
+            vec![step(0.0, what.clone(), true), step(0.05, what, false)]
+        }
+        "key" => {
+            let (names, key) = rest.rsplit_once('+').unwrap_or(("", rest));
+            let source = match key {
+                "up" => controls::KEY_UP,
+                "down" => controls::KEY_DOWN,
+                "left" => controls::KEY_LEFT,
+                "right" => controls::KEY_RIGHT,
+                "space" => 32,
+                _ if key.len() == 1 => key.to_ascii_uppercase().as_bytes()[0] as i32,
+                _ => match raw(false, key)? {
+                    Source::Key(code) => code,
+                    _ => return None,
+                },
+            };
+            let what = Pressed::Key(source, parse_mods(names)?);
+            vec![step(0.0, what.clone(), true), step(0.1, what, false)]
+        }
+        "clip" => vec![step(0.0, Pressed::Clip(rest.into()), true)],
+        _ => return None,
+    })
 }
 
 impl Press {
@@ -78,11 +158,34 @@ impl Press {
     /// | `join`, `padN:join`, `padN:leave` | the buttons for that |
     /// | `padN:unplug`, `padN:plug` | loses and finds the gamepad |
     /// | `shot@/tmp/a.png` | screenshot |
+    /// | `drag@10x20>300x400>50x60` | left mouse button held along the way |
+    /// | `mclick@10x20@shift+ctrl` | click with modifiers; they work with `drag`, too |
+    /// | `rclick@10x20`, `wheelup@10x20`, `wheeldown@10x20` | the rest of the mouse |
+    /// | `key@ctrl+z`, `key@space`, `key@left` | any key, with modifiers |
+    /// | `clip@TFM1-...` | puts text on the clipboard |
+    ///
+    /// `@/path/to/file` reads all that from a file, in which line breaks work like commas and
+    /// lines with a `#` are comments. There, `+0.5:...` is relative to the previous step.
     pub fn parse(script: &str) -> Option<Vec<Self>> {
         let mut out = vec![];
-        for step in script.split(',') {
+        let text = match script.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path).ok()?,
+            None => script.into(),
+        };
+        let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        let mut last = 0.0;
+        for step in lines.flat_map(|l| l.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
             let (at, what) = step.split_once(':')?;
-            let at: f64 = at.parse().ok()?;
+            let at = match at.strip_prefix('+') {
+                Some(after) => last + after.parse::<f64>().ok()?,
+                None => at.parse().ok()?,
+            };
+            last = at;
+            if let Some(steps) = gesture(at, what) {
+                last = steps.iter().map(|s| s.at).fold(at, f64::max);
+                out.extend(steps);
+                continue;
+            }
             let (mut hold, what) = what.strip_prefix('+').map_or((false, what), |w| (true, w));
             let (pad, what) = match what.split_once(':') {
                 Some((name, what)) => {
@@ -553,12 +656,7 @@ impl InputReader {
                 }
             }
             &Pressed::Click(x, y) | &Pressed::Point(x, y) => {
-                // Mouse events are in window pixels; the picture is scaled to fit and centred.
-                let window = DisplayServer::singleton().window_get_size();
-                let window = Vector2::new(window.x as f32, window.y as f32);
-                let screen = Vector2::new(1920.0, 1080.0);
-                let scale = (window.x / screen.x).min(window.y / screen.y);
-                let at = (Vector2::new(x as f32, y as f32) - screen * 0.5) * scale + window * 0.5;
+                let at = on_window((x, y));
                 if press.down {
                     let mut e = InputEventMouseMotion::new_gd();
                     e.set_position(at);
@@ -575,9 +673,37 @@ impl InputReader {
                     input.parse_input_event(&e);
                 }
             }
+            &Pressed::Mouse(button, at, mods) => {
+                if button < 4 && press.down {
+                    self.simulate_motion(at, 0, mods);
+                }
+                let mut e = event_for(device, Source::Mouse(button), press.down)
+                    .cast::<InputEventMouseButton>();
+                e.set_position(on_window(at));
+                e.set_global_position(on_window(at));
+                set_mods(&mut e.clone().upcast(), mods);
+                input.parse_input_event(&e);
+            }
+            &Pressed::Drag(at, mods) => self.simulate_motion(at, 1, mods),
+            &Pressed::Key(code, mods) => {
+                let e = event_for(device, Source::Key(code), press.down);
+                set_mods(&mut e.clone().cast(), mods);
+                input.parse_input_event(&e);
+            }
+            Pressed::Clip(text) => DisplayServer::singleton().clipboard_set(text),
             &Pressed::Plug(there) => self.pretend(press.pad.unwrap_or(0), there),
             Pressed::Shot(_) => {} // for `game_root`
         }
+    }
+
+    fn simulate_motion(&mut self, at: V, buttons: u64, mods: Mods) {
+        let mut e = InputEventMouseMotion::new_gd();
+        e.set_position(on_window(at));
+        e.set_global_position(on_window(at));
+        e.set_relative(Vector2::new(5.0, 5.0));
+        e.set_button_mask(MouseButtonMask::from_ord(buttons));
+        set_mods(&mut e.clone().upcast(), mods);
+        Input::singleton().parse_input_event(&e);
     }
 
     // ---------------------------------------------------------------- mouse pointer
@@ -606,6 +732,21 @@ impl InputReader {
         }
         self.cursor = Some(want);
     }
+}
+
+/// Mouse events are in window pixels; the picture is scaled to fit and centred.
+fn on_window(at: V) -> Vector2 {
+    let window = DisplayServer::singleton().window_get_size();
+    let window = Vector2::new(window.x as f32, window.y as f32);
+    let screen = Vector2::new(1920.0, 1080.0);
+    let scale = (window.x / screen.x).min(window.y / screen.y);
+    (Vector2::new(at.0 as f32, at.1 as f32) - screen * 0.5) * scale + window * 0.5
+}
+
+fn set_mods(e: &mut Gd<InputEventWithModifiers>, [shift, ctrl, alt]: Mods) {
+    e.set_shift_pressed(shift);
+    e.set_ctrl_pressed(ctrl);
+    e.set_alt_pressed(alt);
 }
 
 pub fn kind(device: Device) -> Kind {

@@ -270,7 +270,14 @@ pub fn inside(map: &MapDef, a: Vec2, b: Vec2) -> Selection {
         let (l, h) = bounds(&outline(map, *item));
         l.x >= lo.x && l.y >= lo.y && h.x <= hi.x && h.y <= hi.y
     };
-    all(map).into_iter().filter(fits).collect()
+    let mut out: Selection = all(map).into_iter().filter(fits).collect();
+    // Joints are not worth much without what they hold.
+    let caught = out.clone();
+    out.retain(|item| match item {
+        Item::Joint(j) => holds(&map.joints[*j]).all(|p| caught.contains(&Item::Prop(p))),
+        _ => true,
+    });
+    out
 }
 
 /// Props that are tied to this one, directly or through others, and itself.

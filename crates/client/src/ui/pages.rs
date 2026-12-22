@@ -112,7 +112,7 @@ pub fn backdrop(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
 
 const FLOOR: f32 = 1000.0;
 
-fn scenery(pen: &mut Pen) {
+pub fn scenery(pen: &mut Pen) {
     let t = time();
     pen.fill(rect(0.0, 0.0, W, H), rgb(0x33285a));
     let hub = v2(W / 2.0, 330.0);
@@ -288,7 +288,9 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let next = x + half + 24.0;
     icon_button(rect(x, 596.0, half, 88.0), "people", "JOIN CODE", BLUE, Action::Open(Page::Join));
     icon_button(rect(next, 596.0, half, 88.0), "crown", "NEW ROOM", BLUE, private);
-    icon_button(rect(x, 716.0, w, 88.0), "gun", "OFFLINE VS BOTS", 0x3fa655, Action::PlayOffline);
+    icon_button(rect(x, 716.0, half, 88.0), "gun", "VS BOTS", 0x3fa655, Action::PlayOffline);
+    let workshop = Action::Open(Page::Workshop);
+    icon_button(rect(next, 716.0, half, 88.0), "crate", "MAP WORKSHOP", 0x9a5fe0, workshop);
     icon_button(
         rect(x, 836.0, half, 72.0),
         "saw",

@@ -107,6 +107,22 @@ impl Make {
         }
     }
 
+    /// The name, if there is little space.
+    pub fn caption(self) -> &'static str {
+        match self {
+            Make::Mover => "Mover",
+            Make::Belt => "Belt",
+            Make::Crumbler => "Crumbler",
+            Make::Explosive => "Explosive",
+            Make::Ball => "Ball",
+            Make::Pane => "Glass",
+            Make::WreckingBall => "Wrecker",
+            Make::Bridge => "Bridge",
+            Make::Pad => "Bouncer",
+            _ => self.info().name,
+        }
+    }
+
     /// A new one at `b`, or drawn out from `a` to `b` if `dragged`.
     pub fn draft(self, map: &MapDef, a: Vec2, b: Vec2, dragged: bool) -> MapDef {
         let mut out = MapDef { theme: map.theme, half_size: map.half_size, ..Default::default() };

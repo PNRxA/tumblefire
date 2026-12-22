@@ -54,6 +54,7 @@ impl Doc {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+    #[cfg(test)]
     pub fn undo_depth(&self) -> usize {
         self.undo.len()
     }
