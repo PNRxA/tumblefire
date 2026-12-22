@@ -261,7 +261,11 @@ fn overview_tab(pen: &mut Pen, s: &Shared) {
         let y = next.position.y + 78.0 + i as f32 * 60.0;
         let x = next.position.x + 24.0;
         pen.text_fit(goal.text, v2(x, y), 390.0, body(24.0, rgb(PAPER)).left());
-        pen.text(&count(goal, r), v2(next.end().x - 24.0, y), stencil(20.0, rgb(PAPER_EDGE)).right());
+        pen.text(
+            &count(goal, r),
+            v2(next.end().x - 24.0, y),
+            stencil(20.0, rgb(PAPER_EDGE)).right(),
+        );
         pen.progress(rect(x, y + 17.0, 512.0, 14.0), goal.share(r), rgb(YELLOW), 1);
     }
 }
@@ -438,11 +442,8 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
             pen.panel(r, 26.0);
             let look = s.settings.profiles[*seat].look;
             let p = r.position;
-            let title = if list.len() > 1 {
-                &s.settings.profiles[*seat].name
-            } else {
-                "YOUR MATCH"
-            };
+            let title =
+                if list.len() > 1 { &s.settings.profiles[*seat].name } else { "YOUR MATCH" };
             let color = if list.len() > 1 { blob::player_color(look) } else { rgb(PAPER) };
             let place = format!("{} of {}", m.entry.place, m.entry.players);
             let style = display(25.0, rgb(if m.entry.place == 1 { YELLOW } else { PAPER }));

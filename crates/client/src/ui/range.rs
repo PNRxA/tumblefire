@@ -202,7 +202,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let mid = size.x / 2.0 - 1.0;
         cards::chip(pen, card.id, v2(mid, 42.0) + by, 56.0, 1);
         let (at, ink) = (v2(mid, 85.0) + by, rgb(INK));
-        pen.text_fit(&card.name.to_uppercase(), at, size.x - 18.0, stencil(18.0, ink));
+        pen.text_fit(&card.name.to_uppercase(), at, size.x - 18.0, stencil(20.0, ink));
         // One dot for each copy there can be.
         let n = card.max_stacks as usize;
         for k in 0..n {
@@ -214,7 +214,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             }
         }
     };
-    let spec = Spec { columns: 9, height: 120.0, gap: 9.0 };
+    let spec = Spec { columns: 6, height: 124.0, gap: 9.0 };
     let area = rect(700.0, 172.0, 1122.0, 590.0);
     let grid = Grid::new(ctx, &root, area, spec, || CARDS.len(), choose, cell);
 

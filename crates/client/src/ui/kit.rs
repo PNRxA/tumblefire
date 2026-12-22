@@ -45,9 +45,8 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 }
 
 pub use crate::style::colors::{
-    BAD_ON_PAPER, GOOD_ON_PAPER,
-    BAD, BLUE, GOOD, GREEN, GREY, INK, NIGHT, ORANGE, PANEL, PAPER, PAPER_EDGE, PAPER_WHITE, QUIET,
-    RED, YELLOW,
+    BAD, BAD_ON_PAPER, BLUE, GOOD, GOOD_ON_PAPER, GREEN, GREY, INK, NIGHT, ORANGE, PANEL, PAPER,
+    PAPER_EDGE, PAPER_WHITE, QUIET, RED, YELLOW,
 };
 /// A step brighter than [`PANEL`]: borders, and what is under the mouse.
 pub const PANEL_HI: u32 = 0x4c4745;

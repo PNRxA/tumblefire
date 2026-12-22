@@ -48,10 +48,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.text(deed.title(), v2(134.0, y + ROW / 2.0), style);
         }
         let y = TOP - 30.0;
-        for (x, device, text) in [
-            (396.0, Device::Keyboard, "KEYBOARD AND MOUSE"),
-            (986.0, Device::Pad(0), "GAMEPADS"),
-        ] {
+        for (x, device, text) in
+            [(396.0, Device::Keyboard, "KEYBOARD AND MOUSE"), (986.0, Device::Pad(0), "GAMEPADS")]
+        {
             let end = pen.strip(text, v2(x, y), 25.0, rgb(YELLOW));
             device_glyph(pen, v2(end + 30.0, y), 14.0, device, rgb(PAPER));
         }

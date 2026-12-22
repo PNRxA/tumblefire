@@ -340,7 +340,10 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let quiet = hud.phase.phase != Phase::Playing;
     let invite = quiet && s.free_pads && s.seats.len() < crate::couch::SEATS;
     if s.couch() {
-        // The corners are taken.
+        // The corners are taken; so is the middle, while people choose their cards.
+        if hud.phase.phase == Phase::CardPick {
+            return;
+        }
         let text = if s.offline { "OFFLINE" } else { &hud.room.code };
         let (color, w) = if s.offline { (QUIET, 130.0) } else { (YELLOW, 150.0) };
         let r = rect(W / 2.0 - w / 2.0, H - 48.0, w, 34.0);
@@ -557,7 +560,10 @@ fn banner(pen: &mut Pen, hud: &HudState) {
             pen.at(v2(W / 2.0, 330.0), -0.02, v2(pop, pop), |pen| {
                 pen.text(&title, V2::ZERO, shout(110.0));
                 let goal = format!("{} - first to {}", hud.map, hud.settings.points_to_win);
-                pen.text(&goal, v2(0.0, 84.0), display(32.0, rgb(YELLOW)).outline(5.0));
+                let style = stencil(32.0, rgb(INK));
+                let w = pen.width(&goal, style) + 44.0;
+                pen.note(rect(-w / 2.0, 62.0, w, 48.0), rgb(YELLOW));
+                pen.text(&goal, v2(0.0, 86.0), style);
             });
             modes::intro(pen, hud, age);
             if left > 0.0 && left <= 3.0 {

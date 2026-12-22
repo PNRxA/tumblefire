@@ -1657,6 +1657,11 @@ impl GameRoot {
 
     /// `--screen`
     fn open_requested_page(&mut self) {
+        if let Some(goal) =
+            self.args.unlock.take().and_then(|n| crate::progress::goals::GOALS.get(n))
+        {
+            self.ui().ctx.shared.borrow_mut().extra.unlocks.push_back((0, goal, 0.0));
+        }
         match self.screen.take() {
             None | Some(Page::Menu | Page::Scoreboard) => {}
             Some(page) => {

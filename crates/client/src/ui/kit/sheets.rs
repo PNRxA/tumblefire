@@ -167,7 +167,8 @@ impl Pen {
 
     /// One of several leaves; the open one is bright paper with ink on it.
     pub fn tab(&mut self, r: Rect2, title: &str, open: bool, touch: Touch) {
-        let fill = if open { rgb(YELLOW) } else { mix(rgb(PANEL_HI), rgb(GREY), touch.hover * 0.7) };
+        let fill =
+            if open { rgb(YELLOW) } else { mix(rgb(PANEL_HI), rgb(GREY), touch.hover * 0.7) };
         if open {
             self.note(r, fill);
         } else {
@@ -484,7 +485,12 @@ impl Pen {
                 // It does not stay within the lines.
                 let p = |x: f32, y: f32| v2(x, y) * r;
                 for (w, c) in [(0.62, PAPER_WHITE), (0.36, GO_DARK)] {
-                    b.stroke(&[p(-0.7, -0.05), p(-0.15, 0.6), p(1.05, -1.05)], r * w, rgb(c), false);
+                    b.stroke(
+                        &[p(-0.7, -0.05), p(-0.15, 0.6), p(1.05, -1.05)],
+                        r * w,
+                        rgb(c),
+                        false,
+                    );
                 }
             }
         });
@@ -595,7 +601,10 @@ impl Pen {
         self.fill(knob.grow(-3.0), rgb(if off { QUIET } else { PAPER }));
         for dx in [-5.0, 0.0, 5.0] {
             let x = knob.center().x + dx;
-            self.fill(rect(x - 1.0, r.position.y + r.size.y * 0.28, 2.0, r.size.y * 0.44), rgb(INK));
+            self.fill(
+                rect(x - 1.0, r.position.y + r.size.y * 0.28, 2.0, r.size.y * 0.44),
+                rgb(INK),
+            );
         }
     }
 
@@ -639,7 +648,12 @@ impl Pen {
             let y = c.y + r + head.size * 0.78;
             pen.text_fit(&title.to_uppercase(), v2(0.0, y), room, head);
             let words = body(26.0, rgb(INK));
-            pen.paragraph(text, v2(0.0, (y + head.size * 0.5 + size.y / 2.0 - size.y * 0.05) / 2.0), room, words);
+            pen.paragraph(
+                text,
+                v2(0.0, (y + head.size * 0.5 + size.y / 2.0 - size.y * 0.05) / 2.0),
+                room,
+                words,
+            );
         });
     }
 
@@ -650,7 +664,8 @@ impl Pen {
             let seed = seed_of(size) + 21;
             shadow(b, r, 14.0, seed);
             scrap(b, r, 7.0, seed, rgb(PAPER));
-            let foot = rect(r.position.x + 9.0, r.end().y - size.y * 0.42, size.x - 18.0, size.y * 0.4);
+            let foot =
+                rect(r.position.x + 9.0, r.end().y - size.y * 0.42, size.x - 18.0, size.y * 0.4);
             dots(b, foot, 13.0, mix(rgb(PAPER), color, 0.42), |_, y| y * 0.85 - 0.3);
             taped_corners(b, r);
         });

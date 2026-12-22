@@ -100,7 +100,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 pen.photo(photo, false, false);
             });
             picture(pen, &s, v2(x, 104.0));
-            pen.text(title, v2(x, 226.0), stencil(39.0, rgb(INK)));
+            pen.text_fit(title, v2(x, 226.0), w - 52.0, stencil(39.0, rgb(INK)));
             pen.paragraph(text, v2(x, 308.0), w - 40.0, body(24.0, rgb(INK)));
         }
         // Good to know
@@ -187,7 +187,7 @@ pub fn invite(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             ..Default::default()
         };
         blob(pen, v2(170.0, 196.0 - hop * 22.0), 74.0, s.mirror(), pose);
-        let style = stencil(42.0, rgb(INK)).left();
+        let style = stencil(38.0, rgb(INK)).left();
         pen.text("A lesson takes two minutes.", v2(290.0, 140.0), style);
         for (i, line) in [
             "Move, jump, shoot, push, pick a card.",
@@ -235,7 +235,7 @@ pub fn graduated(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
         let pose = Pose { cheer: Some(time()), ..Default::default() };
         blob(pen, v2(500.0, 178.0), 66.0, s.mirror(), pose);
-        pen.text(Step::Done.title(), v2(500.0, 326.0), display(58.0, rgb(INK)));
+        pen.text(Step::Done.title(), v2(500.0, 314.0), display(58.0, rgb(INK)));
         let text = "The rest is practice, luck and cards.";
         pen.text(text, v2(500.0, 370.0), body(28.0, rgb(INK)));
     });

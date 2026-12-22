@@ -668,7 +668,7 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 let s = c.shared.borrow();
                 let Some(hud) = &s.hud else { return };
                 if s.offline {
-                    pen.text("Offline game", size / 2.0, display(32.0, rgb(QUIET)));
+                    pen.text("OFFLINE GAME", size / 2.0, stencil(32.0, rgb(PAPER_EDGE)));
                     return;
                 }
                 let fresh = time() - copied.get() < 1.6;

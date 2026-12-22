@@ -5,7 +5,6 @@ use super::blob::{self, Pose, blob};
 use super::couch::badge;
 use super::extra::Extra;
 use super::grid::{Grid, Look, Spec};
-use super::icons::glyph;
 use super::kit::*;
 use super::pages::{PageNode, name_field, page, pedestal, sync_name, window};
 use super::tabs::tabs;
@@ -58,13 +57,8 @@ pub fn lock(pen: &mut Pen, at: V2, s: f32, color: Color) {
     pen.circle(at + v2(0.0, s * 0.35), s * 0.2, rgb(INK));
 }
 
-pub fn progress_bar(pen: &mut Pen, r: Rect2, share: f32, color: Color) {
-    let radius = r.size.y / 2.0;
-    pen.round(r, radius, rgb(INK));
-    if share > 0.0 {
-        let w = (r.size.x * clamp01(share)).max(r.size.y);
-        pen.round(Rect2::new(r.position, v2(w, r.size.y)), radius, color);
-    }
+fn progress_bar(pen: &mut Pen, r: Rect2, share: f32, color: Color) {
+    pen.progress(r, clamp01(share), color, 1);
 }
 
 /// `12 of 50`
@@ -193,7 +187,11 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         let look = s.mirror();
         let all = Rect2::new(V2::ZERO, glass.size);
-        pen.round(all, 30.0, rgb(NIGHT));
+        // A poster of whoever it is.
+        pen.fill(all, rgb(PAPER));
+        let photo = all.grow(-14.0);
+        let own = blob::player_color(look);
+        pen.portrait_plate(photo, mix(own, rgb(PANEL_HI), 0.55));
         let slot = open(&s);
         match slot {
             Slot::Trail | Slot::Pop => {
@@ -211,9 +209,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         }
         if let Some(item) = s.extra.trying {
             let text = format!("Trying on: {}", item.name());
-            let style = display(24.0, rgb(INK));
+            let style = stencil(26.0, rgb(INK));
             let w = pen.width(&text, style).min(400.0) + 40.0;
-            pen.round(rect(235.0 - w / 2.0, 490.0, w, 42.0), 21.0, rgb(YELLOW));
+            pen.note(rect(235.0 - w / 2.0, 488.0, w, 46.0), rgb(YELLOW));
             pen.text_fit(&text, v2(235.0, 511.0), 400.0, style);
         }
         drop(s);
@@ -233,7 +231,10 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let s = c.shared.borrow();
             let mid = v2(28.0, 28.0);
             if s.selected == seat || focused(&me) || me.is_hovered() {
-                pen.circle(mid, 28.0, rgb(if s.selected == seat { PAPER } else { QUIET }));
+                let square = Rect2::new(V2::ZERO, v2(56.0, 56.0));
+                pen.fill(square, rgb(INK));
+                let lit = if focused(&me) || s.selected == seat { YELLOW } else { PAPER };
+                pen.fill(square.grow(-3.0), rgb(lit));
             }
             badge(pen, mid, seat, blob::player_color(s.settings.profiles[seat].look), 23.0);
         });
@@ -290,41 +291,38 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let (has, fresh) = (s.record().has(item), s.record().fresh.contains(&item));
         let worn = slot.get(own) == item.1;
         let tried = s.extra.trying == Some(item);
-        let all = Rect2::new(V2::ZERO, size);
-        let bg = match () {
-            _ if worn => rgb(VIOLET),
-            _ if look.hot => rgb(PANEL_HI),
-            _ if has => rgb(NIGHT),
-            _ => rgb(NIGHT),
-        };
-        pen.round(all, 22.0, bg);
-        if tried {
-            pen.round_line(all, 22.0, 5.0, rgb(YELLOW));
-        }
+        // A small print of it, with its name on the white below.
+        let hold = Hold { lit: worn, hot: look.hot || tried, ..Default::default() };
+        let by = pen.bill(rect(2.0, 2.0, size.x - 7.0, size.y - 9.0), rgb(QUIET), hold);
+        let photo = rect(12.0 + by.x, 12.0 + by.y, size.x - 27.0, size.y - 58.0);
+        pen.fill(photo, rgb(if has { PANEL_HI } else { NIGHT }));
         let live = look.hot || (look.selected && nav()) || tried;
         let mut stages = stages.borrow_mut();
         let stage = stages.entry((item, wearer.color)).or_default();
         let k = if live { 1.08 } else { 1.0 };
-        pen.at(v2(size.x / 2.0, size.y / 2.0 - 13.0), 0.0, v2(k, k), |pen| {
+        pen.at(photo.center() + v2(0.0, 1.0), 0.0, v2(k, k), |pen| {
             pen.faded(if has { 1.0 } else { 0.42 }, |pen| {
-                sample(pen, item, wearer, 48.0, stage, live);
+                sample(pen, item, wearer, 42.0, stage, live);
             });
         });
-        let ink = rgb(if has { PAPER } else { QUIET });
-        pen.text_fit(item.name(), v2(size.x / 2.0, size.y - 19.0), size.x - 16.0, body(19.0, ink));
+        pen.photo(photo, false, false);
+        let name = item.name().to_uppercase();
+        let at = v2(photo.center().x, size.y - 22.0 + by.y);
+        pen.text_fit(&name, at, size.x - 30.0, stencil(21.0, rgb(INK)));
+        let corner = v2(photo.end().x - 14.0, photo.position.y + 14.0);
         if worn {
-            pen.circle(v2(size.x - 22.0, 22.0), 14.0, rgb(PAPER));
-            glyph(pen, "check", v2(size.x - 22.0, 22.0), 8.0, rgb(VIOLET), rgb(PAPER));
+            pen.tick(corner, 13.0, true, false);
         } else if !has {
-            lock(pen, v2(size.x - 24.0, 22.0), 12.0, rgb(QUIET));
+            pen.fill(Rect2::new(corner - v2(16.0, 16.0), v2(32.0, 32.0)), rgb(INK));
+            lock(pen, corner - v2(0.0, 1.0), 11.0, rgb(PAPER));
             if let Some(goal) = item.goal() {
-                let bar = rect(12.0, 12.0, size.x - 60.0, 8.0);
+                let bar =
+                    rect(photo.position.x + 8.0, photo.end().y - 16.0, photo.size.x - 16.0, 9.0);
                 progress_bar(pen, bar, goal.share(s.record()), rgb(YELLOW));
             }
         } else if fresh {
-            pen.at(v2(32.0, 20.0), -0.12, V2::ONE, |pen| {
-                pen.round(rect(-27.0, -13.0, 54.0, 26.0), 13.0, rgb(ORANGE));
-                pen.text("NEW", V2::ZERO, display(16.0, rgb(PAPER)));
+            pen.at(v2(36.0, 20.0), -0.1, V2::ONE, |pen| {
+                pen.tag("NEW", V2::ZERO, 28.0, rgb(ORANGE));
             });
             if live {
                 let seat = s.selected;
@@ -348,23 +346,24 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             return;
         }
         let slot = open(&s);
-        pen.round(Rect2::new(V2::ZERO, info.size), 26.0, rgb(NIGHT));
+        pen.slip(Rect2::new(V2::ZERO, info.size));
         let item = Item(slot, (g.current() as u8).min(slot.count() - 1));
         let r = s.record();
-        pen.text(item.name(), v2(30.0, 42.0), display(38.0, rgb(PAPER)).left());
+        pen.text(&item.name().to_uppercase(), v2(30.0, 44.0), stencil(42.0, rgb(INK)).left());
         let owned = (0..slot.count()).filter(|&n| r.has(Item(slot, n))).count();
         let line = format!("{owned} of {} unlocked", slot.count());
-        pen.text(&line, v2(info.size.x - 30.0, 40.0), body(22.0, rgb(QUIET)).right());
+        pen.text(&line, v2(info.size.x - 30.0, 42.0), body(26.0, rgb(INK)).right());
         let y = 98.0;
         match item.goal().filter(|_| !r.has(item)) {
             Some(goal) => {
-                lock(pen, v2(48.0, y), 18.0, rgb(YELLOW));
-                let title = display(26.0, rgb(YELLOW)).left();
-                pen.text(goal.title, v2(82.0, y - 15.0), title);
-                pen.text(goal.text, v2(82.0, y + 18.0), body(24.0, rgb(PAPER)).left());
+                pen.fill(rect(26.0, y - 24.0, 48.0, 48.0), rgb(INK));
+                lock(pen, v2(50.0, y - 2.0), 16.0, rgb(YELLOW));
+                let title = stencil(28.0, rgb(INK)).left();
+                pen.text(goal.title, v2(90.0, y - 15.0), title);
+                pen.text(goal.text, v2(90.0, y + 16.0), body(26.0, rgb(INK)).left());
                 let bar = rect(info.size.x - 400.0, y - 8.0, 370.0, 22.0);
                 progress_bar(pen, bar, goal.share(r), rgb(YELLOW));
-                let style = body(20.0, rgb(QUIET)).right();
+                let style = stencil(22.0, rgb(INK)).right();
                 pen.text(&count(goal, r), v2(info.size.x - 30.0, y + 32.0), style);
             }
             None => {
@@ -373,7 +372,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                     None if item.1 == 0 && slot != Slot::Color => "Plain and simple.".into(),
                     None => "Everybody has this one.".into(),
                 };
-                pen.text_fit(&text, v2(30.0, y), info.size.x - 60.0, body(25.0, rgb(QUIET)).left());
+                pen.text_fit(&text, v2(30.0, y), info.size.x - 60.0, body(27.0, rgb(INK)).left());
             }
         }
     });

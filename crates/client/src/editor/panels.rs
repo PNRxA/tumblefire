@@ -92,7 +92,9 @@ fn picture(pen: &mut Pen, studio: &mut Studio, make: Make, theme: Theme, r: Rect
         MapDef { name: map.name, ..part }
     });
     if let Some(t) = studio.pictures.get(&key) {
-        let size = v2(r.size.x, r.size.x * 120.0 / 144.0);
+        // Never much higher than the space above the caption.
+        let w = r.size.x.min(r.size.y * 1.36);
+        let size = v2(w, w * 120.0 / 144.0);
         pen.image(t, Rect2::new(c - size / 2.0, size));
     }
     if let Some((name, s, at, color)) = badge {
@@ -151,7 +153,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     let rows: usize = GROUPS.iter().map(|(t, m)| (m.len() + links(t).len()).div_ceil(4)).sum();
     let free = r.position.y + r.size.y - 12.0 - y - GROUPS.len() as f32 * 32.0;
     let h = (free / rows as f32 - 8.0).clamp(40.0, 68.0);
-    let caption = if h > 54.0 { 16.0 } else { 0.0 };
+    let caption = if h > 54.0 { 19.0 } else { 0.0 };
     for (g, (title, makes)) in GROUPS.iter().enumerate() {
         pen.text(title, v2(x0 + 2.0, y + 9.0), stencil(20.0, rgb(PAPER)).left());
         let from = x0 + 12.0 + pen.width(title, stencil(20.0, rgb(PAPER)));
@@ -180,10 +182,6 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
                 Tool::Link(link) => link.info().name,
                 Tool::Select => "",
             };
-            if caption > 0.0 {
-                let at = v2(face.center().x, face.end().y - 10.0);
-                pen.text_fit(label, at, w - 9.0, body(17.0, ink));
-            }
             let info = match tool {
                 Tool::Make(make) => {
                     picture(pen, &mut desk.studio, make, theme, photo);
@@ -202,6 +200,11 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
                 }
                 Tool::Select => continue,
             };
+            if caption > 0.0 {
+                let at = v2(face.center().x, face.end().y - 10.0);
+                pen.fill(rect(face.position.x + 2.0, at.y - 9.0, w - 7.0, 17.0), base);
+                pen.text_fit(label, at, w - 9.0, body(17.0, ink));
+            }
             if act.clicked {
                 wanted = Some(tool);
             }
@@ -251,7 +254,14 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
             pen.fill(rect(plate.position.x + 299.0, y + h / 2.0 - 7.0, 14.0, 14.0), rgb(INK));
             pen.fill(rect(plate.position.x + 302.0, y + h / 2.0 - 4.0, 8.0, 8.0), rgb(ORANGE));
         } else {
-            sign(pen, "check", plate.position + v2(306.0, h / 2.0), 9.0, rgb(GOOD_ON_PAPER), rgb(PAPER));
+            sign(
+                pen,
+                "check",
+                plate.position + v2(306.0, h / 2.0),
+                9.0,
+                rgb(GOOD_ON_PAPER),
+                rgb(PAPER),
+            );
         }
         if act.clicked {
             desk.ask(Typing::Name, plate, name, 32, 26);
@@ -489,7 +499,8 @@ fn actions(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         let act = desk.im.act(me, cell);
         let danger = icon == "bin";
         let hot = rgb(if danger { RED } else { BLUE });
-        let (ink, by) = pen.slab(cell, Hold { hot: act.hot, pressed: act.held, ..Default::default() });
+        let (ink, by) =
+            pen.slab(cell, Hold { hot: act.hot, pressed: act.held, ..Default::default() });
         if act.hot {
             pen.fill(shifted(cell.grow(-4.0), by - v2(1.5, 2.0)), hot);
         }
@@ -555,14 +566,22 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                 for (i, f) in row.iter().enumerate() {
                     let half = (w - 12.0) / 2.0;
                     let cell = rect(x + i as f32 * (half + 12.0), y, half, h - 8.0);
-                    pen.text(f.label, cell.position + v2(6.0, 9.0), body(19.0, rgb(PAPER_EDGE)).left());
+                    pen.text(
+                        f.label,
+                        cell.position + v2(6.0, 9.0),
+                        body(19.0, rgb(PAPER_EDGE)).left(),
+                    );
                     field(desk, pen, f, rect(cell.position.x, y + 20.0, half, 36.0));
                 }
             } else {
                 let f = &row[0];
                 match f.kind {
                     Kind::Choice(names) if names.len() > 3 => {
-                        pen.text(f.label, v2(x + 6.0, y + 12.0), body(21.0, rgb(PAPER_EDGE)).left());
+                        pen.text(
+                            f.label,
+                            v2(x + 6.0, y + 12.0),
+                            body(21.0, rgb(PAPER_EDGE)).left(),
+                        );
                         let per = 4;
                         for (k, chunk) in names.chunks(per).enumerate() {
                             let cell = rect(
@@ -837,7 +856,11 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if notes.len() > shown {
         let text =
             format!("{}–{} of {}", desk.notes_scroll + 1, desk.notes_scroll + shown, notes.len());
-        pen.text(&text, r.position + v2(r.size.x - 20.0, 30.0), body(20.0, rgb(PAPER_EDGE)).right());
+        pen.text(
+            &text,
+            r.position + v2(r.size.x - 20.0, 30.0),
+            body(20.0, rgb(PAPER_EDGE)).right(),
+        );
     }
     if notes.is_empty() {
         let text = "Press TEST to try it, or keep building.";

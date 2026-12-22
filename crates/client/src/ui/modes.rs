@@ -176,7 +176,8 @@ pub fn intro(pen: &mut Pen, hud: &HudState, age: f32) {
         let all: Vec<_> = twists(hud.setup.mutators).collect();
         let style = stencil(24.0, rgb(YELLOW)).left();
         let gap = 24.0;
-        let widths: Vec<f32> = all.iter().map(|t| pen.width(&t.name.to_uppercase(), style) + 58.0).collect();
+        let widths: Vec<f32> =
+            all.iter().map(|t| pen.width(&t.name.to_uppercase(), style) + 58.0).collect();
         let row = 1500.0;
         let (mut from, mut y) = (0, 84.0);
         while from < all.len() {
@@ -248,10 +249,10 @@ pub fn on_slot(pen: &mut Pen, hud: &HudState, p: &RosterEntry, r: Rect2) {
         let hot = mix(rgb(RED), rgb(YELLOW), left);
         let beat = 0.5 + 0.5 * (time() * (4.0 + 14.0 * (1.0 - left))).sin();
         pen.round_line(r.grow(9.0), 0.0, 6.0, hot.with_alpha(0.5 + 0.5 * beat));
-        let at = v2(r.end().x - 66.0, r.position.y + 43.0);
+        let at = r.end() - v2(12.0, 6.0);
         // Few enough colours to keep them all.
         let back = mix(rgb(RED), rgb(YELLOW), (left * 6.0).round() / 6.0);
-        pen.stamp("bomb", at, 15.0, rgb(INK), back);
+        pen.stamp("bomb", at, 19.0, rgb(INK), back);
     }
     if hud.setup.mode == Mode::KingOfTheHill && hud.setup.teams == 0 {
         let goal = hud.setup.hold_ticks.max(1) as f32 / TICK_RATE as f32;

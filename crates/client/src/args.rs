@@ -64,6 +64,8 @@ pub struct Args {
     pub spectate: bool,
     /// `--lobby-tab=twists|maps|cards`, for `--screen=setup`.
     pub lobby_tab: Option<Tab>,
+    /// `--unlock=<n>`: celebrate the nth goal, from 0.
+    pub unlock: Option<usize>,
 }
 
 impl Args {
@@ -111,6 +113,7 @@ impl Args {
                     out.spectate = true;
                     true
                 }
+                "--unlock" => set(&mut out.unlock, value.as_deref().and_then(|v| v.parse().ok())),
                 "--lobby-tab" => set(&mut out.lobby_tab, value.as_deref().and_then(Tab::parse)),
                 "--mode" | "--teams" | "--mutators" | "--bots" | "--points" | "--fill"
                 | "--lives" | "--hill" | "--bomb" | "--map" | "--ff" => {

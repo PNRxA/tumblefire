@@ -53,8 +53,8 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
         desk.orders.push(Order::Leave);
     }
     desk.im.explain(id("leave"), back, "Main menu", "", "Esc");
-    pen.at(v2(340.0, 66.0), -0.012, V2::ONE, |pen| {
-        pen.note(rect(-204.0, -36.0, 408.0, 72.0), rgb(YELLOW));
+    pen.at(v2(350.0, 66.0), -0.012, V2::ONE, |pen| {
+        pen.note(rect(-216.0, -36.0, 432.0, 72.0), rgb(YELLOW));
         pen.text("MAP WORKSHOP", v2(0.0, -2.0), display(47.0, rgb(INK)));
     });
 
