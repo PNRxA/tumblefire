@@ -79,6 +79,12 @@ fn picture(pen: &mut Pen, studio: &mut Studio, make: Make, theme: Theme, r: Rect
                 *length = 2.2;
             }
         }
+        part.beams.iter_mut().for_each(|b| b.off = 0.0);
+        if make == Make::Button {
+            let s = &mut part.statics[0];
+            s.pos = part.plates[0].pos - tumblefire_core::Vec2 { x: 0.0, y: 1.0 };
+            s.shape = Shape::rect(1.5, 0.4);
+        }
         if make == Make::Portals {
             for (e, x) in part.portals[0].ends.iter_mut().zip([-1.0, 1.0]) {
                 e.pos.x = x;
