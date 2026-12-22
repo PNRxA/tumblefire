@@ -34,13 +34,13 @@ void fragment() {
 	vec3 c = mix(mix(dark, stock, 0.12), stock, step_t);
 	// Dots only between the lightest and the darkest, and only just visible.
 	float mid = smoothstep(0.98, 0.62, t) * smoothstep(-0.2, 0.3, t);
-	c = mix(c, dark, 0.30 * halftone(p, 10.0, 0.785, 0.42 * mid + 0.10 * (crease - 0.5)));
+	c = mix(c, dark, 0.30 * rows(p, 10.0, DIAGONAL, 0.42 * mid + 0.10 * (crease - 0.5)));
 	// The second ink, where the scenery is lit.
 	float warm = clamp((src.r - src.b) * 2.2 - 0.45, 0.0, 1.0) * smoothstep(0.5, 1.0, t) * smoothstep(-160.0, 260.0, p.y);
-	c = mix(c, lamp.rgb * 0.78, 0.60 * halftone(p + 3.0, 12.0, 0.26, warm * 0.8));
+	c = mix(c, lamp.rgb * 0.78, 0.60 * rows(p + 3.0, 12.0, vec2(0.9664, 0.2571), warm * 0.8));
 	vec2 px = 1.6 * SCREEN_PIXEL_SIZE;
 	float edge = abs(tone_at(SCREEN_UV + vec2(px.x, 0.0)) - tone) + abs(tone_at(SCREEN_UV + vec2(0.0, px.y)) - tone);
 	c = mix(c, dark, 0.75 * smoothstep(0.03, 0.10, edge));
 	c = mix(c * light.rgb * 2.0, torn.rgb, torn.a);
-	COLOR = vec4(c, 1.0);
+	COLOR = vec4(contrast(c), 1.0);
 }

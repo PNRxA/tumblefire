@@ -7,8 +7,8 @@ use godot::classes::control::{LayoutPreset, MouseFilter};
 use godot::classes::image::Format;
 use godot::classes::sub_viewport::UpdateMode;
 use godot::classes::{
-    CanvasLayer, ColorRect, Image, ImageTexture, Material, Node, Node2D, Shader, ShaderMaterial,
-    SubViewport, Texture2D,
+    CanvasLayer, ColorRect, Control, Image, ImageTexture, Material, Node, Node2D, RenderingServer,
+    Shader, ShaderMaterial, SubViewport, Texture2D,
 };
 use godot::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -24,9 +24,13 @@ pub enum Pass {
     Paste,
     /// Grain, ink and wear for terrain and props, by the colour of the vertices.
     Concrete,
+    /// Dots, larger where the vertices are more opaque.
+    Dots,
     /// The wall behind the menus; only for [`Baked`].
     Wall,
-    /// Over everything.
+    /// Over everything, as long as the picture is clean...
+    Grain,
+    /// ... and while it is damaged.
     Finish,
 }
 
@@ -52,7 +56,9 @@ pub fn material(pass: Pass) -> Gd<ShaderMaterial> {
         Pass::Billboard => "billboard",
         Pass::Paste => "paste",
         Pass::Concrete => "concrete",
+        Pass::Dots => "dots",
         Pass::Wall => "wall",
+        Pass::Grain => "grain",
         Pass::Finish => "finish",
     };
     let mut m = ShaderMaterial::new_gd();
@@ -110,7 +116,7 @@ pub const BILLBOARD: Rect2 =
     Rect2::new(Vector2::new(-1040.0, -620.0), Vector2::new(2080.0, 1240.0));
 
 impl Billboard {
-    const PER_SECOND: f32 = 10.0;
+    const PER_SECOND: f32 = 6.0;
 
     pub fn new(parent: &mut Gd<Node>) -> Self {
         let (w, h) = (BILLBOARD.size.x as i32, BILLBOARD.size.y as i32);
@@ -138,13 +144,15 @@ impl Billboard {
     pub fn texture(&self) -> Gd<Texture2D> {
         self.stage.get_texture().expect("a viewport has one").upcast()
     }
-    /// Takes another picture if it is time.
-    pub fn update(&mut self, time: f32) {
+    /// Takes another picture if it is time, and says so.
+    pub fn update(&mut self, time: f32) -> bool {
         let take = Some((time * Self::PER_SECOND) as i32);
-        if self.take != take {
+        let due = self.take != take;
+        if due {
             self.take = take;
             self.stage.set_update_mode(UpdateMode::ONCE);
         }
+        due
     }
     /// Tells it about the scenery that it gets: colours of the [`Site`], and between which two
     /// tones it was painted.
@@ -232,9 +240,14 @@ impl Damage {
     }
 }
 
-/// The last pass, on a canvas layer above everything else.
+/// The last pass, on a canvas layer above everything else: grain over all of it, and below that,
+/// while the picture is damaged, strips of it that have slipped. It is only read where they are, as
+/// doing that everywhere costs as much as drawing the arena.
 pub struct Finish {
-    material: Gd<ShaderMaterial>,
+    grain: Gd<ColorRect>,
+    tape: Gd<Control>,
+    /// Number of the latest set of strips.
+    take: u32,
     damage: Damage,
     shown: Option<(f32, bool)>,
 }
@@ -243,16 +256,22 @@ impl Finish {
     const LAYER: i32 = 90;
 
     pub fn new(parent: &mut Gd<Node>) -> Self {
-        let material = material(Pass::Finish);
         let mut layer = CanvasLayer::new_alloc();
         layer.set_layer(Self::LAYER);
-        let mut sheet = ColorRect::new_alloc();
-        sheet.set_material(&material);
-        sheet.set_mouse_filter(MouseFilter::IGNORE);
-        layer.add_child(&sheet);
         parent.add_child(&layer);
-        sheet.set_anchors_and_offsets_preset(LayoutPreset::FULL_RECT);
-        Self { material, damage: Damage::default(), shown: None }
+        let mut add = |mut sheet: Gd<Control>, pass| {
+            sheet.set_material(&material(pass));
+            sheet.set_mouse_filter(MouseFilter::IGNORE);
+            layer.add_child(&sheet);
+            sheet.set_anchors_and_offsets_preset(LayoutPreset::FULL_RECT);
+        };
+        // This one draws nothing itself: a rectangle would, over everything.
+        let mut tape = Control::new_alloc();
+        add(tape.clone(), Pass::Finish);
+        tape.set_visible(false);
+        let grain = ColorRect::new_alloc();
+        add(grain.clone().upcast(), Pass::Grain);
+        Self { grain, tape, take: 0, damage: Damage::default(), shown: None }
     }
 
     /// See [`Damage::update`].
@@ -261,10 +280,43 @@ impl Finish {
         let now = if calm() { (0.0, true) } else { (damage, false) };
         if self.shown != Some(now) {
             self.shown = Some(now);
-            self.material.set_shader_parameter("damage", &now.0.to_variant());
-            self.material.set_shader_parameter("calm", &now.1.to_variant());
+            self.tape.set_visible(now.0 > 0.01);
+            if let Some(m) = self.grain.get_material() {
+                m.cast::<ShaderMaterial>().set_shader_parameter("calm", &now.1.to_variant());
+            }
+        }
+        let take = (self.damage.time * 24.0) as u32;
+        if now.0 > 0.01 && self.take != take {
+            self.take = take;
+            self.slip(now.0);
         }
     }
+
+    /// Chooses which strips slip, and how far.
+    fn slip(&mut self, damage: f32) {
+        let mut rs = RenderingServer::singleton();
+        let item = self.tape.get_canvas_item();
+        rs.canvas_item_clear(item);
+        let size = self.tape.get_size();
+        for (y, h, far) in strips(damage, self.take) {
+            let r = Rect2::new(Vector2::new(0.0, y * size.y), Vector2::new(size.x, h * size.y));
+            // Red: how far to the side. Green: how badly the colours have come apart.
+            rs.canvas_item_add_rect(item, r, Color::from_rgb(far * 0.5 + 0.5, damage, 0.0));
+        }
+    }
+}
+
+/// Where the strips are, how tall, and how far they slip (-1..=1), top to bottom without overlap.
+/// Names, health and buttons along the edges of the screen stay readable.
+fn strips(damage: f32, take: u32) -> impl Iterator<Item = (f32, f32, f32)> {
+    const PLACES: u32 = 9;
+    let r = move |i: u32| hash(take.wrapping_mul(31).wrapping_add(i * 977));
+    (0..PLACES).filter(move |&i| r(i) < 0.12 + 0.3 * damage).map(move |i| {
+        let room = 0.72 / PLACES as f32;
+        let h = room * (0.12 + 0.75 * r(i + 20) * (0.4 + 0.6 * damage));
+        let y = 0.13 + room * i as f32 + (room - h) * r(i + 40);
+        (y, h, (r(i + 60) * 2.0 - 1.0) * damage)
+    })
 }
 
 #[cfg(test)]
@@ -281,6 +333,19 @@ mod tests {
         }
         assert_eq!(d.update(0.016, 0.0, false, false), 0.0);
         assert!(d.update(0.016, 0.0, true, false) > 0.7);
+    }
+
+    #[test]
+    fn little_of_the_picture_slips_at_a_time() {
+        for take in 0..500 {
+            let mut end = 0.12;
+            for (y, h, far) in strips(1.0, take) {
+                assert!(y >= end && y + h < 0.86 && h > 0.0 && far.abs() <= 1.0);
+                end = y + h;
+            }
+        }
+        let all: f32 = (0..500).flat_map(|t| strips(1.0, t)).map(|(_, h, _)| h).sum();
+        assert!((0.05..0.3).contains(&(all / 500.0)), "{all}");
     }
 
     #[test]

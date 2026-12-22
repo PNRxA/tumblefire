@@ -1,20 +1,96 @@
-//! Lettering that belongs to the place: notices on large blocks, and tags on the wall behind.
+//! Lettering that belongs to the place: notices on large blocks. Tags are in [`super::dressing`].
 //! Decoration, all of it, and out of the way of whatever is going on.
 
 use super::brush::*;
 use super::layers::Layer;
 use super::terrain::Terrain;
-use crate::style::colors::{INK, PAPER};
+use crate::style::colors::PAPER;
 use crate::style::fonts::{Fonts, Type, measure};
 use std::f32::consts::PI;
 use tumblefire_core::protocol::Theme;
 
-const NOTICES: [&str; 6] =
-    ["POST NO BILLS", "NO TUMBLING", "WET PAINT", "CONDEMNED", "MIND THE GAP", "NO REFUNDS"];
-const TAGS: [&str; 5] = ["wobble", "no grip", "TMBL", "splat", "roll"];
+/// What the management wants to be known, wherever that is.
+fn words(theme: Theme) -> [&'static str; 6] {
+    match theme {
+        Theme::Dusk => {
+            ["POST NO BILLS", "MIND THE GAP", "NO TUMBLING", "NO REFUNDS", "WET PAINT", "CONDEMNED"]
+        }
+        Theme::Foundry => [
+            "HOT. REALLY.",
+            "HARD HATS OFF",
+            "NO SMOKING NEAR FIRE",
+            "MIND YOUR FINGERS",
+            "BAY 13",
+            "NO TUMBLING",
+        ],
+        Theme::Glacier => [
+            "KEEP SHUT",
+            "SLIPPERY WHEN WALL",
+            "BAY 0",
+            "NO LICKING",
+            "COLD FEET EXIT",
+            "HANDLE WITH MITTENS",
+        ],
+        Theme::Meadow => [
+            "KEEP OFF THE GRASS",
+            "NO PICNIC",
+            "WET PAINT",
+            "DO NOT FEED THE BLOBS",
+            "NO TUMBLING",
+            "FRESH AIR",
+        ],
+        Theme::Neon => [
+            "NO DANCING",
+            "GATE B, PROBABLY",
+            "LOAD ZONE",
+            "EXIT SOLD OUT",
+            "NO REFUNDS",
+            "MIND THE BASS",
+        ],
+        Theme::Desert => {
+            ["LAST GAS", "NO WATER", "BEWARE OF SAND", "NO REFUNDS", "THIS WAY OUT", "CONDEMNED"]
+        }
+        Theme::Lagoon => {
+            ["NO DIVING", "NO MOORING", "WET", "BERTH 7", "NO FISHING FOR HELP", "MIND THE EEL"]
+        }
+        Theme::Orbit => [
+            "THIS SIDE UP",
+            "NO STEP",
+            "AIR INSIDE",
+            "AIRLOCK, KNOCK FIRST",
+            "MIND THE VOID",
+            "BAY 7",
+        ],
+        Theme::Cloudtop => {
+            ["NO STEP", "NO REFUNDS", "GATE CLOSED", "MIND THE SKY", "NO PARACHUTES", "FALL HERE"]
+        }
+        Theme::Carnival => [
+            "ADMIT ONE",
+            "NO REFUNDS",
+            "YOU MUST BE THIS ROUND",
+            "DO NOT FEED CLOWNS",
+            "RING 1",
+            "STAFF ONLY",
+        ],
+        Theme::Candy => [
+            "DO NOT EAT",
+            "BRUSH TWICE",
+            "WET ICING",
+            "NO LICKING",
+            "MAY CONTAIN NUTS",
+            "NO SECONDS",
+        ],
+        Theme::Fungus => {
+            ["DO NOT EAT", "KEEP DAMP", "NOT A SALAD", "NO TUMBLING", "CONDEMNED", "SPORES ONLY"]
+        }
+        Theme::Playroom => {
+            ["THIS SIDE UP", "TIDY UP", "NOT A TOY", "NAP ZONE", "AGES 3+", "NO TUMBLING"]
+        }
+    }
+}
 
 /// On the larger platforms that never move. Call after the layer got its mesh.
-pub fn notices(layer: &Layer, terrain: &Terrain, fonts: &Fonts) {
+pub fn notices(layer: &Layer, terrain: &Terrain, theme: Theme, fonts: &Fonts) {
     let font = fonts.get(Type::Stencil);
     let arena = terrain.half;
     let mut next = (arena.x + terrain.pieces.len() as f32) as usize;
@@ -33,7 +109,7 @@ pub fn notices(layer: &Layer, terrain: &Terrain, fonts: &Fonts) {
         if tall < 34.0 {
             continue;
         }
-        let word = NOTICES[next % NOTICES.len()];
+        let word = words(theme)[next % 6];
         next += 1;
         // Only where the screen shows it.
         let (top, low) = (mid.y - half.y, (mid.y + half.y).min(arena.y));
@@ -54,17 +130,5 @@ pub fn notices(layer: &Layer, terrain: &Terrain, fonts: &Fonts) {
             continue;
         }
         layer.letters(font, word, at, rot, size, fade(rgb(PAPER), 0.8));
-    }
-}
-
-/// Two tags low on the wall behind the arena, half worn off.
-pub fn tags(layer: &Layer, theme: Theme, fonts: &Fonts) {
-    let seed = theme as u32 * 71 + 5;
-    layer.show(&Brush::default());
-    for (i, x) in [-560.0, 380.0].into_iter().enumerate() {
-        let tag = TAGS[(seed as usize + i * 2) % TAGS.len()];
-        let at = v2(x + 160.0 * hash(seed + i as u32), 250.0 + 60.0 * hash(seed + 3));
-        let tilt = -0.14 + 0.1 * i as f32;
-        layer.letters(fonts.get(Type::Wall), tag, at, tilt, 150.0, fade(rgb(INK), 0.3));
     }
 }

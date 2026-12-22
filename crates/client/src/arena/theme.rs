@@ -7,6 +7,7 @@ use tumblefire_core::protocol::{RosterEntry, Theme};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub theme: Theme,
     /// Top, middle, bottom.
     pub sky: [Color; 3],
     /// Background silhouettes, furthest first.
@@ -42,6 +43,7 @@ pub fn palette(theme: Theme) -> Palette {
 /// warm light (more red than blue) as a second ink.
 pub fn scenery(theme: Theme) -> Palette {
     let p = |c: [u32; 12]| Palette {
+        theme,
         sky: [rgb(c[0]), rgb(c[1]), rgb(c[2])],
         far: rgb(c[3]),
         mid: rgb(c[4]),

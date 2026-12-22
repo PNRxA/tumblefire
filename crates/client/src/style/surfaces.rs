@@ -58,7 +58,7 @@ impl Top {
         if self.square { 1.0 } else { (x.min(self.len - x) / 26.0).clamp(0.0, 1.0) }
     }
     /// A covering between two depths.
-    fn cover(&self, b: &mut Brush, colors: (Color, Color), depth: impl Fn(f32) -> (f32, f32)) {
+    pub fn cover(&self, b: &mut Brush, colors: (Color, Color), depth: impl Fn(f32) -> (f32, f32)) {
         let (x, step) =
             if self.short() { ((0.0, self.len), self.len) } else { ((3.0, self.len - 3.0), 9.0) };
         b.band(self.from, self.along, self.out, x, step, depth, colors);
@@ -210,6 +210,79 @@ pub fn warning_steel(b: &mut Brush, raw: &[Vector2], inner: &[Vector2], rot: f32
     // Worn down to the metal where people stand.
     for top in tops(raw, rot) {
         top.cover(b, (rgb(STEEL_LIGHT), rgb(STEEL_LIGHT)), |_| (3.0, 7.0));
+    }
+}
+
+/// A girder with bolts and with warning paint at its ends: for what moves by itself.
+pub fn girder(b: &mut Brush, raw: &[Vector2], inner: &[Vector2], rot: f32) {
+    let (mid, half) = bounds(inner);
+    let down = down(inner, rot);
+    b.poly_with(inner, |q| mix(rgb(0xb4b0a8), rgb(0x5a5654), down(q)));
+    let wide = half.x >= half.y;
+    let (long, short) = if wide { (half.x, half.y) } else { (half.y, half.x) };
+    let at = |x: f32, y: f32| mid + if wide { v2(x, y) } else { v2(y, x) };
+    let ink = rgb(INK);
+    if short > 9.0 {
+        // The web between the flanges lies deeper.
+        let web = [
+            at(-long, -short * 0.42),
+            at(long, -short * 0.42),
+            at(long, short * 0.42),
+            at(-long, short * 0.42),
+        ];
+        b.poly(&clip(&web, inner), rgb(0x4a4644));
+    }
+    let end = (long * 0.3).min(46.0);
+    for s in [-1.0, 1.0] {
+        let cap = [
+            at(s * (long - end), -short),
+            at(s * long, -short),
+            at(s * long, short),
+            at(s * (long - end), short),
+        ];
+        let cap = clip(&cap, inner);
+        b.poly(&cap, rgb(YELLOW));
+        stripes(b, &cap, 13.0, rgb(0x1c1a1b));
+        b.line(at(s * (long - end), -short), at(s * (long - end), short), 3.0, ink);
+    }
+    let n = ((long - end) / 34.0) as i32;
+    for i in -n..=n {
+        let q = at(i as f32 * 34.0, 0.0);
+        b.circle(q, 4.4, ink);
+        b.circle(q - v2(0.7, 0.7), 2.5, rgb(STEEL_LIGHT));
+    }
+    for top in tops(raw, rot) {
+        top.cover(b, (rgb(STEEL_LIGHT), rgb(STEEL_LIGHT)), |_| (3.0, 7.0));
+    }
+}
+
+/// Bars of chocolate, with a bit of their foil left.
+pub fn chocolate(b: &mut Brush, inner: &[Vector2], rot: f32, seed: u32) {
+    let (mid, half) = bounds(inner);
+    let down = down(inner, rot);
+    b.poly(inner, rgb(0x3b1f16));
+    let (nx, ny) =
+        ((half.x / 15.0).round().max(1.0) as i32, (half.y / 13.0).round().max(1.0) as i32);
+    let (w, h) = (half.x / nx as f32, half.y / ny as f32);
+    for j in 0..ny {
+        for i in 0..nx {
+            let at = mid + v2(-half.x + w * (2 * i + 1) as f32, -half.y + h * (2 * j + 1) as f32);
+            let piece = clip(&rect_points(at, v2(w - 1.5, h - 1.5)), inner);
+            b.poly_with(&piece, |q| mix(rgb(0x9a5a3a), rgb(0x6e3b27), down(q)));
+            let top = clip(&rect_points(at - v2(0.8, 0.8), v2(w * 0.6, h * 0.55)), inner);
+            b.poly_with(&top, |q| mix(rgb(0xb0704a), rgb(0x84492f), down(q)));
+        }
+    }
+    // Foil, torn off along a zigzag.
+    let foot = mid.y + half.y;
+    let n = (half.x / 7.0).ceil().max(2.0) as i32;
+    let tall = (half.y * 0.5).min(16.0);
+    for i in 0..n {
+        let x = |k: i32| mid.x - half.x + 2.0 * half.x * k as f32 / n as f32;
+        let y = |k: i32| foot - tall * (0.45 + 0.55 * hash(seed * 5 + k as u32));
+        let bit = [v2(x(i), y(i)), v2(x(i + 1), y(i + 1)), v2(x(i + 1), foot), v2(x(i), foot)];
+        let c = if i % 2 == 0 { rgb(0xd8d4ca) } else { rgb(0xb4b0a8) };
+        b.poly(&clip(&bit, inner), c);
     }
 }
 

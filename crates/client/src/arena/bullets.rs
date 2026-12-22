@@ -112,17 +112,44 @@ impl Bullets {
 
     pub fn paint_trails(&self, b: &mut Brush, glow: &mut Brush) {
         for t in self.trails.values() {
+            let has = |f| t.kind.contains(f);
+            // How each kind disturbs the air: how wide, how far it swerves, and where it is broken.
+            let slim = has(BulletFlags::PIERCING) || has(BulletFlags::GHOST);
+            let wide = if slim {
+                0.7
+            } else if has(BulletFlags::HEAVY) || has(BulletFlags::EXPLOSIVE) {
+                1.25
+            } else {
+                1.0
+            };
+            let swerve = if has(BulletFlags::SHOCK) {
+                0.9
+            } else if has(BulletFlags::WOBBLY) || has(BulletFlags::HOMING) {
+                0.35
+            } else {
+                0.0
+            };
+            let broken = has(BulletFlags::GHOST) || has(BulletFlags::BOUNCY);
+            let n = t.points.len();
             let strip = |width: f32, alpha: f32, color: Color| -> Vec<_> {
-                t.points
-                    .iter()
-                    .map(|&(p, at)| {
+                (0..n)
+                    .map(|i| {
+                        let (p, at) = t.points[i];
                         let k = 1.0 - (self.time - at) / TRAIL_SECONDS;
-                        (p, t.width * width * k.max(0.05), fade(color, alpha * k))
+                        let way = t.points[(i + 1).min(n - 1)].0 - t.points[i.saturating_sub(1)].0;
+                        let side = v2(-way.y, way.x).normalized_or_zero();
+                        // Fixed in the air, so that it does not wriggle along with the bullet.
+                        let phase = (at * 173.0).sin();
+                        let gap = if broken && (at * 31.0).fract() < 0.4 { 0.0 } else { 1.0 };
+                        let p = p + side * (t.width * swerve * phase * (1.0 - k));
+                        (p, t.width * wide * width * k.max(0.05), fade(color, alpha * k * gap))
                     })
                     .collect()
             };
-            b.ribbon(&strip(1.5, 0.75, t.color));
-            glow.ribbon(&strip(2.6, 0.5, t.color));
+            b.ribbon(&strip(1.9, 0.4, rgb(INK)));
+            b.ribbon(&strip(1.4, 0.95, t.color));
+            b.ribbon(&strip(0.5, 0.9, rgb(PAPER_WHITE)));
+            glow.ribbon(&strip(2.6, 0.28, t.color));
         }
     }
 
@@ -169,7 +196,7 @@ fn body(
         let stuck = vel.length() < 5.0;
         let beat = 0.5 + 0.5 * (t * if stuck { 34.0 } else { 12.0 }).sin();
         let r = r * if stuck { 1.5 + 0.25 * beat } else { 1.25 };
-        for (grow, c) in [(3.0, darker(color, 0.55)), (0.0, color)] {
+        for (grow, c) in [(3.0, ink), (0.0, color)] {
             for i in 0..5 {
                 let a = i as f32 * TAU / 5.0 + 0.4;
                 b.circle(at + dir(a) * r * 0.55, r * 0.6 + grow, c);
@@ -180,7 +207,7 @@ fn body(
     } else if has(BulletFlags::BOOMERANG) {
         let spin = t * 22.0;
         let arm = |a: f32, grow: f32| (at + dir(spin + a) * r * 2.3, r * 1.1 + grow);
-        for (grow, c) in [(5.0, darker(color, 0.6)), (0.0, lighter(color, 0.25))] {
+        for (grow, c) in [(5.0, ink), (0.0, lighter(color, 0.25))] {
             for a in [0.0, 1.9] {
                 let (tip, width) = arm(a, grow);
                 b.taper(at, tip, width * 1.25, width, c);
@@ -191,7 +218,7 @@ fn body(
         // cartoon bomb with a blinking fuse
         let r = r * 1.25;
         let blink = 0.5 + 0.5 * (t * 26.0).sin();
-        b.circle(at, r + 3.0, darker(color, 0.55));
+        b.circle(at, r + 3.0, ink);
         b.circle(at, r, mix(ink, color, 0.15 + 0.5 * blink));
         b.circle(at - v2(0.3, 0.35) * r, r * 0.28, fade(Color::WHITE, 0.8));
         let fuse = xf.p(v2(-r * 1.4, 0.0));
@@ -200,7 +227,7 @@ fn body(
         b.circle(fuse, 3.0, Color::WHITE);
     } else if has(BulletFlags::WELL) {
         // a hole with a rim
-        b.circle(at, r * 1.3 + 3.0, darker(color, 0.5));
+        b.circle(at, r * 1.3 + 3.0, ink);
         b.circle(at, r * 1.3, lighter(color, 0.35));
         b.circle(at, r * 0.95, rgb(0x120a1f));
         for i in 0..2 {
@@ -210,7 +237,7 @@ fn body(
     } else if has(BulletFlags::SWAP) {
         // two halves chasing each other
         let a = t * 12.0;
-        b.circle(at, r * 1.2 + 3.0, darker(color, 0.6));
+        b.circle(at, r * 1.2 + 3.0, ink);
         b.circle(at, r * 1.2, color);
         b.arc(at, r * 0.6, r * 1.2, a, a + PI, owner);
         for s in [0.0, PI] {
@@ -227,7 +254,7 @@ fn body(
         }
     } else if has(BulletFlags::TETHER) {
         // the sticky end of a tongue
-        b.circle(at, r * 1.5 + 3.0, rgb(0x8a2748));
+        b.circle(at, r * 1.5 + 3.0, ink);
         b.circle(at, r * 1.5, color);
         b.circle(xf.p(v2(r * 0.3, -r * 0.4)), r * 0.45, lighter(color, 0.7));
     } else if has(BulletFlags::GHOST) {
@@ -243,7 +270,7 @@ fn body(
             }
             pts.iter().map(|&p| xf.p(p)).collect()
         };
-        b.star(at, &sheet(3.0), fade(darker(color, 0.6), 0.8), fade(darker(color, 0.6), 0.3));
+        b.star(at, &sheet(3.0), fade(ink, 0.9), fade(ink, 0.5));
         b.star(at, &sheet(0.0), fade(Color::WHITE, 0.9), fade(mix(color, owner, 0.4), 0.55));
         for y in [-0.45, 0.45] {
             b.circle(xf.p(v2(r * 0.35, y * r)), r * 0.28, ink);
@@ -252,7 +279,7 @@ fn body(
         // dart
         let dart =
             [v2(-2.8, 0.0), v2(-0.6, -0.85), v2(2.6, 0.0), v2(-0.6, 0.85)].map(|p| xf.p(p * r));
-        b.poly(&inset(&dart, -3.0), darker(color, 0.6));
+        b.poly(&inset(&dart, -3.0), ink);
         b.poly(&dart, color);
         b.poly(&[v2(-1.6, 0.0), v2(-0.3, -0.35), v2(1.6, 0.0)].map(|p| xf.p(p * r)), Color::WHITE);
     } else if has(BulletFlags::HOMING) {
@@ -260,18 +287,15 @@ fn body(
         for s in [-1.0, 1.0] {
             let fin =
                 [v2(-0.4, 0.4 * s), v2(-1.9, 1.7 * s), v2(-1.5, 0.2 * s)].map(|p| xf.p(p * r));
-            b.poly(&inset(&fin, -2.5), darker(color, 0.6));
+            b.poly(&inset(&fin, -2.5), ink);
             b.poly(&fin, lighter(color, 0.3));
         }
-        b.line(xf.p(v2(-r, 0.0)), xf.p(v2(r, 0.0)), r * 2.0 + 5.0, darker(color, 0.6));
+        b.line(xf.p(v2(-r, 0.0)), xf.p(v2(r, 0.0)), r * 2.0 + 5.0, ink);
         b.line(xf.p(v2(-r, 0.0)), xf.p(v2(r, 0.0)), r * 2.0, color);
         b.circle(xf.p(v2(r * 0.9, 0.0)), r * 0.55, Color::WHITE);
     } else if has(BulletFlags::ICE) {
         let shard = star_points(at, r * 1.8, r * 0.9, 4, along + PI / 2.0 + t * 3.0);
-        b.poly(
-            &star_points(at, r * 1.8 + 4.0, r * 0.9 + 3.0, 4, along + PI / 2.0 + t * 3.0),
-            darker(color, 0.55),
-        );
+        b.poly(&star_points(at, r * 1.8 + 4.0, r * 0.9 + 3.0, 4, along + PI / 2.0 + t * 3.0), ink);
         b.star(at, &shard, Color::WHITE, color);
     } else if has(BulletFlags::HEAVY) {
         b.circle(at, r + 3.0, ink);
@@ -280,7 +304,7 @@ fn body(
         b.ring(at, r, 2.0, owner);
     } else {
         // Capsule stretched by speed, hot in the middle.
-        b.line(xf.p(-half), xf.p(half), r * 2.0 + 5.0, darker(color, 0.5));
+        b.line(xf.p(-half), xf.p(half), r * 2.0 + 5.0, ink);
         b.line(xf.p(-half), xf.p(half), r * 2.0, lighter(color, 0.25));
         b.line(xf.p(-half * 0.4), xf.p(half), r * 1.05, lighter(color, 0.85));
     }

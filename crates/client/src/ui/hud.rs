@@ -38,6 +38,9 @@ fn slot_rect(index: usize, n: usize) -> Rect2 {
     rect(left + index as f32 * (w + gap), 14.0, w, 62.0)
 }
 
+/// Height of all that belongs to it, cards included.
+const STRIP: f32 = 124.0;
+
 /// Where a player's cards are in the strip: the destination of cards that were just picked.
 pub fn cards_spot(hud: &HudState, id: PlayerId) -> V2 {
     strip_slot(hud, id).map_or(v2(W / 2.0, 0.0), |(i, n)| {
@@ -61,13 +64,30 @@ pub fn build_party(ctx: &Ctx, root: &Gd<Control>) {
 }
 
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
+    let all = layer(root);
     let c = ctx.clone();
-    sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
+    sketch(ctx, &all, rect(0.0, 0.0, W, H), move |pen| {
+        let shared = c.shared.borrow();
+        let picks = |h: &HudState| h.picking_fullscreen() || h.waiting_for_picks();
+        if shared.hud.as_ref().is_some_and(|h| h.result.is_none() && picks(h)) {
+            pen.shade(0.78);
+        }
+    });
+    let (c, d) = (ctx.clone(), ctx.clone());
+    let shown = move || c.shared.borrow().hud.as_ref().is_some_and(|h| h.result.is_none());
+    still(ctx, &all, rect(0.0, 0.0, W, STRIP), shown, move |pen| {
+        if let Some(hud) = &d.shared.borrow().hud {
+            strip(pen, hud);
+        }
+    });
+    let c = ctx.clone();
+    sketch(ctx, &all, rect(0.0, 0.0, W, H), move |pen| {
         let shared = c.shared.borrow();
         if let Some(hud) = &shared.hud {
             draw(pen, &shared, hud);
         }
-    })
+    });
+    all
 }
 
 fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
@@ -81,10 +101,6 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
     }
     let choosing = hud.picking_fullscreen();
     let waiting = hud.waiting_for_picks();
-    if choosing || waiting {
-        pen.shade(0.78);
-    }
-    strip(pen, hud);
     if !waiting && !choosing {
         reveals(pen, hud);
         kill_feed(pen, hud);

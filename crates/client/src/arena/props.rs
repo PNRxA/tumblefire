@@ -1,8 +1,11 @@
 //! Dynamic props and the joints between them.
 
 use super::brush::*;
+use super::layers::Flock;
 use super::terrain::shade;
 use super::theme::*;
+use crate::style::colors::{PAPER, RUST, TAPE, YELLOW};
+use crate::style::ink::doodle;
 use crate::view::{Frame, PropView, View};
 use godot::builtin::{Color, Vector2};
 use std::collections::BTreeMap;
@@ -17,15 +20,15 @@ const SHADOW: Vector2 = v2(8.0, 11.0);
 pub fn material(def: &PropDef) -> [Color; 2] {
     let c = |light, dark| [rgb(light), rgb(dark)];
     match (def.kind, def.material) {
-        (PropKind::ExplosiveBarrel, _) => c(0xe2473d, 0xa52a2c),
-        (PropKind::Barrel, Material::Metal) => c(0x7f93b8, 0x55658a),
-        (PropKind::Spinner, Material::Metal) => c(0xf2b632, 0xb97f1c),
+        (PropKind::ExplosiveBarrel, _) => c(0xe8382e, 0x9c2320),
+        (PropKind::Barrel, Material::Metal) => c(0x5f86a8, 0x3c5a78),
+        (PropKind::Spinner, Material::Metal) => c(YELLOW, 0xb97f1c),
         (_, Material::Wood) => c(WOOD, 0x9a6538),
-        (_, Material::Metal) => c(STEEL, 0x6d7890),
+        (_, Material::Metal) => c(STEEL, 0x6c6761),
         (_, Material::Stone) => c(0x9c9088, 0x6d625e),
         (_, Material::Glass) => c(0xc9f1fb, 0x86c8de),
         (_, Material::Ice) => c(0xb9e9fb, 0x6bb2da),
-        (_, Material::Rubber) => c(0xff7dbd, 0xb8478a),
+        (_, Material::Rubber) => c(0x4a4648, 0x2a2729),
     }
 }
 
@@ -87,11 +90,13 @@ impl Props {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
         view: &View,
         frame: &Frame,
         shadow: &mut Brush,
+        flock: &mut Flock,
         b: &mut Brush,
         glow: &mut Brush,
         t: f32,
@@ -114,12 +119,21 @@ impl Props {
                 tint = (rgb(DANGER), (0.25 + 0.6 * beat).max(tint.1));
                 glow.glow(xf.origin(), 110.0, fade(rgb(FIRE), 0.35 + 0.5 * beat));
             }
-            b.append_tinted(&s.mesh, xf, tint.0, tint.1);
+            // In steps, as every new look has to be uploaded.
+            let step = (tint.1 * 6.0).round();
+            let look = s.stage as u32 + 4 * (step as u32) + 64 * s.fuse.is_some() as u32;
+            flock.show(p.state.id as u32, look, &xf, |layer| {
+                let mut mesh = Brush::default();
+                mesh.append_tinted(&s.mesh, Xf::IDENTITY, tint.0, step / 6.0);
+                mesh.wear(0);
+                layer.show(&mesh);
+            });
             if s.fuse.is_some() {
                 let top = s.outline.iter().map(|&q| xf.p(q).y).fold(f32::MAX, f32::min);
                 let (foot, tip) = (v2(xf.origin().x, top), v2(xf.origin().x + 7.0, top - 17.0));
                 b.line(foot, tip, 7.0, rgb(INK));
-                b.line(foot, tip, 3.5, rgb(0xe8d9b0));
+                b.line(foot, tip, 3.5, rgb(PAPER));
+                b.star(tip, &star_points(tip, 18.0, 9.0, 5, t * 20.0), rgb(INK), rgb(INK));
                 b.star(tip, &star_points(tip, 13.0, 5.0, 5, t * 20.0), Color::WHITE, rgb(0xffb03a));
             }
         }
@@ -207,9 +221,10 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let q = mid + v2(sx * (half.x - w - 1.0), sy * (half.y - w - 1.0));
                 if distance_to(&inner, q).0 < -3.0 {
-                    b.circle(q, 2.6, darker(dark, 0.35));
+                    b.circle(q, 2.6, line);
                 }
             }
+            crate_mark(&mut b, mid, half, w, seed);
         }
         (Plank, Wood) => {
             b.poly(&hull, line);
@@ -234,7 +249,20 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 b.poly(&clip(&grain, &inner), fade(dark, 0.75));
             }
             for s in [-1.0, 1.0] {
-                b.circle(mid + u * s * (long - 12.0), (short * 0.3).min(3.2), darker(dark, 0.4));
+                for k in [12.0, 24.0] {
+                    b.circle(mid + u * s * (long - k), (short * 0.3).min(3.2), line);
+                }
+            }
+            // A bite out of the edge, and a stripe of paint that has nothing to do with anything.
+            if long > 60.0 {
+                let x = (hash(seed + 5) - 0.5) * long;
+                let edge = if hash(seed + 6) > 0.5 { 1.0 } else { -1.0 };
+                let p = |a: f32, h: f32| mid + u * (x + a) + side * (h * edge);
+                b.poly(&clip(&[p(-9.0, short), p(-3.0, short * 0.45), p(8.0, short)], &hull), line);
+                let x = x - long * 0.45;
+                let p = |a: f32, h: f32| mid + u * (x + a) + side * h;
+                let band = [p(0.0, -short), p(14.0, -short), p(18.0, short), p(4.0, short)];
+                b.poly(&clip(&band, &inner), rgb(0xe8e0cf));
             }
         }
         (Barrel | ExplosiveBarrel, _) => {
@@ -254,7 +282,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                     [mid - w - h, mid + w - h, mid + w + h, mid - w + h]
                 };
                 let band = clip(&band, &inner);
-                b.poly(&band, rgb(0xffcf3f));
+                b.poly(&band, rgb(YELLOW));
                 let across = if ball { v2(1.0, 0.0) } else { side };
                 let lean = if ball { v2(0.0, 1.0) } else { u };
                 let reach = if ball { half.x } else { short };
@@ -271,7 +299,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 let s = (short * 0.62).clamp(8.0, 17.0);
                 let (c, xf) = (mid, Xf::at(mid));
                 b.circle(c, s + 3.0, rgb(INK));
-                b.circle(c, s, rgb(0xfff3d0));
+                b.circle(c, s, rgb(PAPER));
                 let flame = [
                     v2(0.0, -0.8),
                     v2(0.42, -0.1),
@@ -280,10 +308,13 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                     v2(-0.4, 0.4),
                     v2(-0.3, -0.2),
                 ];
-                b.poly(&xf.scale(s, s).all(&flame), rgb(0xe2473d));
-                b.oval(&xf, v2(0.0, s * 0.3), v2(s * 0.18, s * 0.26), rgb(0xffcf3f));
+                b.poly(&xf.scale(s, s).all(&flame), rgb(DANGER));
+                b.oval(&xf, v2(0.0, s * 0.3), v2(s * 0.18, s * 0.26), rgb(YELLOW));
             }
-            let rib = darker(dark, 0.15);
+            if def.kind == PropKind::Barrel {
+                rust(&mut b, &inner, seed);
+            }
+            let rib = line;
             if ball {
                 b.ring(mid, half.x * 0.78, 3.0, rib);
             } else {
@@ -296,8 +327,8 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                         q - side * short + u * 2.2,
                     ];
                     b.poly(&clip(&bar, &inner), rib);
-                    let bar = bar.map(|p| p - u * 2.6);
-                    b.poly(&clip(&bar, &inner), fade(Color::WHITE, 0.2));
+                    let bar = bar.map(|p| p - u * 3.2);
+                    b.poly(&clip(&bar, &inner), fade(Color::WHITE, 0.4));
                 }
             }
         }
@@ -310,19 +341,28 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 clip(&[p - w, q - w, q + w, p + w], &inner)
             };
             for s in [-1.0, 1.0] {
-                b.poly(&beam(s * long * 0.24, s * long, short), rgb(0xf3e3c3));
-                b.poly(&beam(s * long * 0.8, s * long * 0.92, short), rgb(0xe2675a));
+                b.poly(&beam(s * long * 0.24, s * long, short), rgb(0xd9cdb2));
+                b.poly(&beam(s * long * 0.8, s * long * 0.92, short), rgb(DANGER));
                 let slats = ((long * 0.76) / 24.0) as i32;
                 for i in 0..=slats {
                     let x = long * (0.24 + 0.76 * i as f32 / slats.max(1) as f32);
                     b.poly(&beam(s * (x - 1.6), s * (x + 1.6), short), fade(dark, 0.8));
                 }
             }
-            b.poly(&beam(-long, long, 3.4), dark);
+            // Holes in the cloth, and a patch.
+            for i in 0..4u32 {
+                let x =
+                    long * (0.34 + 0.4 * hash(seed + i * 3)) * if i % 2 == 0 { 1.0 } else { -1.0 };
+                let y = side * (short * 0.55 * if i < 2 { 1.0 } else { -1.0 });
+                let r = (short * 0.26).min(6.0) * (0.7 + 0.6 * hash(seed + i));
+                b.poly(&star_points(mid + u * x + y, r, r * 0.6, 5, i as f32), line);
+            }
+            b.poly(&beam(-long, long, 4.4), line);
+            b.poly(&beam(-long, long, 2.4), light);
         }
         (Spinner, _) => {
             b.poly(&hull, line);
-            b.poly(&inner, rgb(0x6d7890));
+            b.poly(&inner, rgb(0x6c6761));
             let shine = [
                 mid - u * long - side * short,
                 mid + u * long - side * short,
@@ -359,24 +399,36 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
         (Boulder, Stone) => {
             b.poly(&hull, line);
             b.poly(&inner, light);
-            // shaded side and craters
+            // A lump of somebody's house: broken faces, dots come from the shader, and rods.
             let away = mid + v2(half.x * 0.28, half.y * 0.32);
-            b.poly(&clip_half(&inner, away, v2(-0.6, -0.8)), dark);
+            b.poly(&clip_half(&inner, away, v2(-0.6, -0.8)), rgb(0x55504e));
             b.poly(
-                &clip_half(&inner, mid - v2(half.x, half.y) * 0.5, v2(0.6, 0.8)),
-                lighter(light, 0.18),
+                &clip_half(&inner, mid - v2(half.x, half.y) * 0.45, v2(0.6, 0.8)),
+                rgb(0xc9c5bb),
             );
-            for i in 0..5 {
-                let q = mid + dir(hash(seed + i) * TAU) * (long * (0.2 + 0.5 * hash(seed + i * 5)));
-                let r = long * (0.07 + 0.1 * hash(seed + i * 9));
-                b.circle(q, r, darker(dark, 0.12));
-                b.circle(q + v2(1.5, 2.0), r * 0.75, mix(light, dark, 0.5));
+            let ridge = [
+                mid + v2(-0.42, -0.62) * half.x.min(half.y),
+                mid + v2(0.06, -0.12) * half.x.min(half.y),
+                mid + v2(0.62, -0.3) * half.x.min(half.y),
+            ];
+            b.polyline(&ridge, 3.0, line);
+            b.line(ridge[1], mid + v2(-0.08, 0.66) * half.x.min(half.y), 3.0, line);
+            for i in 0..3 {
+                let a = 0.9 + i as f32 * 2.1 + hash(seed + i) * 0.6;
+                let foot = mid + dir(a) * (half.x.min(half.y) * 0.66);
+                let tip = mid + dir(a) * (half.x.min(half.y) * 0.9);
+                b.line(foot, tip, 8.0, line);
+                b.line(foot, tip, 4.0, rgb(RUST));
+            }
+            for i in 0..4 {
+                let q =
+                    mid + dir(hash(seed + i) * TAU) * (long * (0.25 + 0.4 * hash(seed + i * 5)));
+                b.circle(q, 1.5 + long * 0.05 * hash(seed + i * 9), line);
             }
         }
         (_, stuff) => {
             let clear = stuff == Glass;
-            let rim = if clear { rgb(0x2f6f88) } else { line };
-            b.poly(&hull, if clear { fade(rim, 0.9) } else { rim });
+            b.poly(&hull, line);
             let ball = matches!(def.shape, Shape::Ball { .. });
             let down = |p: Vector2| ((p - mid).dot(v2(0.3, 0.95)) / half.y.max(1.0)) * 0.5 + 0.5;
             b.poly_with(&inner, |p| mix(light, dark, down(p)));
@@ -398,20 +450,34 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                         ];
                         b.poly(&clip(&bar.map(|p| p + mid), &inner), fade(Color::WHITE, 0.5));
                     }
+                    if clear && stage > 0 {
+                        // That will hold.
+                        for s in [-1.0, 1.0] {
+                            let d = v2(half.x, half.y * s) * 0.55;
+                            let n = v2(-d.y, d.x).normalized_or_zero() * 5.0;
+                            let tape = [mid - d - n, mid + d - n, mid + d + n, mid - d + n];
+                            b.poly(&clip(&tape, &inner), fade(rgb(TAPE), 0.9));
+                        }
+                    }
                 }
                 Rubber if ball => {
-                    // beach ball
-                    let r = half.x - LINE;
-                    for i in 0..3 {
-                        let a = i as f32 * TAU / 3.0;
-                        let wedge: Vec<_> =
-                            (0..=8).map(|k| mid + dir(a + k as f32 * PI / 24.0) * r).collect();
-                        let mut wedge = wedge;
-                        wedge.push(mid);
-                        b.poly(&wedge, rgb(0xfff3d6));
+                    // A tyre. Its tread is what bounces, and a painted line shows how it rolls.
+                    let r = half.x;
+                    let n = (r * 0.42).round().max(8.0) as i32;
+                    for i in 0..n {
+                        let d = dir(i as f32 * TAU / n as f32);
+                        b.line(mid + d * (r - 1.0), mid + d * (r * 0.84), 4.0, line);
                     }
-                    b.circle(mid, r * 0.22, dark);
-                    b.arc(mid, r * 0.76, r * 0.14, PI * 1.05, PI * 1.45, fade(Color::WHITE, 0.8));
+                    b.ring(mid, r * 0.74, 3.0, rgb(0x8d8883));
+                    b.arc(mid, r * 0.74, r * 0.09, 0.3, 1.5, rgb(PAPER));
+                    b.arc(mid, r * 0.74, r * 0.09, 3.4, 4.7, rgb(PAPER));
+                    b.circle(mid, r * 0.52, line);
+                    b.circle(mid, r * 0.46, rgb(0xb9b5ac));
+                    for i in 0..5 {
+                        let d = dir(i as f32 * TAU / 5.0);
+                        b.circle(mid + d * r * 0.28, r * 0.085, line);
+                    }
+                    b.circle(mid, r * 0.12, line);
                 }
                 Metal if ball => {
                     b.ring(mid, half.x * 0.62, 3.0, fade(dark, 0.9));
@@ -432,13 +498,17 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                     );
                 }
                 _ => {
-                    // framed panel with bolts
-                    b.poly(&inset(&inner, short * 0.26), darker(dark, 0.08));
-                    b.poly(&inset(&inner, short * 0.26 + 2.5), mix(light, dark, 0.45));
+                    // framed panel with bolts, and a sheet that has begun to rust
+                    b.poly(&inset(&inner, short * 0.24), line);
+                    let panel = inset(&inner, short * 0.24 + 3.0);
+                    b.poly(&panel, mix(light, dark, 0.45));
+                    if panel.len() > 2 && stuff == Metal {
+                        rust(&mut b, &panel, seed);
+                    }
                     for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                         let q = mid + v2(sx * (half.x - 10.0), sy * (half.y - 10.0));
                         if distance_to(&inner, q).0 < -3.0 {
-                            b.circle(q, 2.6, darker(dark, 0.4));
+                            b.circle(q, 2.8, line);
                         }
                     }
                 }
@@ -449,7 +519,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
     // Damage: cracks from the edges inwards, then bites taken out.
     if stage > 0 {
         let brittle = matches!(def.material, Material::Glass | Material::Ice);
-        let crack = if brittle { fade(Color::WHITE, 0.9) } else { darker(dark, 0.6) };
+        let crack = if brittle { Color::WHITE } else { line };
         for i in 0..stage as u32 * 2 {
             let k = seed * 31 + i * 13;
             let a = hash(k) * TAU;
@@ -477,6 +547,47 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
     b
 }
 
+/// What crates are stencilled with; none of it helps.
+fn crate_mark(b: &mut Brush, mid: Vector2, half: Vector2, frame: f32, seed: u32) {
+    let r = (half.x.min(half.y) - frame * 2.0) * 0.72;
+    if r < 8.0 {
+        return;
+    }
+    let ink = fade(rgb(INK), 0.82);
+    match seed % 4 {
+        // This way up, whichever way that is by now.
+        0 => {
+            for x in [-0.45, 0.45] {
+                let at = |dx: f32, y: f32| mid + v2(x + dx, y) * r;
+                b.line(at(0.0, 0.6), at(0.0, -0.3), r * 0.2, ink);
+                b.poly(&[at(-0.36, -0.2), at(0.0, -0.8), at(0.36, -0.2)], ink);
+            }
+            b.line(mid + v2(-0.9, 0.9) * r, mid + v2(0.9, 0.9) * r, r * 0.18, ink);
+        }
+        // Somebody disagreed with the contents.
+        1 => doodle(b, mid, r * 0.72, 0.0, rgb(DANGER), seed),
+        2 => doodle(b, mid, r * 0.62, 5.0, ink, seed),
+        _ => {}
+    }
+}
+
+/// Patches of rust with a paler rim, inside `area`.
+fn rust(b: &mut Brush, area: &[Vector2], seed: u32) {
+    let (mid, half) = bounds(area);
+    for i in 0..3u32 {
+        let r = |k: u32| hash(seed.wrapping_mul(29).wrapping_add(i * 11 + k));
+        let at = mid + v2((r(0) * 2.0 - 1.0) * half.x, (r(1) * 2.0 - 1.0) * half.y);
+        let size = half.x.min(half.y) * (0.22 + 0.3 * r(2));
+        for (k, c) in [(1.0, 0x9a4a22), (0.62, 0x5e2d17)] {
+            // Convex, as it gets clipped.
+            let patch: Vec<_> = (0..7)
+                .map(|j| at + dir(j as f32 * TAU / 7.0) * size * k * (0.9 + 0.1 * r(j + 3)))
+                .collect();
+            b.poly(&clip(&patch, area), rgb(c));
+        }
+    }
+}
+
 fn joints(view: &View, frame: &Frame, b: &mut Brush) {
     let (ink, steel) = (rgb(INK), rgb(STEEL));
     let locate = |body: BodyRef, local: Vec2| match body {
@@ -500,12 +611,12 @@ fn joints(view: &View, frame: &Frame, b: &mut Brush) {
             JointKind::Hinge { motor: Some(_), .. } => {
                 // hub with bolts that turn
                 b.circle(a, 23.0, ink);
-                b.circle(a, 19.0, rgb(0x5a6478));
+                b.circle(a, 19.0, rgb(0x6c6761));
                 b.arc(a, 15.0, 4.0, PI, PI * 1.6, fade(Color::WHITE, 0.35));
                 for i in 0..5 {
                     b.circle(a + dir(rot + i as f32 * TAU / 5.0) * 12.0, 2.8, ink);
                 }
-                b.circle(a, 6.0, rgb(0xf2b632));
+                b.circle(a, 6.0, rgb(YELLOW));
             }
             // A weld in the middle of a windmill would cover its hub.
             JointKind::Weld if is(j.b, PropKind::Spinner) => {}
@@ -514,19 +625,19 @@ fn joints(view: &View, frame: &Frame, b: &mut Brush) {
             // between the planks of a bridge
             JointKind::Hinge { .. } if j.a != BodyRef::World => {
                 b.circle(a, 7.0, ink);
-                b.circle(a, 4.0, rgb(0xe0c48f));
+                b.circle(a, 4.0, steel);
             }
             JointKind::Hinge { .. } => {
                 b.circle(a, 11.0, ink);
                 b.circle(a, 7.5, steel);
                 let slot = dir(rot + 0.6) * 5.0;
-                b.line(a - slot, a + slot, 2.6, rgb(0x4a5166));
+                b.line(a - slot, a + slot, 2.6, ink);
             }
             JointKind::Weld => {
                 let xf = Xf::new((a + z) * 0.5, rot);
                 b.poly(&xf.all(&rect_points(v2(0.0, 0.0), v2(10.0, 10.0))), ink);
-                b.poly(&xf.all(&rect_points(v2(0.0, 0.0), v2(7.0, 7.0))), rgb(0x6d7890));
-                b.circle(xf.origin(), 3.0, steel);
+                b.poly(&xf.all(&rect_points(v2(0.0, 0.0), v2(7.0, 7.0))), rgb(0x8f8a83));
+                b.circle(xf.origin(), 3.0, ink);
             }
         }
         if matches!(j.kind, JointKind::Rope { .. }) {
@@ -553,6 +664,6 @@ fn rope(b: &mut Brush, a: Vector2, z: Vector2, length: f32) {
     let pts: Vec<_> = (0..=n).map(at).collect();
     b.polyline(&pts, 10.0, rgb(INK));
     for (i, w) in pts.windows(2).enumerate() {
-        b.line(w[0], w[1], 5.5, if i % 2 == 0 { rgb(0xe0c48f) } else { rgb(0xb58f58) });
+        b.line(w[0], w[1], 5.5, if i % 2 == 0 { rgb(0xd8c79a) } else { rgb(0x8f7448) });
     }
 }

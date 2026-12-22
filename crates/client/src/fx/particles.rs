@@ -40,6 +40,10 @@ pub enum Kind {
     Heart,
     /// The musical kind.
     Note,
+    /// A jagged flash out of a comic strip, longer in the direction of `rot`.
+    Flash,
+    /// Lightning from `pos`, as long as its first size, in the direction of `rot`.
+    Bolt,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +119,7 @@ impl Particle {
         match self.kind {
             Kind::Ring | Kind::GlowRing => true,
             Kind::Dot => r > 9.0,
+            Kind::Flash => r > 40.0,
             Kind::Smoke => r > 30.0,
             _ => false,
         }
@@ -124,6 +129,51 @@ impl Particle {
         let t = (self.age / self.life).clamp(0.0, 1.0);
         let r = self.size.0 + (self.size.1 - self.size.0) * t;
         (t, r, mix(self.color.0, self.color.1, t))
+    }
+
+    fn draw_flash(&self, b: &mut Brush) {
+        let (t, r, c) = self.now();
+        let r = r * (1.0 - t * t * 0.6);
+        let seed = self.seed();
+        let xf = Xf::new(self.pos, self.rot);
+        let spikes = |k: f32, grow: f32| -> Vec<Vector2> {
+            (0..18u32)
+                .map(|i| {
+                    let a = i as f32 * TAU / 18.0;
+                    // Long ahead, short behind.
+                    let ahead = 0.62 + 0.38 * a.cos();
+                    let reach = if i % 2 == 0 { 0.75 + 0.5 * hash(seed + i) } else { 0.42 };
+                    xf.p(dir(a) * (r * k * reach * ahead + grow) + v2(r * 0.16, 0.0))
+                })
+                .collect()
+        };
+        let hub = xf.p(v2(r * 0.16, 0.0));
+        for (k, grow, c) in
+            [(1.0, 3.5, rgb(INK)), (1.0, 0.0, Color { a: 1.0, ..c }), (0.6, 0.0, rgb(0xfff6df))]
+        {
+            b.star(hub, &spikes(k, grow), c, c);
+        }
+    }
+
+    fn draw_bolt(&self, b: &mut Brush, glow: &mut Brush) {
+        let (t, _, c) = self.now();
+        let long = self.size.0;
+        // Strikes three times on its way out.
+        let take = self.seed().wrapping_add((t * 3.0) as u32 * 57);
+        let xf = Xf::new(self.pos, self.rot);
+        let n = (long / 26.0).ceil().clamp(2.0, 16.0) as u32;
+        let path: Vec<_> = (0..=n)
+            .map(|i| {
+                let k = i as f32 / n as f32;
+                let side = if i == 0 || i == n { 0.0 } else { hash(take + i) * 2.0 - 1.0 };
+                xf.p(v2(long * k, side * (long * 0.12).min(20.0)))
+            })
+            .collect();
+        let w = 6.5 * (1.0 - t * t);
+        glow.polyline(&path, w * 5.0, fade(c, 0.35 * (1.0 - t)));
+        b.polyline(&path, w + 6.0, rgb(INK));
+        b.polyline(&path, w + 1.0, Color { a: 1.0, ..c });
+        b.polyline(&path, w * 0.4, Color::WHITE);
     }
 
     /// Out of a comic strip: opaque, with an outline of ink. Goes behind the players.
@@ -150,15 +200,27 @@ impl Particle {
                 }
             }
             Kind::Ring | Kind::GlowRing => {
+                // Strokes of a brush that fly apart, not a closed line: whoever is inside stays
+                // visible.
                 let r = self.size.0 + (self.size.1 - self.size.0) * (1.0 - (1.0 - t) * (1.0 - t));
-                let width = (self.size.1 * 0.13).clamp(2.0, 9.0) * (1.0 - t * t);
-                if width > 1.2 {
-                    let n = ((r / 9.0) as usize).clamp(9, 26);
-                    let burst = star_points(self.pos, r * 1.06, r * 0.9, n, turn);
-                    b.stroke(&burst, width + 4.5, ink, true);
-                    b.stroke(&burst, width, if self.kind == Kind::Ring { paper } else { c }, true);
+                let width = (self.size.1 * 0.11).clamp(3.0, 11.0) * (1.0 - t);
+                if width > 1.0 {
+                    let n = ((r / 11.0) as u32).clamp(6, 16);
+                    let c = if self.kind == Kind::Ring { paper } else { c };
+                    let seed = self.seed();
+                    for i in 0..n {
+                        let a = turn + (i as f32 + 0.5 * hash(seed + i)) * TAU / n as f32;
+                        let long =
+                            TAU / n as f32 * (0.3 + 0.3 * hash(seed + i + 50)) * (1.0 - t * 0.5);
+                        let (p, q) = (dir(a) * r, dir(a + long) * (r * 1.03));
+                        let (p, q) = (self.pos + p, self.pos + q);
+                        let u = (q - p).normalized_or_zero() * 2.5;
+                        b.taper(p - u, q + u, width + 5.0, 4.0, ink);
+                        b.taper(p, q, width, 1.0, c);
+                    }
                 }
             }
+            Kind::Flash => self.draw_flash(b),
             _ if r > 7.0 => {
                 let fill = if brightness(c) > 0.72 { rgb(0xffe14a) } else { c };
                 paper::burst(b, self.pos, r * 1.3, 7, turn, fill);
@@ -295,7 +357,14 @@ impl Particles {
         for p in self.pool.iter().filter(|p| p.age >= 0.0 && !p.is_large()) {
             let (t, r, c) = p.now();
             match p.kind {
-                Kind::Dot => solid.circle(p.pos, r, c),
+                Kind::Dot => {
+                    if r > 2.6 && c.a > 0.5 {
+                        solid.circle(p.pos, r + 1.8, fade(ink, c.a));
+                    }
+                    solid.circle(p.pos, r, c);
+                }
+                Kind::Flash => p.draw_flash(solid),
+                Kind::Bolt => p.draw_bolt(solid, glow),
                 Kind::Spark => {
                     let c = Color { a: 1.0, ..c };
                     let c = if brightness(c) > 0.6 { rgb(PAPER) } else { c };
@@ -307,10 +376,11 @@ impl Particles {
                     // Specks from a can.
                     let (c, r) = (fade(c, 1.1 - 1.1 * t), r * 0.6);
                     let k = |i: u32| hash(p.seed().wrapping_add(i * 11));
-                    solid.circle(p.pos, r * 0.72, fade(c, 0.6));
-                    for i in 0..9 {
-                        let at = p.pos + dir(k(i) * TAU) * (r * (0.6 + 0.65 * k(i + 20)));
-                        solid.circle(at, r * (0.05 + 0.12 * k(i + 40)), c);
+                    solid.circle(p.pos, r * 0.68, fade(c, 0.7));
+                    for i in 0..6 {
+                        let at = p.pos + dir(k(i) * TAU) * (r * (0.7 + 0.6 * k(i + 20)));
+                        let w = r * (0.08 + 0.13 * k(i + 40));
+                        solid.poly(&rect_points(at, v2(w, w)), c);
                     }
                 }
                 Kind::Shard => {
@@ -335,20 +405,27 @@ impl Particles {
                 Kind::Glow => glow.glow(p.pos, r, fade(c, 1.0 - t)),
                 Kind::Flame => {
                     let up = p.vel.try_normalized().unwrap_or(v2(0.0, -1.0));
-                    solid.taper(p.pos, p.pos + up * r * 1.6, r * 2.0, r * 0.3, c);
-                    glow.glow(p.pos, r * 3.0, fade(c, 0.35 * (1.0 - t)));
+                    // A tongue with a kink in it.
+                    let side = v2(-up.y, up.x) * (r * 0.5 * (p.age * 26.0 + p.life * 90.0).sin());
+                    let tip = p.pos + up * (r * 2.3) + side;
+                    if r > 2.0 {
+                        solid.taper(p.pos, tip + up * 3.0, r * 2.0 + 4.0, 2.5, ink);
+                    }
+                    solid.taper(p.pos, tip, r * 2.0, r * 0.2, c);
+                    solid.circle(p.pos, r * 0.5, lighter(c, 0.65));
+                    glow.glow(p.pos, r * 2.6, fade(c, 0.25 * (1.0 - t)));
                 }
                 Kind::Star => {
                     let c = fade(c, 3.0 - 3.0 * t);
                     solid.poly(
                         &star_points(p.pos, r + 2.5, r * 0.5 + 2.0, 5, p.rot),
-                        darker(c, 0.65),
+                        fade(ink, c.a),
                     );
                     solid.star(p.pos, &star_points(p.pos, r, r * 0.5, 5, p.rot), c, c);
                 }
                 Kind::Plus => {
                     let c = fade(c, 3.0 - 3.0 * t);
-                    for (grow, c) in [(2.5, darker(c, 0.6)), (0.0, c)] {
+                    for (grow, c) in [(2.5, fade(ink, c.a)), (0.0, c)] {
                         let (long, thin) = (r + grow, r * 0.38 + grow);
                         solid.poly(&rect_points(p.pos, v2(long, thin)), c);
                         solid.poly(&rect_points(p.pos, v2(thin, long)), c);
@@ -356,8 +433,9 @@ impl Particles {
                 }
                 Kind::Bubble => {
                     let c = fade(c, 3.0 - 3.0 * t);
-                    solid.circle(p.pos, r, fade(c, 0.35));
-                    solid.ring(p.pos, r, 2.0, c);
+                    solid.circle(p.pos, r, fade(c, 0.4));
+                    solid.ring(p.pos, r, 5.0, fade(ink, c.a));
+                    solid.ring(p.pos, r, 2.4, c);
                     solid.circle(p.pos + v2(-0.35, -0.35) * r, r * 0.22, lighter(c, 0.7));
                 }
                 Kind::Eye => {
@@ -386,9 +464,12 @@ impl Particles {
                     }
                 }
                 Kind::Flake => {
-                    for i in 0..3 {
-                        let arm = dir(p.rot + i as f32 * TAU / 6.0) * r;
-                        solid.line(p.pos - arm, p.pos + arm, 2.2, fade(c, 2.0 - 2.0 * t));
+                    let show = 2.0 - 2.0 * t;
+                    for (w, c) in [(6.0, ink), (2.6, c)] {
+                        for i in 0..3 {
+                            let arm = dir(p.rot + i as f32 * TAU / 6.0) * (r + w * 0.3);
+                            solid.line(p.pos - arm, p.pos + arm, w, fade(c, show));
+                        }
                     }
                 }
             }
@@ -423,7 +504,7 @@ mod tests {
         use Kind::*;
         let kinds = [
             Dot, Spark, Smoke, Shard, Goo, Ring, GlowRing, Glow, Flame, Star, Plus, Bubble, Flake,
-            Eye, Heart, Note,
+            Eye, Heart, Note, Flash, Bolt,
         ];
         ps.burst(CAPACITY * 2, |rng| {
             let at = rng.dir() * 100.0;

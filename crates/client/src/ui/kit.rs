@@ -23,7 +23,9 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 mod sheets;
+mod still;
 pub use sheets::{Hold, Touch};
+pub use still::still;
 
 pub type V2 = Vector2;
 pub const fn v2(x: f32, y: f32) -> V2 {

@@ -1,6 +1,6 @@
 //! Small pictures of maps, painted by the same code as the arena itself.
 
-use super::brush::{Brush, mix, px, rgb};
+use super::brush::{Brush, Xf, fade, mix, px, rgb};
 use super::layers::{Layer, additive};
 use super::terrain::Terrain;
 use super::theme::{self, Palette};
@@ -22,15 +22,18 @@ impl Picture {
         terrain.update(0.0, &[], &[], &[], 0.0);
         let scenery = theme::scenery(map.theme);
         let [mut back, mut cast, mut ground, mut main, mut glow] = <[Brush; 5]>::default();
+        // Dots are too small to see in a picture of this size: flat tints instead.
+        let (mut tint, mut wash) = <(Brush, Brush)>::default();
         backdrop::paint_far(&mut back, map.theme, &scenery);
         backdrop::paint_moving(&mut back, map.theme, &scenery, 0.0);
         backdrop::paint_near(&mut back, map.theme, &scenery);
         print(&mut back, &colors::site(map.theme), &scenery);
-        elements::paint_zones(&mut cast, &mut glow, map, 0.0, 0.0);
-        elements::paint_fields(&mut cast, &mut glow, map, 0.0, 0.0);
+        elements::paint_zones(&mut cast, &mut tint, &mut glow, map, 0.0, 0.0);
+        elements::paint_fields(&mut cast, &mut tint, &mut glow, map, 0.0, 0.0);
+        cast.append(&flat(tint), Xf::IDENTITY);
         terrain.paint_hazards(&mut cast, &mut glow, 0.0);
         terrain.paint_static(&mut cast, &mut ground);
-        terrain.paint_moving(&mut cast, &mut ground, 0.0);
+        terrain.paint_moving(&mut cast, &mut ground, None, 0.0);
         elements::paint_portals(&mut main, &mut glow, map, &[], 0.0);
         terrain.paint_pads(&mut cast, &mut main, &mut glow, 9.0);
         elements::paint_plates(&mut main, &mut glow, map, &[]);
@@ -42,7 +45,8 @@ impl Picture {
         main.wear(props);
         elements::paint_cannon_fronts(&mut main, map, &fired, 0.0);
         elements::paint_beams(&mut main, &mut glow, map, 0.0, 0.0);
-        elements::paint_water(&mut main, &mut glow, map, &terrain, 0.0);
+        elements::paint_water(&mut main, &mut wash, &mut glow, map, &terrain, 0.0);
+        main.append(&flat(wash), Xf::IDENTITY);
 
         let k = width / SCREEN.x;
         let at = |scale: f32| {
@@ -65,6 +69,12 @@ impl Picture {
         }
         Self { _layers: [far, shadow, solid, near, light] }
     }
+}
+
+/// What dots look like from afar.
+fn flat(mut dots: Brush) -> Brush {
+    dots.colors.iter_mut().for_each(|c| *c = fade(*c, 0.7));
+    dots
 }
 
 /// What the shader of the billboard does to the scenery, without its details, which would be too

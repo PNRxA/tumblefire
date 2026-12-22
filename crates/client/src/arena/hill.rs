@@ -15,7 +15,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::TICK_RATE;
 use tumblefire_core::protocol::*;
 
-const NEUTRAL: u32 = 0xfff1cf;
+const NEUTRAL: u32 = colors::PAPER;
 const BOMB_FLASH: f32 = 0.45;
 
 /// How far a colour strip runs along the outline of a closed shape, for marching dashes.
@@ -57,6 +57,7 @@ pub fn paint_hill(
     blobs: &BTreeMap<PlayerId, Blob>,
     t: f32,
     back: &mut Brush,
+    dots: &mut Brush,
     main: &mut Brush,
     glow: &mut Brush,
     over: &mut Brush,
@@ -73,13 +74,14 @@ pub fn paint_hill(
     let busy = owner.is_some() || contested;
     let beat = 0.5 + 0.5 * (t * if contested { 11.0 } else { 3.0 }).sin();
 
-    // Light from the ground up.
+    // Sprayed from the ground up: dots over a thin coat.
     let area = rect_points(at, half);
-    let strong = if busy { 0.42 } else { 0.26 };
+    let strong = if busy { 0.8 } else { 0.5 };
     let top = at.y - half.y;
-    back.poly_with(&area, |p| {
+    back.poly(&area, fade(shown, if busy { 0.2 } else { 0.12 }));
+    dots.poly_with(&area, |p| {
         let up = ((p.y - top) / (2.0 * half.y)).clamp(0.0, 1.0);
-        fade(shown, 0.1 + strong * up)
+        fade(shown, 0.04 + strong * up)
     });
     if contested {
         // Warning tape across it.
@@ -95,15 +97,22 @@ pub fn paint_hill(
             ];
             let inside = clip(&stripe, &area);
             if inside.len() > 2 {
-                back.poly(&inside, fade(rgb(0xffe25e), 0.2 + 0.14 * beat));
+                back.poly(&inside, fade(rgb(colors::YELLOW), 0.34 + 0.12 * beat));
             }
             x += step;
         }
     }
     glow.glow(at + v2(0.0, half.y), half.x * 1.25, fade(shown, 0.2 + 0.12 * beat));
     let march = t * if busy { 46.0 } else { 18.0 };
-    dashes(main, &area, 30.0, march, 11.0, fade(rgb(INK), 0.75));
-    dashes(main, &area, 30.0, march, 6.0, shown);
+    dashes(main, &area, 30.0, march, 12.0, rgb(INK));
+    dashes(main, &area, 30.0, march, 6.5, shown);
+    // The corners are painted on, and stay.
+    for (i, &q) in area.iter().enumerate() {
+        let to = |p: Vector2| (p - q).normalized_or_zero() * 34.0;
+        let corner = [q + to(area[(i + 3) % 4]), q, q + to(area[(i + 1) % 4])];
+        main.polyline(&corner, 17.0, rgb(INK));
+        main.polyline(&corner, 10.0, shown);
+    }
 
     // The flag.
     let foot = at + v2(0.0, half.y);
@@ -119,8 +128,12 @@ pub fn paint_hill(
             tip + v2(6.0 + u * 78.0, 26.0 + side * (22.0 - 5.0 * u) + wave)
         })
         .collect();
-    main.poly(&inset(&cloth, -4.5), rgb(INK));
-    main.poly(&cloth, shown);
+    // Its outer end has seen a few winds.
+    let mut cloth = cloth;
+    cloth.insert(9, tip + v2(66.0, 28.0 + (t * 6.0 - 5.0).sin() * 5.0));
+    let hub = tip + v2(36.0, 26.0);
+    main.star(hub, &inset(&cloth, -4.5), rgb(INK), rgb(INK));
+    main.star(hub, &cloth, shown, shown);
     let sign = tip + v2(42.0, 26.0 + (t * 6.0 - 2.5).sin() * 2.5);
     match owner {
         Some(Side::Team(team)) => paint_emblem(main, sign, 12.0, team, rgb(INK)),
@@ -140,12 +153,12 @@ pub fn paint_hill(
     let ticks = held.iter().find(|h| h.0 == side).map_or(0, |h| h.1) as f32;
     let c = side_color(side, blobs, view);
     let bar = tip - v2(0.0, 30.0);
-    let w = 86.0;
-    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 24.0, rgb(INK));
-    over.line(bar - v2(w, 0.0), bar + v2(w, 0.0), 15.0, rgb(colors::NIGHT));
+    let w = 92.0;
+    over.rough(&rect_points(bar, v2(w + 6.0, 14.0)), 3.0, 5, rgb(INK));
+    over.poly(&rect_points(bar, v2(w, 7.5)), rgb(colors::NIGHT));
     let done = (ticks / goal).min(1.0);
     if done > 0.01 {
-        over.line(bar - v2(w, 0.0), bar + v2(w * (2.0 * done - 1.0), 0.0), 15.0, c);
+        over.poly(&rect_points(bar - v2(w * (1.0 - done), 0.0), v2(w * done, 7.5)), c);
     }
     let label = if contested {
         "CONTESTED".to_string()
@@ -200,10 +213,20 @@ pub fn paint_bomb(
     let hold = at + v2(0.0, -r - above - 3.0 * beat);
     let hold = if blob.pos.y < -230.0 - above { at + v2(0.0, r + 96.0) } else { hold };
     back.circle(hold, size + 3.0, fade(rgb(INK), 0.2));
-    over.circle(hold, size + 5.0, rgb(INK));
+    // A sticker like the blobs, so that it is seen in front of anything.
+    over.circle(hold, size + 10.0, rgb(INK));
+    over.circle(hold, size + 6.5, rgb(colors::PAPER_WHITE));
+    over.circle(hold, size + 2.5, rgb(INK));
     let flash = if (t * rate).fract() < 0.5 && left < 0.5 { 1.0 } else { 0.0 };
     over.circle(hold, size, mix(rgb(colors::PANEL), rgb(0xff3b30), flash * 0.9));
-    over.circle(hold + v2(-6.0, -7.0), 5.0, fade(Color::WHITE, 0.55));
+    // A skull, badly sprayed, and a highlight.
+    let bone = fade(rgb(colors::PAPER), 0.92);
+    over.circle(hold + v2(0.0, 0.5), size * 0.42, bone);
+    over.poly(&rect_points(hold + v2(0.0, size * 0.42), v2(size * 0.24, size * 0.2)), bone);
+    for x in [-0.17, 0.17] {
+        over.circle(hold + v2(x * size, size * 0.04), size * 0.13, rgb(INK));
+    }
+    over.arc(hold, size * 0.76, 4.0, PI * 1.05, PI * 1.4, fade(Color::WHITE, 0.8));
     let neck = hold + v2(size * 0.62, -size * 0.72);
     over.line(hold + v2(size * 0.4, -size * 0.5), neck, 9.0, rgb(INK));
     let burn = neck + v2(8.0, -9.0);
@@ -222,8 +245,11 @@ pub fn paint_pass(from: Vector2, to: Vector2, age: f32, over: &mut Brush, glow: 
     }
     let k = age / BOMB_FLASH;
     let (tail, head) = (from.lerp(to, k * k), from.lerp(to, (k * 2.5).min(1.0)));
-    over.taper(tail, head, 4.0, 22.0 * (1.0 - k), fade(rgb(0xffe25e), 1.0 - k));
-    over.ring(to, 40.0 + 110.0 * k, 12.0 * (1.0 - k), fade(rgb(0xff5a3c), 1.0 - k));
+    over.taper(tail, head, 10.0, 30.0 * (1.0 - k), fade(rgb(INK), 1.0 - k));
+    over.taper(tail, head, 4.0, 20.0 * (1.0 - k), fade(rgb(0xffe25e), 1.0 - k));
+    let burst = star_points(to, 56.0 + 110.0 * k, 42.0 + 90.0 * k, 13, 0.2);
+    over.stroke(&burst, 16.0 * (1.0 - k) + 2.0, fade(rgb(INK), 1.0 - k), true);
+    over.stroke(&burst, 9.0 * (1.0 - k), fade(rgb(0xff5a3c), 1.0 - k), true);
     glow.glow(to, 160.0, fade(rgb(0xffb52e), 0.8 * (1.0 - k)));
 }
 

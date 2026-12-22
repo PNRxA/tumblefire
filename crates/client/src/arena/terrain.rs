@@ -2,8 +2,10 @@
 //! edges one can fall off.
 
 use super::brush::*;
+use super::layers::Flock;
 use super::theme::{DANGER, FIRE, INK, Palette, STEEL, palette};
 use super::{elements, slab};
+use crate::style::colors;
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::Vec2;
@@ -256,16 +258,37 @@ impl Terrain {
             }
         }
     }
-    pub fn paint_moving(&self, shadow: &mut Brush, b: &mut Brush, t: f32) {
-        for p in &self.pieces {
+    /// What moves or changes. Slabs go to `flock`, or to `b` with everything else if there is none.
+    pub fn paint_moving(
+        &self,
+        shadow: &mut Brush,
+        b: &mut Brush,
+        mut flock: Option<&mut Flock>,
+        t: f32,
+    ) {
+        for (i, p) in self.pieces.iter().enumerate() {
+            let mut slab = |b: &mut Brush, xf: Xf, heat: f32| {
+                let cast: Vec<_> = p.outline.iter().map(|&q| xf.p(q) + SHADOW).collect();
+                shadow.poly(&cast, shade());
+                let heat = (heat * 8.0).round();
+                let tint = rgb(0xff7a4a);
+                match &mut flock {
+                    Some(f) => f.show(i as u32, heat as u32, &xf, |layer| {
+                        let mut hot = Brush::default();
+                        hot.append_tinted(&p.mesh, Xf::IDENTITY, tint, heat / 8.0);
+                        layer.show(&hot);
+                    }),
+                    None => b.append_tinted(&p.mesh, xf, tint, heat / 8.0),
+                }
+            };
             if p.crumble.is_some() {
-                p.paint_crumbling(shadow, b, self.palette.cap_light, t);
+                p.paint_crumbling(slab, b, self.palette.cap_light, t);
             } else if p.brick.is_some() {
-                p.paint_brick(shadow, b, &self.palette);
+                p.paint_brick(slab, b, &self.palette);
             } else if p.motion.is_some() {
-                p.paint(shadow, b);
+                slab(b, p.xf, 0.0);
             } else if let Some((k, _)) = &p.door {
-                p.paint(shadow, b);
+                slab(b, p.xf, 0.0);
                 // The same lamp as on its button.
                 let at = p.xf.origin();
                 b.circle(at, 9.0, self.palette.line);
@@ -279,14 +302,24 @@ impl Terrain {
 
     /// Shows which button moves what, and where to.
     fn paint_wire(&self, k: usize, p: &Piece, door: &DoorDef, b: &mut Brush) {
-        let c = fade(elements::plate_color(k), 0.4);
+        let color = elements::plate_color(k);
+        let c = fade(color, 0.75);
         let (from, shut) = (px(self.plates[k].pos), px(p.pos));
         // Along the walls, as electricians like it.
         let corner = v2(shut.x, from.y);
         for (a, z) in [(from, corner), (corner, shut)] {
-            let n = ((z - a).length() / 20.0) as i32;
-            for i in 0..n {
-                b.circle(a + (z - a) * (i as f32 / n as f32), 2.5, c);
+            if (z - a).length() < 1.0 {
+                continue;
+            }
+            // Insulation in the colour of the button, held by clips.
+            b.line(a, z, 9.0, fade(rgb(INK), 0.75));
+            b.line(a, z, 4.0, mix(color, rgb(INK), 0.25));
+            let (u, n) = ((z - a).normalized_or_zero(), ((z - a).length() / 90.0) as i32);
+            for i in 1..n {
+                let at = a + (z - a) * (i as f32 / n as f32);
+                let clip = rect_points(at, v2(3.0, 3.0) + v2(u.y.abs(), u.x.abs()) * 5.0);
+                b.poly(&inset(&clip, -2.0), rgb(INK));
+                b.poly(&clip, rgb(STEEL));
             }
         }
         let open = Xf::new(px(p.pos + door.offset), p.rot).all(&inset(&p.outline, 3.0));
@@ -294,7 +327,7 @@ impl Terrain {
             let z = open[(i + 1) % open.len()];
             let n = ((z - a).length() / 24.0).ceil().max(1.0) as i32;
             for j in 0..n {
-                b.circle(a + (z - a) * (j as f32 / n as f32), 2.0, c);
+                b.circle(a + (z - a) * (j as f32 / n as f32), 2.4, c);
             }
         }
     }
@@ -310,13 +343,15 @@ impl Terrain {
         if len < 10.0 {
             return;
         }
-        let c = fade(self.palette.cap_light, 0.28);
-        let n = (len / 22.0) as i32;
-        for i in 0..=n {
-            b.circle(from + (to - from) * (i as f32 / n as f32), 3.0, c);
-        }
+        // A slot in the wall with greased edges, and a bolt at either end.
+        let ink = fade(rgb(INK), 0.62);
+        b.line(from, to, 13.0, ink);
+        b.line(from, to, 7.0, fade(rgb(0x5d5956), 0.8));
+        b.line(from, to, 3.0, ink);
         for end in [from, to] {
-            b.ring(end, 9.0, 3.0, c);
+            b.circle(end, 11.0, fade(rgb(INK), 0.8));
+            b.circle(end, 7.0, rgb(0x8f8a83));
+            b.line(end - v2(4.0, 2.0), end + v2(4.0, 2.0), 2.6, rgb(INK));
         }
     }
 
@@ -336,57 +371,78 @@ impl Terrain {
             // The plate shoots up and wobbles back.
             let lift = if s < 1.2 { (-s * 4.5).exp() * (s * 21.0).cos() * 24.0 } else { 0.0 };
             let (w, h) = (p.half.x, p.half.y);
-            let accent = rgb(0x2ee6c0);
+            let accent = rgb(0x17c9a4);
+            let (ink, steel) = (self.palette.line, rgb(colors::STEEL_LIGHT));
             let foot = rect_points(v2(0.0, h - 5.0), v2(w, 5.0));
             let plate_y = -h + 6.0 - lift;
-            let plate = rounded(&rect_points(v2(0.0, plate_y), v2(w, 8.0)), 6.0);
+            let plate = rect_points(v2(0.0, plate_y), v2(w, 8.0));
             shadow.poly(&p.xf.all(&plate).iter().map(|&q| q + SHADOW).collect::<Vec<_>>(), shade());
-            b.poly(&p.xf.all(&inset(&foot, -LINE)), self.palette.line);
-            b.poly(&p.xf.all(&foot), rgb(0x4c4a4b));
-            // coil
-            let coils = 5;
+            b.poly(&p.xf.all(&inset(&foot, -LINE)), ink);
+            b.poly(&p.xf.all(&foot), rgb(0x6c6761));
+            // Springs out of a mattress, or a car.
             let top = plate_y + 6.0;
+            let coils = 6;
             let y = |i: i32| top + (h - 8.0 - top) * i as f32 / coils as f32;
-            for k in [-0.55, 0.55] {
-                for i in 0..coils {
-                    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                    let (a, c) =
-                        (v2(w * k - side * w * 0.2, y(i)), v2(w * k + side * w * 0.2, y(i + 1)));
-                    b.line(p.xf.p(a), p.xf.p(c), 8.0, self.palette.line);
-                    b.line(p.xf.p(a), p.xf.p(c), 4.0, rgb(STEEL));
-                }
+            for k in [-0.6, 0.0, 0.6] {
+                let wide = (w * 0.24).min(17.0);
+                let coil: Vec<_> = (0..=coils)
+                    .map(|i| v2(w * k + if i % 2 == 0 { wide } else { -wide }, y(i)))
+                    .collect();
+                b.polyline(&p.xf.all(&coil), 9.0, ink);
+                b.polyline(&p.xf.all(&coil), 4.5, steel);
             }
-            b.poly(&p.xf.all(&inset(&plate, -LINE)), self.palette.line);
+            b.poly(&p.xf.all(&inset(&plate, -LINE)), ink);
             b.poly(&p.xf.all(&plate), accent);
-            let shine = rect_points(v2(0.0, plate_y - 4.0), v2(w - 7.0, 2.0));
-            b.poly(&p.xf.all(&shine), lighter(accent, 0.65));
+            b.line(
+                p.xf.p(v2(-w + 3.0, plate_y - 6.0)),
+                p.xf.p(v2(w - 3.0, plate_y - 6.0)),
+                3.5,
+                rgb(colors::PAPER_WHITE),
+            );
+            // Which way is up, stencilled on it; at both ends worn to the steel.
+            for i in -1..=1 {
+                let x = i as f32 * (w * 0.5).min(30.0);
+                let mark =
+                    [v2(x - 7.0, plate_y + 5.0), v2(x, plate_y - 2.0), v2(x + 7.0, plate_y + 5.0)];
+                b.polyline(&p.xf.all(&mark), 3.4, rgb(INK));
+            }
+            for s in [-1.0, 1.0] {
+                let chip = [
+                    v2(w, 8.0),
+                    v2(w - 9.0, 8.0),
+                    v2(w - 4.0, 2.0),
+                    v2(w - 6.0, -3.0),
+                    v2(w, -4.0),
+                ];
+                b.poly(&p.xf.all(&chip.map(|q| v2(q.x * s, q.y + plate_y))), rgb(0x9b9a98));
+            }
             // chevrons floating off in the launch direction
             for i in 0..2 {
                 let k = (t * 0.9 + i as f32 * 0.5).fract();
-                let y = -h - 12.0 - k * 34.0;
-                let c = fade(accent, (1.0 - k) * (k * 6.0).min(1.0) * 0.8);
-                let tip = p.xf.p(v2(0.0, y - 8.0));
-                b.line(p.xf.p(v2(-12.0, y)), tip, 5.0, c);
-                b.line(p.xf.p(v2(12.0, y)), tip, 5.0, c);
+                let y = -h - 14.0 - k * 34.0;
+                let show = (1.0 - k) * (k * 6.0).min(1.0);
+                let mark = [v2(-13.0, y), v2(0.0, y - 9.0), v2(13.0, y)];
+                b.polyline(&p.xf.all(&mark), 10.0, fade(ink, 0.7 * show));
+                b.polyline(&p.xf.all(&mark), 5.0, fade(accent, show));
             }
-            glow.glow(p.xf.p(v2(0.0, -h)), w * 1.5, fade(accent, 0.16 + 0.6 * (-s * 5.0).exp()));
+            glow.glow(p.xf.p(v2(0.0, -h)), w * 1.5, fade(accent, 0.08 + 0.6 * (-s * 5.0).exp()));
         }
     }
 
     /// Warns about edges one can fall off.
-    pub fn paint_pits(&self, b: &mut Brush, t: f32) {
+    pub fn paint_pits(&self, b: &mut Brush, dots: &mut Brush, t: f32) {
         let danger = rgb(DANGER);
         let bottom = self.half.y + 40.0;
         for &(l, r) in &self.pits {
-            let (deep, clear) = (fade(danger, 0.5), fade(danger, 0.0));
-            let pulse = 78.0 + 12.0 * (t * 2.2).sin();
+            let (deep, clear) = (fade(danger, 0.9), fade(danger, 0.0));
+            let pulse = 104.0 + 14.0 * (t * 2.2).sin();
             // Ends inside the arena taper off, except behind the walls that cause them.
             let soft = 26.0;
             let top = bottom - 40.0 - pulse;
             for (x0, x1, c0, c1) in
                 [(l - soft, l, clear, deep), (l, r, deep, deep), (r, r + soft, deep, clear)]
             {
-                b.gradient_quad(
+                dots.gradient_quad(
                     [v2(x0, top), v2(x1, top), v2(x1, bottom), v2(x0, bottom)],
                     [clear, clear, c1, c0],
                 );
@@ -396,9 +452,9 @@ impl Terrain {
                 let x = l + (r - l) * (i as f32 + 0.5) / n as f32;
                 let k = (t * 0.55 + hash(i as u32) * 0.35).fract();
                 let y = self.half.y - 52.0 + k * 42.0;
-                let c = fade(lighter(danger, 0.35), 0.75 * (k * PI).sin());
-                b.line(v2(x - 11.0, y - 8.0), v2(x, y), 5.0, c);
-                b.line(v2(x + 11.0, y - 8.0), v2(x, y), 5.0, c);
+                let mark = [v2(x - 13.0, y - 9.0), v2(x, y), v2(x + 13.0, y - 9.0)];
+                b.polyline(&mark, 11.0, fade(rgb(INK), 0.8 * (k * PI).sin()));
+                b.polyline(&mark, 5.5, fade(danger, (k * PI).sin()));
             }
         }
     }
@@ -423,21 +479,25 @@ impl Piece {
         &self.outline
     }
     /// Always in the same place, and always there.
-    fn still(&self) -> bool {
+    pub fn still(&self) -> bool {
         self.motion.is_none()
             && self.crumble.is_none()
             && self.brick.is_none()
             && self.door.is_none()
     }
+    /// Not there at the moment.
+    pub fn gone(&self) -> bool {
+        self.gone
+    }
     /// Cracks more and more, and leaves a dotted outline if it will be back.
-    fn paint_brick(&self, shadow: &mut Brush, b: &mut Brush, p: &Palette) {
+    fn paint_brick(&self, mut slab: impl FnMut(&mut Brush, Xf, f32), b: &mut Brush, p: &Palette) {
         if self.gone {
             if let (Some(left), Some(def)) = (self.left, self.brick) {
                 self.paint_outline(b, p.cap_light, 1.0 - left / def.back);
             }
             return;
         }
-        self.paint(shadow, b);
+        slab(b, self.xf, 0.0);
         let (mid, half) = bounds(&self.outline);
         let hurt = 1.0 - self.health;
         let seed = (self.pos.x * 31.0 + self.pos.y * 17.0).to_bits();
@@ -466,19 +526,21 @@ impl Piece {
         }
     }
     /// Shakes before it goes, and leaves a dotted outline that fills up until it is back.
-    fn paint_crumbling(&self, shadow: &mut Brush, b: &mut Brush, line: Color, t: f32) {
+    fn paint_crumbling(
+        &self,
+        mut slab: impl FnMut(&mut Brush, Xf, f32),
+        b: &mut Brush,
+        line: Color,
+        t: f32,
+    ) {
         let Some(def) = self.crumble else { return };
         if self.gone {
             return self.paint_outline(b, line, 1.0 - self.left.unwrap_or(0.0) / def.gone.max(0.1));
         }
-        let Some(left) = self.left else { return self.paint(shadow, b) };
+        let Some(left) = self.left else { return slab(b, self.xf, 0.0) };
         let k = 1.0 - (left / def.delay.max(0.1)).clamp(0.0, 1.0);
         let shake = v2((t * 71.0).sin(), (t * 93.0).cos()) * (1.0 + 3.5 * k);
-        let xf = self.xf.moved(shake + v2(0.0, 4.0 * k));
-        let cast: Vec<_> = self.outline.iter().map(|&p| xf.p(p) + SHADOW).collect();
-        shadow.poly(&cast, shade());
-        let heat = k * (0.35 + 0.25 * (t * 30.0).sin());
-        b.append_tinted(&self.mesh, xf, rgb(0xff7a4a), heat);
+        slab(b, self.xf.moved(shake + v2(0.0, 4.0 * k)), k * (0.35 + 0.25 * (t * 30.0).sin()));
     }
     fn paint(&self, shadow: &mut Brush, b: &mut Brush) {
         let world: Vec<_> = self.outline.iter().map(|&p| self.xf.p(p) + SHADOW).collect();
@@ -494,9 +556,9 @@ pub fn shade() -> Color {
 // ---------------------------------------------------------------- hazards
 
 fn lava(b: &mut Brush, glow: &mut Brush, h: &Hazard, t: f32) {
-    let (hot, mid, deep) = (rgb(0xffe27a), rgb(0xff8a1f), rgb(0xc2301a));
+    let (hot, mid, deep) = (rgb(0xffd84a), rgb(0xf57a1c), rgb(0xb8301c));
     let (c, half) = bounds(&h.outline);
-    b.poly(&h.xf.all(&inset(&h.outline, -3.0)), rgb(0x5a120d));
+    b.poly(&h.xf.all(&inset(&h.outline, -3.0)), rgb(INK));
     let is_box = matches!(h.def.shape, Shape::Box { .. });
     if is_box {
         // Columns with a rolling surface.
@@ -520,10 +582,19 @@ fn lava(b: &mut Brush, glow: &mut Brush, h: &Hazard, t: f32) {
                 ];
                 b.gradient_quad(q.map(|p| h.xf.p(p)), [ct, ct, cb, cb]);
             };
-            layer(b, 0.0, 0.5, mid, mix(mid, deep, 0.6));
-            layer(b, 0.5, 1.0, mix(mid, deep, 0.6), deep);
+            // Flat tones, as printed: each has its own wave.
+            let step = |k: f32| {
+                let at = |x: f32| 0.055 * (x * 0.021 + t * 0.7 + k * 2.4).sin() + k;
+                (at(l) + at(r)) * 0.5
+            };
+            let (first, second) = (step(0.3), step(0.62));
+            layer(b, 0.0, first, mid, mid);
+            layer(b, first, second, mix(mid, deep, 0.55), mix(mid, deep, 0.55));
+            layer(b, second, 1.0, deep, darker(deep, 0.35));
             let (a, z) = (h.xf.p(v2(l, yl)), h.xf.p(v2(r, yr)));
-            b.line(a, z, 7.0, hot);
+            let up = h.xf.vec(v2(0.0, -4.0));
+            b.line(a + up, z + up, 6.0, rgb(INK));
+            b.line(a, z, 6.5, hot);
         }
         // drifting darker crust
         for i in 0..(half.x / 32.0) as u32 {
@@ -533,8 +604,16 @@ fn lava(b: &mut Brush, glow: &mut Brush, h: &Hazard, t: f32) {
                 c.y + half.y * (hash(i + 5) * 1.2 - 0.4),
             );
             let fade_ends = (k * (1.0 - k) * 12.0).min(1.0);
-            let w = 10.0 + 16.0 * hash(i + 2);
-            b.oval(&h.xf, q, v2(w, 4.0), fade(rgb(0x8a1f14), 0.5 * fade_ends));
+            let w = (10.0 + 16.0 * hash(i + 2)) * fade_ends;
+            // Slabs of crust with a hot lower edge.
+            let slab = |dy: f32, k: f32| {
+                [(-1.0, 0.1), (-0.5, -0.7), (0.4, -0.8), (1.0, 0.0), (0.5, 0.8), (-0.6, 0.7)]
+                    .map(|(x, y)| h.xf.p(q + v2(x * w * k, y * 6.0 * k + dy)))
+            };
+            if w > 3.0 {
+                b.poly(&slab(2.5, 1.0), hot);
+                b.poly(&slab(0.0, 1.0), rgb(0x3a1412));
+            }
         }
         // bubbles swelling at the surface
         for i in 0..(half.x / 60.0).ceil() as u32 {
@@ -544,8 +623,10 @@ fn lava(b: &mut Brush, glow: &mut Brush, h: &Hazard, t: f32) {
             let r = 11.0 * (k * 1.6).min(1.0);
             if k < 0.85 {
                 let at = h.xf.p(v2(q.x, wave(q.x) + 3.0));
-                b.circle(at, r, mid);
-                b.ring(at, r, 2.5, hot);
+                b.circle(at, r + 3.0, rgb(INK));
+                b.circle(at, r, hot);
+                b.circle(at + v2(0.12, 0.15) * r, r * 0.74, mid);
+                b.circle(at - v2(0.35, 0.38) * r, r * 0.2, rgb(0xfff4c8));
             }
         }
     } else {
@@ -580,17 +661,30 @@ fn saw(b: &mut Brush, h: &Hazard, t: f32) {
             })
             .collect()
     };
-    b.star(at, &blade(4.0), rgb(INK), rgb(INK));
-    b.star(at, &blade(-1.0), rgb(STEEL), rgb(0xe4e0d6));
-    b.ring(at, r * 0.7, r * 0.06, rgb(0x6f6c69));
-    for i in 0..4 {
-        let a = spin + i as f32 * FRAC_PI_2;
-        b.circle(at + dir(a) * r * 0.47, r * 0.1, rgb(0x4c4a4b));
-        b.arc(at, r * 0.58, r * 0.05, a + 0.35, a + 0.9, fade(Color::WHITE, 0.7));
+    // Lines of motion around it.
+    for i in 0..3 {
+        let a = t * 5.0 + i as f32 * TAU / 3.0;
+        for (w, c) in [(8.0, rgb(INK)), (3.5, rgb(colors::PAPER))] {
+            b.arc(at, r * 1.24, w, a, a + 0.62, c);
+        }
     }
-    b.circle(at, r * 0.26 + 3.0, rgb(INK));
-    b.circle(at, r * 0.26, rgb(DANGER));
-    b.circle(at - v2(0.07, 0.08) * r, r * 0.1, rgb(0xffb0a0));
+    b.star(at, &blade(9.0), rgb(INK), rgb(INK));
+    b.star(at, &blade(5.0), rgb(DANGER), rgb(DANGER));
+    b.star(at, &blade(-2.5), rgb(0xb9b5ac), rgb(0xece8de));
+    b.ring(at, r * 0.76, 3.0, rgb(INK));
+    b.circle(at, r * 0.62, rgb(DANGER));
+    // Quarters like on a sign for a test of crashes: it can be seen how fast it turns.
+    for i in 0..2 {
+        let a = spin + i as f32 * PI;
+        let mut quarter = vec![at];
+        quarter.extend((0..=6).map(|k| at + dir(a + FRAC_PI_2 * k as f32 / 6.0) * r * 0.62));
+        b.poly(&quarter, rgb(colors::PAPER));
+    }
+    b.ring(at, r * 0.62, 3.5, rgb(INK));
+    b.circle(at, r * 0.2 + 3.0, rgb(INK));
+    b.circle(at, r * 0.2, rgb(0xb9b5ac));
+    let slot = dir(spin) * r * 0.13;
+    b.line(at - slot, at + slot, 3.0, rgb(INK));
 }
 
 fn spikes(b: &mut Brush, h: &Hazard) {
@@ -603,11 +697,25 @@ fn spikes(b: &mut Brush, h: &Hazard) {
         let at = h.xf.origin();
         let rot = h.xf.vec(v2(1.0, 0.0));
         let rot = rot.y.atan2(rot.x);
-        b.poly(&star_points(at, r + 5.0, r * 0.62 + 4.0, tips, rot), ink);
-        let pts = star_points(at, r - 1.0, r * 0.62, tips, rot);
-        b.star(at, &pts, rgb(0x7d7a76), rgb(0xe4e0d6));
-        b.circle(at, r * 0.55, rgb(0x4c4a4b));
-        b.circle(at - v2(0.18, 0.18) * r, r * 0.12, rgb(0xb0aca4));
+        let star = |b: &mut Brush, far: f32, near: f32, c: Color| {
+            b.star(at, &star_points(at, far, near, tips, rot), c, c);
+        };
+        star(b, r + 6.0, r * 0.62 + 5.0, ink);
+        star(b, r + 1.0, r * 0.62, rgb(DANGER));
+        // Red only at the tips.
+        let inner = star_points(at, r + 1.0, r * 0.62, tips, rot);
+        for i in 0..tips {
+            let tip = inner[i * 2];
+            let (l, n) = (inner[(i * 2 + tips * 2 - 1) % (tips * 2)], inner[i * 2 + 1]);
+            b.poly(&[l, l.lerp(tip, 0.5), n.lerp(tip, 0.5), n], rgb(0xe4e0d6));
+        }
+        b.circle(at, r * 0.62, ink);
+        b.circle(at, r * 0.55, rgb(0x6c6761));
+        for i in 0..6 {
+            let d = dir(rot + 0.3 + i as f32 * TAU / 6.0);
+            b.circle(at + d * r * 0.4, r * 0.055 + 1.0, ink);
+        }
+        b.arc(at, r * 0.42, r * 0.09, PI, PI * 1.5, fade(Color::WHITE, 0.6));
         return;
     }
     // A tall box is a strip on a wall, pointing towards the middle of the arena.
@@ -623,22 +731,28 @@ fn spikes(b: &mut Brush, h: &Hazard) {
     for (grow, pass) in [(4.0, 0), (0.0, 1)] {
         for i in 0..n {
             let x = c.x - half.x + w * (2 * i + 1) as f32;
-            let tip = v2(x, c.y - half.y - grow * 1.5);
+            // Rods that were cut off by hand: none stands quite straight.
+            let lean = (hash(i as u32 * 7 + 3) - 0.5) * w * 0.5;
+            let tip = v2(x + lean, c.y - half.y - grow * 1.5);
             let (l, r) = (v2(x - w - grow * 0.6, foot), v2(x + w + grow * 0.6, foot));
             if pass == 0 {
                 b.poly(&xf.all(&[tip, r, l]), ink);
             } else {
                 b.poly(&xf.all(&[tip, r, v2(x + w * 0.1, foot)]), rgb(0x8f8b85));
                 b.poly(&xf.all(&[tip, v2(x + w * 0.1, foot), l]), rgb(0xe4e0d6));
-                let k = 0.28;
+                let k = 0.42;
                 let point = [tip, tip + (r - tip) * k, tip + (l - tip) * k];
-                b.poly(&xf.all(&point), fade(rgb(DANGER), 0.85));
+                b.poly(&xf.all(&point), rgb(DANGER));
             }
         }
     }
-    let base = rect_points(v2(c.x, foot - 3.0), v2(half.x + 2.0, 6.0));
-    b.poly(&xf.all(&rounded(&inset(&base, -3.0), 4.0)), ink);
-    b.poly(&xf.all(&rounded(&base, 3.0)), rgb(0x4c4a4b));
+    let base = rect_points(v2(c.x, foot - 3.0), v2(half.x + 2.0, 6.5));
+    b.poly(&xf.all(&inset(&base, -4.0)), ink);
+    b.poly(&xf.all(&base), rgb(0x8f8a83));
+    for i in 0..=n {
+        let x = c.x - half.x + 2.0 * half.x * i as f32 / n as f32;
+        b.circle(xf.p(v2(x.clamp(c.x - half.x + 4.0, c.x + half.x - 4.0), foot - 3.0)), 2.4, ink);
+    }
 }
 
 fn pad(def: &BouncePadDef) -> Pad {

@@ -13,17 +13,11 @@ fn white() -> Color {
 
 pub fn muzzle(ps: &mut Particles, at: Vector2, angle: f32, color: Color, pellets: u8, heavy: bool) {
     let power = 1.0 + (pellets as f32 - 1.0).min(6.0) * 0.1 + if heavy { 0.35 } else { 0.0 };
-    ps.add(
-        Particle::new(Kind::Glow, at)
-            .size(100.0 * power, 60.0)
-            .life(0.1)
-            .color(fade(lighter(color, 0.4), 0.9)),
-    );
-    // tongue of flame
-    for (len, size, c) in [(20.0, 15.0, color), (11.0, 9.5, white())] {
-        let p = Particle::new(Kind::Dot, at + dir(angle) * len * 0.4).vel(dir(angle) * len * 9.0);
-        ps.add(p.size(size * power, 2.0).life(0.075).color(lighter(c, 0.4)));
-    }
+    let flash = Particle::new(Kind::Flash, at + dir(angle) * 9.0).spin(angle, 0.0);
+    let size = 33.0 * power;
+    ps.add(flash.size(size, size * 0.7).life(0.085).color(lighter(color, 0.12)));
+    let glow = Particle::new(Kind::Glow, at).size(90.0 * power, 50.0).life(0.1);
+    ps.add(glow.color(fade(lighter(color, 0.3), 0.6)));
     ps.burst(5 + pellets.min(8) as usize, |g| {
         let p =
             Particle::new(Kind::Spark, at).vel(g.cone(angle, 0.45) * g.range(250.0, 760.0) * power);
@@ -40,7 +34,10 @@ pub fn muzzle(ps: &mut Particles, at: Vector2, angle: f32, color: Color, pellets
 
 /// Spray of sparks off a surface.
 pub fn sparks(ps: &mut Particles, at: Vector2, normal: f32, color: Color, n: usize) {
-    ps.add(Particle::new(Kind::Glow, at).size(46.0, 20.0).life(0.12).color(fade(color, 0.8)));
+    if n > 4 {
+        let flash = Particle::new(Kind::Flash, at).spin(normal, 0.0).size(19.0, 13.0);
+        ps.add(flash.life(0.09).color(lighter(color, 0.1)));
+    }
     ps.burst(n, |g| {
         let p = Particle::new(Kind::Spark, at).vel(g.cone(normal, 1.1) * g.range(160.0, 620.0));
         p.size(g.range(2.5, 4.5), 0.5)
@@ -52,7 +49,8 @@ pub fn sparks(ps: &mut Particles, at: Vector2, normal: f32, color: Color, n: usi
 
 pub fn bounce(ps: &mut Particles, at: Vector2, normal: f32, color: Color) {
     sparks(ps, at, normal, color, 6);
-    ps.add(Particle::new(Kind::GlowRing, at).size(4.0, 26.0).life(0.18).color(lighter(color, 0.4)));
+    // Marks of motion, fanning out from where it touched.
+    ps.add(Particle::new(Kind::GlowRing, at).size(4.0, 24.0).life(0.16).color(lighter(color, 0.2)));
 }
 
 /// Bullet against terrain or a prop made of `chips`-coloured stuff.
@@ -78,8 +76,9 @@ pub fn hit_hard(ps: &mut Particles, at: Vector2, normal: f32, color: Color, chip
 /// Bullet or anything else against a blob.
 pub fn hit_blob(ps: &mut Particles, at: Vector2, travel: f32, color: Color, amount: f32) {
     let k = (amount / 25.0).clamp(0.5, 2.2);
-    ps.add(Particle::new(Kind::GlowRing, at).size(8.0, 34.0 * k.sqrt()).life(0.2).color(white()));
-    ps.add(Particle::new(Kind::Glow, at).size(70.0 * k.sqrt(), 30.0).life(0.12).color(white()));
+    let flash = Particle::new(Kind::Flash, at).spin(travel + PI, 0.0);
+    ps.add(flash.size(30.0 * k.sqrt(), 22.0 * k.sqrt()).life(0.11).color(rgb(0xffc21a)));
+    ps.add(Particle::new(Kind::GlowRing, at).size(8.0, 38.0 * k.sqrt()).life(0.2).color(white()));
     ps.burst((5.0 * k) as usize, |g| {
         // Mostly out of the back, a little towards the shooter.
         let angle = if g.unit() < 0.7 { travel } else { travel + PI };
@@ -118,7 +117,7 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32, echo: bool) {
             .forces(-90.0, 2.0)
             .delay(0.05)
     });
-    ps.burst(11, |g| {
+    ps.burst(8, |g| {
         let out = g.dir() * g.range(0.0, 0.6) * r;
         let p = Particle::new(Kind::Dot, at + out).vel(out * 2.2);
         p.size(r * g.range(0.3, 0.5), 0.0)
@@ -127,12 +126,6 @@ pub fn explosion(ps: &mut Particles, at: Vector2, radius: f32, echo: bool) {
             .forces(0.0, 3.0)
     });
     ps.add(Particle::new(Kind::Dot, at).size(r * 0.6, r * 0.2).life(0.09).color(rgb(0xfffbe6)));
-    ps.add(
-        Particle::new(Kind::Ring, at)
-            .size(r * 0.35, r * 1.3)
-            .life(0.34)
-            .color(fade(rgb(0xffe2b0), 0.85)),
-    );
     ps.add(
         Particle::new(Kind::GlowRing, at)
             .size(r * 0.3, r * 1.7)
@@ -167,7 +160,6 @@ pub fn pulse(ps: &mut Particles, at: Vector2, radius: f32, color: Color, pull: b
     };
     ring(Kind::Ring, 0.2, 1.0, 0.3, fade(c, 0.9), 0.0);
     ring(Kind::GlowRing, 0.25, 1.1, 0.4, rgb(SHIELD), 0.0);
-    ring(Kind::Ring, 0.1, 0.7, 0.34, fade(c, 0.5), 0.05);
     let glow = Particle::new(Kind::Glow, at).size(radius * 1.4, radius).life(0.22);
     ps.add(glow.color(fade(rgb(SHIELD), 0.7)));
     ps.burst(16, |g| {
@@ -250,12 +242,6 @@ pub fn pop(ps: &mut Particles, at: Vector2, travel: Vector2, color: Color, radiu
             .color(lighter(color, 0.3)),
     );
     ps.add(Particle::new(Kind::Dot, at).size(radius * 1.7, radius * 0.3).life(0.12).color(white()));
-    ps.add(
-        Particle::new(Kind::Ring, at)
-            .size(radius, radius * 4.2)
-            .life(0.4)
-            .color(lighter(color, 0.5)),
-    );
     ps.add(
         Particle::new(Kind::GlowRing, at).size(radius * 0.8, radius * 5.4).life(0.5).color(color),
     );
@@ -415,6 +401,34 @@ pub fn impact_flavour(ps: &mut Particles, at: Vector2, kind: BulletFlags) {
                 .forces(200.0, 2.0)
                 .spin(0.0, 5.0)
         });
+        ps.burst(4, |g| {
+            let p = Particle::new(Kind::Shard, at).vel(g.dir() * g.range(120.0, 340.0));
+            p.size(g.range(5.0, 9.0), 3.0)
+                .life(0.45)
+                .color(rgb(0xd8f4ff))
+                .forces(900.0, 0.6)
+                .spin(g.unit() * PI, g.range(-12.0, 12.0))
+        });
+    }
+    if kind.contains(BulletFlags::SHOCK) {
+        for _ in 0..3 {
+            let a = ps.rng.range(-PI, PI);
+            let long = ps.rng.range(30.0, 58.0);
+            let bolt = Particle::new(Kind::Bolt, at).spin(a, 0.0).size(long, long);
+            ps.add(bolt.life(0.18).color(rgb(0xfff04a)));
+        }
+    }
+    if kind.contains(BulletFlags::STICKY) {
+        ps.burst(5, |g| {
+            let p = Particle::new(Kind::Goo, at).vel(g.dir() * g.range(60.0, 220.0));
+            p.size(g.range(3.0, 6.0), 2.0).life(0.5).color(rgb(0xff8fd0)).forces(1100.0, 0.5)
+        });
+    }
+    if kind.contains(BulletFlags::LEECH) {
+        ps.burst(3, |g| {
+            let p = Particle::new(Kind::Heart, at).vel(g.dir() * 60.0 + v2(0.0, -80.0));
+            p.size(g.range(5.0, 8.0), 3.0).life(0.55).color(rgb(0xff4568))
+        });
     }
 }
 
@@ -433,7 +447,7 @@ pub fn portal(ps: &mut Particles, at: Vector2, facing: Vector2, color: Color) {
 /// Something breaks the surface of the water, moving with `vel`.
 pub fn splash(ps: &mut Particles, at: Vector2, vel: Vector2) {
     let strength = (vel.length() / 700.0).clamp(0.3, 1.2);
-    let c = rgb(0xbfeaff);
+    let c = rgb(0xd5eef2);
     ps.burst((22.0 * strength) as usize, |g| {
         let up = g.range(150.0, 520.0) * strength;
         let p = Particle::new(Kind::Dot, at + v2(g.range(-22.0, 22.0), 0.0));
@@ -483,18 +497,13 @@ pub fn ember(ps: &mut Particles, at: Vector2) {
 
 /// A little lightning.
 pub fn arc(ps: &mut Particles, from: Vector2, to: Vector2) {
-    let c = rgb(0xa5c8ff);
+    let c = rgb(0xfff04a);
     let way = to - from;
-    let side = v2(-way.y, way.x).normalized_or_zero();
-    let n = (way.length() / 9.0).ceil().max(2.0) as usize;
-    for i in 0..=n {
-        let k = i as f32 / n as f32;
-        let off = ps.rng.range(-13.0, 13.0) * (k * (1.0 - k) * 4.0).min(1.0);
-        let at = from + way * k + side * off;
-        ps.add(Particle::new(Kind::Dot, at).size(6.0, 1.5).life(0.22).color(lighter(c, 0.6)));
-        ps.add(Particle::new(Kind::Glow, at).size(26.0, 8.0).life(0.26).color(fade(c, 0.6)));
-    }
-    sparks(ps, to, 0.0, c, 7);
+    let bolt = Particle::new(Kind::Bolt, from).spin(way.y.atan2(way.x), 0.0);
+    ps.add(bolt.size(way.length(), way.length()).life(0.24).color(c));
+    let flash = Particle::new(Kind::Flash, to).spin(way.y.atan2(way.x), 0.0);
+    ps.add(flash.size(30.0, 20.0).life(0.14).color(c));
+    sparks(ps, to, 0.0, c, 4);
 }
 
 /// A bullet has slid off somebody.

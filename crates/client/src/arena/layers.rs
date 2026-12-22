@@ -1,6 +1,6 @@
 //! Canvas items that brushes are uploaded to.
 
-use super::brush::{Brush, fade, rgb};
+use super::brush::{Brush, Xf, fade, rgb};
 use super::theme::INK;
 use crate::style::fonts::{Fonts, Type, measure};
 use godot::builtin::{Color, Rid, Vector2};
@@ -8,6 +8,7 @@ use godot::classes::canvas_item_material::BlendMode;
 use godot::classes::{CanvasItemMaterial, Font, Material, RenderingServer, Texture2D};
 use godot::prelude::*;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 /// One mesh on its own canvas item, below everything created after it.
 pub struct Layer {
@@ -90,6 +91,50 @@ impl Layer {
 impl Drop for Layer {
     fn drop(&mut self) {
         RenderingServer::singleton().free_rid(self.item);
+    }
+}
+
+/// Things that move but seldom change: each keeps its mesh on a canvas item of its own, and what
+/// the shader prints on it moves along.
+pub struct Flock {
+    root: Layer,
+    material: Gd<Material>,
+    items: BTreeMap<u32, Member>,
+}
+
+struct Member {
+    layer: Layer,
+    /// Says whether the mesh is still the right one.
+    look: u32,
+    shown: bool,
+}
+
+impl Flock {
+    pub fn new(root: Layer, material: Gd<Material>) -> Self {
+        Self { root, material, items: BTreeMap::new() }
+    }
+    /// Shows a mesh for this frame. `mesh` is only asked for if there was none with this `look`.
+    pub fn show(&mut self, id: u32, look: u32, xf: &Xf, mesh: impl FnOnce(&Layer)) {
+        let make = || Member {
+            layer: Layer::new(self.root.rid(), id as i32).with_material(self.material.clone()),
+            look: !look,
+            shown: false,
+        };
+        let member = self.items.entry(id).or_insert_with(make);
+        if member.look != look {
+            member.look = look;
+            mesh(&member.layer);
+        }
+        member.shown = true;
+        member.layer.set_transform(xf.transform());
+    }
+    /// Removes what has not been shown since the last call.
+    pub fn sweep(&mut self) {
+        self.items.retain(|_, m| std::mem::take(&mut m.shown));
+    }
+    /// For another map: nothing looks the way it did.
+    pub fn clear(&mut self) {
+        self.items.clear();
     }
 }
 

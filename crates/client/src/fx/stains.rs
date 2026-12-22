@@ -2,7 +2,9 @@
 
 use crate::arena::brush::*;
 use crate::arena::terrain::Piece;
+use crate::style::colors::INK;
 use godot::builtin::{Color, Vector2};
+use std::f32::consts::TAU;
 
 const CAPACITY: usize = 70;
 /// Soot is translucent and adds up, so a piece only carries this much of it.
@@ -19,11 +21,14 @@ struct Stain {
 pub struct Stains {
     /// Oldest first.
     stains: Vec<Stain>,
+    /// Something has changed since [`Stains::still`] was asked.
+    fresh: bool,
 }
 
 impl Stains {
     pub fn clear(&mut self) {
         self.stains.clear();
+        self.fresh = true;
     }
 
     /// Coats the surface at `at` with goo: a puddle about `radius` pixels thick, with drips.
@@ -62,13 +67,48 @@ impl Stains {
         });
     }
 
+    /// Scorched by an explosion: flat ink with streaks going out from it.
     pub fn soot(&mut self, pieces: &[Piece], at: Vector2, radius: f32) {
-        let c = Color::from_rgba(0.03, 0.02, 0.05, 0.22);
+        let c = Color::from_rgba(0.06, 0.05, 0.06, 0.34);
+        let seed = (at.x * 7.0 + at.y * 13.0).to_bits();
         for i in 0..pieces.len() {
             self.add(pieces, i, true, |out| {
-                out.extend([1.0, 0.74, 0.45].map(|k| (circle_points(at, radius * k), c)));
+                out.extend([0.62, 0.42].map(|k| (circle_points(at, radius * k), c)));
+                for k in 0..11u32 {
+                    let d = dir(k as f32 * TAU / 11.0 + 0.4 * hash(seed ^ k));
+                    let side = v2(-d.y, d.x) * (radius * 0.07);
+                    let far = radius * (0.8 + 0.55 * hash(seed ^ (k + 40)));
+                    let foot = at + d * (radius * 0.5);
+                    out.push((vec![foot + side, at + d * far, foot - side], c));
+                }
             });
         }
+    }
+
+    /// Where a bullet met something hard: a chip with a pale rim and a crack or two.
+    pub fn hole(&mut self, pieces: &[Piece], at: Vector2, normal: Vector2, seed: u32) {
+        let near = |p: &Piece| {
+            let local = p.to_local(at - normal * 5.0);
+            distance_to(p.local_outline(), local).0 < 0.0
+        };
+        let Some(piece) = pieces.iter().position(near) else { return };
+        let r = |i: u32| hash(seed.wrapping_mul(19).wrapping_add(i));
+        let at = at - normal * (5.0 + 5.0 * r(0));
+        let size = 4.5 + 3.5 * r(1);
+        self.add(pieces, piece, false, |out| {
+            let chip = |k: f32| -> Vec<Vector2> {
+                (0..7u32)
+                    .map(|i| at + dir(i as f32 * TAU / 7.0) * size * k * (0.75 + 0.35 * r(i + 4)))
+                    .collect()
+            };
+            out.push((chip(1.45), rgb(0xcfcabf)));
+            out.push((chip(1.0), rgb(INK)));
+            for i in 0..2 {
+                let d = dir(r(i + 12) * TAU);
+                let side = v2(-d.y, d.x) * 1.4;
+                out.push((vec![at + side, at + d * size * 2.9, at - side], rgb(INK)));
+            }
+        });
     }
 
     /// Adds convex shapes given in arena pixels, clipped to a piece.
@@ -101,11 +141,25 @@ impl Stains {
             self.stains.remove(0);
         }
         self.stains.push(Stain { piece, soot, mesh });
+        self.fresh = true;
     }
 
+    /// Those on platforms that never move, if there are others than the last time.
+    pub fn still(&mut self, pieces: &[Piece]) -> Option<Brush> {
+        if !std::mem::take(&mut self.fresh) {
+            return None;
+        }
+        let mut b = Brush::default();
+        self.paint_where(pieces, &mut b, true);
+        Some(b)
+    }
+    /// Those on all others, wherever they are now.
     pub fn paint(&self, pieces: &[Piece], b: &mut Brush) {
+        self.paint_where(pieces, b, false);
+    }
+    fn paint_where(&self, pieces: &[Piece], b: &mut Brush, still: bool) {
         for s in &self.stains {
-            if let Some(p) = pieces.get(s.piece) {
+            if let Some(p) = pieces.get(s.piece).filter(|p| p.still() == still && !p.gone()) {
                 b.append(&s.mesh, p.xf);
             }
         }
@@ -127,8 +181,8 @@ mod tests {
         stains.goo(&terrain.pieces, 0, v2(0.0, -30.0), v2(0.0, -1.0), 40.0, Color::RED, 1);
         stains.soot(&terrain.pieces, v2(500.0, 0.0), 40.0);
         assert_eq!(stains.stains.len(), 1);
-        let mut b = Brush::default();
-        stains.paint(&terrain.pieces, &mut b);
+        let b = stains.still(&terrain.pieces).expect("a new stain");
+        assert!(stains.still(&terrain.pieces).is_none());
         assert!(!b.points.is_empty());
         assert!(b.points.iter().all(|p| p.x > 3.0 && p.x < 117.0 && p.y > -27.0 && p.y < 27.0));
     }

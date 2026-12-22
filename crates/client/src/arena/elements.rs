@@ -6,9 +6,10 @@ use super::blob::{Blob, Look};
 use super::brush::*;
 use super::terrain::Terrain;
 use super::theme::{DANGER, INK};
+use crate::style::colors::{PAPER, PAPER_EDGE, PAPER_WHITE, STEEL_LIGHT, YELLOW};
 use godot::builtin::{Color, Vector2};
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::protocol::*;
 use tumblefire_core::sim::{MOON_RADIUS, moon};
 
@@ -24,130 +25,201 @@ pub fn portal_color(portal: usize) -> Color {
 
 // ---------------------------------------------------------------- zones
 
-/// Behind everything: tints, streaks of wind, drifting specks. `clock` is the map's, `t` ours.
-pub fn paint_zones(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+/// Behind everything: what the wind blows about, and where gravity is not what it was. `dots` is
+/// printed as dots, larger ones where it is more opaque. `clock` is the map's, `t` ours.
+pub fn paint_zones(
+    b: &mut Brush,
+    dots: &mut Brush,
+    glow: &mut Brush,
+    map: &MapDef,
+    clock: f32,
+    t: f32,
+) {
     for (i, z) in map.zones.iter().enumerate() {
         match z.kind {
             ZoneKind::Wind { push, .. } => {
                 let strength = z.wind_at(clock).length() / push.length().max(0.1);
-                wind(b, z, px(push), strength, t, i as u32);
+                wind(b, dots, z, px(push), strength, t, i as u32);
             }
-            ZoneKind::Gravity { scale } => gravity(b, glow, z, scale, t, i as u32),
+            ZoneKind::Gravity { scale } => gravity(b, dots, glow, z, scale, t, i as u32),
             ZoneKind::Water => {}
         }
     }
 }
 
-/// A quad that fades out towards the left and right (or, if `flat`, the top and bottom).
-fn soft_box(b: &mut Brush, c: Vector2, half: Vector2, flat: bool, color: Color) {
-    let clear = fade(color, 0.0);
-    let edge = 0.3;
-    for (from, to, ca, cb) in [
-        (-1.0, -1.0 + edge, clear, color),
-        (-1.0 + edge, 1.0 - edge, color, color),
-        (1.0 - edge, 1.0, color, clear),
-    ] {
-        let at = |k: f32, s: f32| if flat { v2(s, k) } else { v2(k, s) } * half + c;
-        b.gradient_quad(
-            [at(from, -1.0), at(to, -1.0), at(to, 1.0), at(from, 1.0)],
-            [ca, cb, cb, ca],
-        );
+/// Fat arrow of a stencil, pointing along `u`: a head with a gap between it and two bars.
+fn stencil_arrow(b: &mut Brush, at: Vector2, u: Vector2, size: f32, color: Color) {
+    let xf = Xf::new(at, u.y.atan2(u.x)).scale(size, size);
+    b.poly(&xf.all(&[v2(0.0, -0.8), v2(0.9, 0.0), v2(0.0, 0.8)]), color);
+    for x in [-0.35, -0.85] {
+        let w = 0.17;
+        b.poly(&xf.all(&rect_points(v2(x, 0.0), v2(w, 0.33))), color);
     }
 }
 
-fn wind(b: &mut Brush, z: &ZoneDef, push: Vector2, strength: f32, t: f32, seed: u32) {
+/// Lines out of a comic strip with a curl at the end, arrows on the wall, and litter on the move.
+fn wind(
+    b: &mut Brush,
+    dots: &mut Brush,
+    z: &ZoneDef,
+    push: Vector2,
+    strength: f32,
+    t: f32,
+    seed: u32,
+) {
     let (c, half) = (px(z.pos), px(z.half));
     let along = push.normalized_or_zero();
     let across = v2(-along.y, along.x);
     let reach = |d: Vector2| d.x.abs() * half.x + d.y.abs() * half.y;
     let (long, wide) = (reach(along), reach(across));
-    let flat = along.x.abs() > along.y.abs();
-    soft_box(b, c, half, flat, fade(Color::WHITE, 0.03 + 0.07 * strength));
+    let paper = rgb(PAPER);
+    let at = |x: f32, y: f32| c + along * x + across * y;
+    let (on, off) = (fade(paper, 0.05 + 0.13 * strength), fade(paper, 0.0));
+    dots.gradient_quad(
+        [at(-long, -wide), at(-long, wide), at(long, wide), at(long, -wide)],
+        [on, on, off, off],
+    );
+    // Sprayed on the wall, so that it can be told even while there is no gust.
+    let lanes = (wide / 70.0).floor().max(1.0) as i32;
+    for lane in 0..lanes {
+        let y = ((lane as f32 + 0.5) / lanes as f32 * 2.0 - 1.0) * wide;
+        let n = (long * 2.0 / 190.0).floor().max(1.0) as i32;
+        for i in 0..n {
+            let x = ((i as f32 + 0.5) / n as f32 * 2.0 - 1.0) * long;
+            let size = (wide / lanes as f32 * 0.5).min(34.0);
+            stencil_arrow(b, at(x, y), along, size, fade(paper, 0.2 + 0.18 * strength));
+        }
+    }
     let speed = 0.25 + push.length() / 60.0 * 0.016;
-    let n = ((long * wide) / 14000.0).clamp(6.0, 40.0) as u32;
+    let n = ((long * wide) / 17000.0).clamp(5.0, 26.0) as u32;
+    let inside = |p: Vector2| {
+        let d = p - c;
+        d.x.abs() <= half.x && d.y.abs() <= half.y
+    };
     for i in 0..n {
         let k = seed * 71 + i;
         let life = t * speed * (0.7 + 0.6 * hash(k)) + hash(k + 400);
         let (lap, run) = (life.floor() as u32, life.fract());
         let lane = (hash(k * 13 + lap) * 2.0 - 1.0) * (wide - 14.0);
-        let len = 60.0 + 80.0 * hash(k + 90);
-        let alpha = (0.12 + 0.5 * strength) * (run * (1.0 - run) * 6.0).min(1.0);
+        let len = 90.0 + 90.0 * hash(k + 90);
         let head = (run * 2.0 - 1.0) * (long + len * 0.5);
-        let point = |s: f32| {
-            let x = head - s * len;
-            let sway = (x * 0.02 + k as f32).sin() * 7.0;
-            c + along * x + across * (lane + sway)
-        };
-        let inside = |p: Vector2| {
-            let d = p - c;
-            d.x.abs() <= half.x && d.y.abs() <= half.y
-        };
-        for s in 0..5 {
-            let (p, q) = (point(s as f32 / 5.0), point((s + 1) as f32 / 5.0));
-            if inside(p) && inside(q) {
-                let fall = 1.0 - s as f32 / 5.0;
-                b.line(p, q, 1.5 + 3.0 * fall, fade(Color::WHITE, alpha * fall));
+        let sway = |x: f32| lane + (x * 0.02 + k as f32).sin() * 7.0;
+        if i % 4 == 3 {
+            // Somebody's homework.
+            let q = at(head, sway(head) + (t * 5.0 + k as f32).sin() * 12.0);
+            if inside(q) {
+                let xf = Xf::new(q, t * 6.0 * (0.4 + hash(k)) + k as f32);
+                let flat = 0.3 + 0.7 * (t * 7.0 + k as f32).sin().abs();
+                let bit = [v2(-9.0, -7.0), v2(8.0, -8.0), v2(9.0, 6.0), v2(-7.0, 8.0)];
+                let bit = bit.map(|p| xf.p(v2(p.x, p.y * flat)));
+                b.poly(&inset(&bit, -2.4), rgb(INK));
+                b.poly(&bit, rgb(PAPER_EDGE));
             }
+            continue;
+        }
+        let show = (0.25 + 0.75 * strength) * (run * (1.0 - run) * 6.0).min(1.0);
+        let mut path: Vec<Vector2> =
+            (0..=5).map(|s| head - len * (1.0 - s as f32 / 5.0)).map(|x| at(x, sway(x))).collect();
+        let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+        let hub = at(head, sway(head) - side * 11.0);
+        path.extend((1..7).map(|s| {
+            let a = side * (FRAC_PI_2 - s as f32 * 0.72);
+            hub + (along * a.cos() + across * a.sin()) * (11.0 - s as f32)
+        }));
+        path.retain(|&p| inside(p));
+        if path.len() > 2 && show > 0.05 {
+            b.polyline(&path, 7.0 * show, fade(rgb(INK), 0.35 * show));
+            b.polyline(&path, 3.6 * show, fade(paper, 0.4 + 0.5 * show));
         }
     }
 }
 
-fn gravity(b: &mut Brush, glow: &mut Brush, z: &ZoneDef, scale: f32, t: f32, seed: u32) {
+/// Purple is up, blue is less, red is more.
+fn gravity(
+    b: &mut Brush,
+    dots: &mut Brush,
+    glow: &mut Brush,
+    z: &ZoneDef,
+    scale: f32,
+    t: f32,
+    seed: u32,
+) {
     let (c, half) = (px(z.pos), px(z.half));
     let color = rgb(if scale < 0.0 {
-        0xb06bff
+        0xa45cff
     } else if scale < 1.0 {
-        0x7fb8ff
+        0x58a8ff
     } else {
-        0xff8f6b
+        0xff6f4a
     });
     let down = if scale < 0.0 { -1.0 } else { 1.0 };
-    let (deep, thin) = (fade(color, 0.3), fade(color, 0.09));
-    let (at_top, at_bottom) = if down < 0.0 { (deep, thin) } else { (thin, deep) };
     let corner = |x: f32, y: f32| c + v2(x, y) * half;
-    b.gradient_quad(
-        [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
-        [at_top, at_top, at_bottom, at_bottom],
-    );
-    // Dashed walls that run in the direction things fall in.
-    for x in [-1.0, 1.0] {
-        let dash = 34.0;
-        let n = (half.y * 2.0 / dash) as i32 + 1;
-        let run = (t * 40.0 * down).rem_euclid(dash);
-        for i in -1..n {
-            let from = (i as f32 * dash + run).clamp(0.0, half.y * 2.0);
-            let to = (i as f32 * dash + run + dash * 0.5).clamp(0.0, half.y * 2.0);
-            if to - from > 2.0 {
-                let top = corner(x, -1.0);
-                b.line(top + v2(0.0, from), top + v2(0.0, to), 4.0, fade(color, 0.75));
+    let whole = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+    b.gradient_quad(whole, [fade(color, 0.12); 4]);
+    // The dots grow in the direction things fall in.
+    let (much, little) = (fade(color, 0.62), fade(color, 0.03));
+    let (at_top, at_bottom) = if down < 0.0 { (much, little) } else { (little, much) };
+    dots.gradient_quad(whole, [at_top, at_top, at_bottom, at_bottom]);
+    // Walls of tape that run the same way.
+    let dash = 44.0;
+    let n = (half.y * 2.0 / dash) as i32 + 1;
+    let run = (t * 40.0 * down).rem_euclid(dash);
+    for (width, c) in [(11.0, rgb(INK)), (6.0, color)] {
+        for x in [-1.0, 1.0] {
+            for i in -1..n {
+                let from = (i as f32 * dash + run).clamp(0.0, half.y * 2.0);
+                let to = (i as f32 * dash + run + dash * 0.58).clamp(0.0, half.y * 2.0);
+                if to - from > 3.0 {
+                    let top = corner(x, -1.0);
+                    let bar =
+                        rect_points(top + v2(0.0, (from + to) * 0.5), v2(width, to - from) * 0.5);
+                    b.poly(&bar, c);
+                }
             }
         }
     }
-    let n = (half.x * half.y / 5000.0).clamp(5.0, 30.0) as u32;
+    // One large arrow after the other, falling (or whatever it is called up there).
+    let size = (half.x * 0.4).min(38.0);
+    let rows = (half.y * 2.0 / 170.0).ceil().max(1.0) as i32;
+    for i in 0..rows {
+        let run = (t * 0.1 * (0.6 + scale.abs()) + i as f32 / rows as f32).fract();
+        let y = if down > 0.0 { run } else { 1.0 - run } * 2.0 - 1.0;
+        let show = (run * (1.0 - run) * 7.0).min(1.0);
+        stencil_arrow(
+            b,
+            corner(0.0, y * 0.9),
+            v2(0.0, down),
+            size,
+            fade(lighter(color, 0.45), 0.5 * show),
+        );
+    }
+    let n = (half.x * half.y / 9000.0).clamp(4.0, 16.0) as u32;
     for i in 0..n {
         let k = seed * 57 + i;
         let run = (t * 0.16 * (0.6 + scale.abs()) * (0.6 + hash(k)) + hash(k + 70)).fract();
         let y = if down > 0.0 { run } else { 1.0 - run } * 2.0 - 1.0;
-        let x = (hash(k + 5) * 2.0 - 1.0) * 0.9;
+        let at = corner((hash(k + 5) * 2.0 - 1.0) * 0.86, y * 0.96);
         let ends = (run * (1.0 - run) * 8.0).min(1.0);
-        let at = corner(x, y);
-        if i % 3 == 0 {
-            for s in [-1.0, 1.0] {
-                b.line(
-                    at + v2(9.0 * s, -8.0 * down),
-                    at,
-                    4.0,
-                    fade(lighter(color, 0.4), 0.6 * ends),
-                );
-            }
-        } else {
-            glow.circle(at, 2.0 + 3.0 * hash(k + 8), fade(color, 0.7 * ends));
-        }
+        let r = (3.0 + 4.0 * hash(k + 8)) * ends;
+        let turn = t * (hash(k + 3) - 0.5) * 3.0;
+        // Crumbs that lost their way.
+        let bit = star_points(at, r, r * 0.75, 3, turn);
+        b.star(at, &star_points(at, r + 2.5, r * 0.75 + 2.5, 3, turn), rgb(INK), rgb(INK));
+        b.star(at, &bit, lighter(color, 0.5), lighter(color, 0.5));
     }
+    glow.glow(corner(0.0, down), half.x.min(half.y) * 1.3, fade(color, 0.16));
 }
 
 /// In front of everything, so that whoever is in the water looks like it.
-pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, terrain: &Terrain, t: f32) {
+/// `dots` as in [`paint_zones`], but over everything.
+pub fn paint_water(
+    b: &mut Brush,
+    dots: &mut Brush,
+    glow: &mut Brush,
+    map: &MapDef,
+    terrain: &Terrain,
+    t: f32,
+) {
     let water = |z: &&ZoneDef| z.kind == ZoneKind::Water;
     for z in map.zones.iter().filter(water) {
         let (c, half) = (px(z.pos), px(z.half));
@@ -155,8 +227,10 @@ pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, terrain: &Terr
         let color = rgb(WATER);
         let wave =
             |x: f32| top + (x * 0.022 + t * 1.5).sin() * 3.5 + (x * 0.051 - t * 2.1).sin() * 2.0;
-        let (light, deep) = (fade(lighter(color, 0.15), 0.42), fade(darker(color, 0.55), 0.62));
-        let tint = |y: f32| mix(light, deep, ((y - top) / (bottom - top)).clamp(0.0, 1.0));
+        let (light, deep) = (fade(color, 0.4), fade(darker(color, 0.6), 0.66));
+        let depth = |y: f32| ((y - top) / (bottom - top)).clamp(0.0, 1.0);
+        let tint = |y: f32| mix(light, deep, depth(y));
+        let spot = |y: f32| fade(rgb(0x0b2f42), 0.04 + 0.34 * depth(y));
         // In columns that leave out the ground. They also end at its corners, so that each piece
         // of it is either in the whole column or not at all.
         let walls: Vec<Vec<Vector2>> = terrain
@@ -190,39 +264,36 @@ pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, terrain: &Terr
             for [tl, bl, tr, br] in blocks {
                 if tl > yl || tr > yr {
                     let (tl, tr) = (tl.max(yl), tr.max(yr));
-                    b.gradient_quad(
-                        [v2(l, yl), v2(r, yr), v2(r, tr), v2(l, tl)],
-                        [tint(yl), tint(yr), tint(tr), tint(tl)],
-                    );
+                    let area = [v2(l, yl), v2(r, yr), v2(r, tr), v2(l, tl)];
+                    b.gradient_quad(area, area.map(|p| tint(p.y)));
+                    dots.gradient_quad(area, area.map(|p| spot(p.y)));
                 }
                 (yl, yr) = (yl.max(bl), yr.max(br));
             }
             if open {
                 let (a, z) = (v2(l, wave(l)), v2(r, wave(r)));
-                b.line(a, z, 6.0, fade(lighter(color, 0.75), 0.9));
-                let low = v2(0.0, 9.0);
-                b.line(a + low, z + low, 3.0, fade(lighter(color, 0.6), 0.3));
+                b.line(a - v2(0.0, 3.0), z - v2(0.0, 3.0), 4.0, fade(rgb(INK), 0.9));
+                b.line(a + v2(0.0, 1.5), z + v2(0.0, 1.5), 5.0, rgb(0xe2f3f2));
+                // Broken lines below it, as in a woodcut.
+                for (k, down) in [(0.0f32, 13.0), (1.7, 23.0)] {
+                    let on = |x: f32| (x * 0.031 + t * 0.9 + k * 2.0).sin() > 0.1 + 0.3 * k;
+                    if on(l) && on(r) {
+                        let low = v2(0.0, down);
+                        b.line(a + low, z + low, 3.0 - 0.6 * k, fade(rgb(0xe2f3f2), 0.55));
+                    }
+                }
             }
         }
-        // Light falling in, and bubbles.
-        for i in 0..(half.x / 70.0).ceil() as u32 {
-            let k = hash(i + 3) + 0.02 * (t * 0.5 + i as f32).sin();
-            let x = c.x + (k * 1.8 - 0.9) * half.x;
-            let (w, len) = (12.0 + 22.0 * hash(i + 8), half.y * (0.9 + 0.7 * hash(i + 6)));
-            let a = 0.09 + 0.05 * (t * 0.8 + i as f32 * 2.0).sin();
-            let (on, off) = (fade(Color::WHITE, a), fade(Color::WHITE, 0.0));
-            let low = (wave(x) + len).min(bottom);
-            glow.gradient_quad(
-                [
-                    v2(x - w, wave(x)),
-                    v2(x + w, wave(x)),
-                    v2(x + w - 34.0, low),
-                    v2(x - w - 34.0, low),
-                ],
-                [on, on, off, off],
-            );
-        }
-        for i in 0..(half.x / 45.0).ceil() as u32 {
+        glow.gradient_quad(
+            [
+                v2(c.x - half.x, top),
+                v2(c.x + half.x, top),
+                v2(c.x + half.x, top + 40.0),
+                v2(c.x - half.x, top + 40.0),
+            ],
+            [fade(color, 0.1), fade(color, 0.1), fade(color, 0.0), fade(color, 0.0)],
+        );
+        for i in 0..(half.x / 55.0).ceil() as u32 {
             let life = t * (0.16 + 0.14 * hash(i + 20)) + hash(i + 40);
             let (lap, run) = (life.floor() as u32, life.fract());
             let x =
@@ -232,7 +303,8 @@ pub fn paint_water(b: &mut Brush, glow: &mut Brush, map: &MapDef, terrain: &Terr
             if terrain.solid(v2(x, y)).is_some() {
                 continue;
             }
-            b.ring(v2(x, y), r, 1.8, fade(Color::WHITE, 0.5 * (1.0 - run * 0.4)));
+            b.ring(v2(x, y), r, 4.0, fade(rgb(INK), 0.45));
+            b.ring(v2(x, y), r, 2.0, fade(rgb(0xe2f3f2), 0.85));
         }
     }
 }
@@ -252,7 +324,8 @@ fn slice(points: &[Vector2], x: f32) -> Option<(f32, f32)> {
 
 // ---------------------------------------------------------------- portals
 
-/// `used` is how long ago each portal was last gone through.
+/// Holes that somebody tore into the wall, with a lot of colour behind them. `used` is how long
+/// ago each portal was last gone through.
 pub fn paint_portals(b: &mut Brush, glow: &mut Brush, map: &MapDef, used: &[f32], t: f32) {
     for (i, p) in map.portals.iter().enumerate() {
         let color = portal_color(i);
@@ -260,37 +333,52 @@ pub fn paint_portals(b: &mut Brush, glow: &mut Brush, map: &MapDef, used: &[f32]
         for (k, end) in p.ends.iter().enumerate() {
             let xf = Xf::new(px(end.pos), end.facing);
             let tall = p.half * PIXELS_PER_METRE;
-            let wide = (tall * 0.26).min(24.0) * (1.0 + 0.35 * flare);
+            let wide = (tall * 0.28).min(26.0) * (1.0 + 0.35 * flare);
             // Light spilling out of the front.
             let cone =
                 [v2(0.0, -tall), v2(0.0, tall), v2(120.0, tall * 1.25), v2(120.0, -tall * 1.25)];
-            let (on, off) = (fade(color, 0.22 + 0.4 * flare), fade(color, 0.0));
+            let (on, off) = (fade(color, 0.2 + 0.4 * flare), fade(color, 0.0));
             glow.gradient_quad(cone.map(|q| xf.p(q)), [on, on, off, off]);
-            b.oval(&xf, v2(0.0, 0.0), v2(wide + 9.0, tall + 9.0), rgb(INK));
-            b.oval(&xf, v2(0.0, 0.0), v2(wide + 5.0, tall + 5.0), color);
-            b.oval(&xf, v2(0.0, 0.0), v2(wide, tall), darker(color, 0.75));
-            // Rings falling into it.
+            let seed = (i * 2 + k) as u32;
+            // An oval with bites and tatters, turned by `turn` steps.
+            let torn = |grow: f32, rough: f32, turn: u32| -> Vec<Vector2> {
+                (0..26u32)
+                    .map(|j| {
+                        let a = j as f32 * TAU / 26.0;
+                        let bite = rough * (hash(seed * 97 + (j + turn) % 26) - 0.5);
+                        xf.p(v2(a.cos() * (wide + grow + bite), a.sin() * (tall + grow + bite)))
+                    })
+                    .collect()
+            };
+            let mid = xf.origin();
+            let mut layer = |pts: &[Vector2], c: Color| b.star(mid, pts, c, c);
+            layer(&torn(15.0, 13.0, 0), rgb(INK));
+            layer(&torn(10.0, 13.0, 0), rgb(PAPER));
+            layer(&torn(4.0, 7.0, 5), color);
+            layer(&torn(-1.0, 7.0, 9), darker(color, 0.78));
+            // Shreds falling into it.
             for j in 0..4 {
                 let run = (t * 0.55 + j as f32 / 4.0 + k as f32 * 0.5).fract();
-                let size = 1.0 - run;
-                let c = mix(darker(color, 0.55), lighter(color, 0.45), size);
-                let shift = v2(-wide * 0.25 * run, 0.0);
-                b.oval(
-                    &xf,
-                    shift,
-                    v2(wide, tall) * (size * 0.96),
-                    fade(c, 0.75 * (run * 5.0).min(1.0)),
-                );
+                let size = (1.0 - run) * 0.94;
+                let c = if j % 2 == 0 { color } else { darker(color, 0.5) };
+                let shape: Vec<_> = (0..16u32)
+                    .map(|n| {
+                        let a = n as f32 * TAU / 16.0 + run * 1.6;
+                        let reach = size * if n % 2 == 0 { 1.0 } else { 0.8 };
+                        xf.p(v2(a.cos() * wide * reach - wide * 0.2 * run, a.sin() * tall * reach))
+                    })
+                    .collect();
+                b.stroke(&shape, 2.0 + 5.0 * size, fade(c, (run * 5.0).min(1.0)), true);
             }
-            b.oval(&xf, v2(-wide * 0.2, 0.0), v2(wide, tall) * 0.16, lighter(color, 0.8));
-            // Beads running around the rim.
-            for j in 0..6 {
-                let a = t * 1.6 + j as f32 * TAU / 6.0;
-                let at = xf.p(v2(a.cos() * (wide + 3.0), a.sin() * (tall + 3.0)));
-                b.circle(at, 3.6, Color::WHITE);
-                glow.glow(at, 22.0, fade(color, 0.6));
+            b.oval(&xf, v2(-wide * 0.2, 0.0), v2(wide, tall) * 0.15, lighter(color, 0.85));
+            // Which ones belong together, for those who cannot tell by the colour: one pip, two, ...
+            for j in 0..=i {
+                let y = (j as f32 - i as f32 * 0.5) * 17.0;
+                let at = xf.p(v2(-wide - 21.0, y));
+                b.circle(at, 7.5, rgb(INK));
+                b.circle(at, 5.0, color);
             }
-            glow.glow(xf.origin(), tall * (1.7 + flare), fade(color, 0.3 + 0.5 * flare));
+            glow.glow(mid, tall * (1.5 + flare), fade(color, 0.2 + 0.5 * flare));
         }
     }
 }
@@ -301,8 +389,8 @@ pub fn paint_portals(b: &mut Brush, glow: &mut Brush, map: &MapDef, used: &[f32]
 pub fn paint_belt(b: &mut Brush, outline: &[Vector2], xf: &Xf, belt: f32, line: Color, t: f32) {
     let sign = if area(outline) > 0.0 { 1.0 } else { -1.0 };
     let n = outline.len();
-    let (rubber, slat) = (rgb(0x343a4d), rgb(0x59627a));
-    let arrow = rgb(0xffcf3f);
+    let (rubber, slat) = (rgb(0x252224), rgb(0x55504e));
+    let arrow = rgb(YELLOW);
     for i in 0..n {
         let (a, z) = (outline[i], outline[(i + 1) % n]);
         let len = (z - a).length();
@@ -322,7 +410,7 @@ pub fn paint_belt(b: &mut Brush, outline: &[Vector2], xf: &Xf, belt: f32, line: 
         let run = (belt * PIXELS_PER_METRE * t).rem_euclid(gap);
         for k in -1..(len / gap) as i32 + 1 {
             let x = k as f32 * gap + run;
-            let (l, r) = (x.clamp(3.0, len - 3.0), (x + 5.0).clamp(3.0, len - 3.0));
+            let (l, r) = (x.clamp(3.0, len - 3.0), (x + 4.0).clamp(3.0, len - 3.0));
             if r > l {
                 b.poly(&[at(l, 1.0), at(r, 1.0), at(r, depth), at(l, depth)], slat);
             }
@@ -343,20 +431,38 @@ pub fn paint_belt(b: &mut Brush, outline: &[Vector2], xf: &Xf, belt: f32, line: 
                 }
             }
         }
-        b.line(at(3.0, 2.0), at(len - 3.0, 2.0), 2.5, fade(Color::WHITE, 0.35));
-        for x in [9.0, len - 9.0] {
-            b.circle(at(x, depth * 0.5 + 1.0), 7.5, line);
-            b.circle(at(x, depth * 0.5 + 1.0), 5.5, slat);
-            let spoke = dir(belt * t * 6.0) * 4.0;
-            b.line(at(x, depth * 0.5 + 1.0) - spoke, at(x, depth * 0.5 + 1.0) + spoke, 2.0, line);
+        b.line(at(3.0, 1.5), at(len - 3.0, 1.5), 3.0, rgb(STEEL_LIGHT));
+        // Drums at the ends, that turn.
+        for x in [10.0, len - 10.0] {
+            let hub = at(x, depth * 0.5 + 1.0);
+            b.circle(hub, 11.0, line);
+            b.circle(hub, 8.0, rgb(STEEL_LIGHT));
+            for k in 0..3 {
+                let spoke = dir(belt * t * 6.0 + k as f32 * PI / 3.0) * 7.0;
+                b.line(hub - spoke, hub + spoke, 2.4, line);
+            }
+            b.circle(hub, 3.0, arrow);
         }
     }
 }
 
 // ---------------------------------------------------------------- cannons
 
-const CANNON: u32 = 0x3f4a66;
-const BRASS: u32 = 0xffc34a;
+const CANNON: u32 = 0x57524f;
+
+/// Rows of dots on the shaded side of something round that lies along x.
+fn shaded(b: &mut Brush, xf: &Xf, x: (f32, f32), y: f32) {
+    let n = ((x.1 - x.0) / 9.0) as i32;
+    for i in 0..=n {
+        for (row, r) in [(0.0, 3.3), (1.0, 2.3), (2.0, 1.4)] {
+            let shift = if row == 1.0 { 4.5 } else { 0.0 };
+            let at = v2(x.0 + i as f32 * 9.0 + shift, y - row * 7.0);
+            if at.x < x.1 {
+                b.circle(xf.p(at), r, fade(rgb(INK), 0.75));
+            }
+        }
+    }
+}
 
 /// The barrel, behind whoever sits in it.
 pub fn paint_cannons(b: &mut Brush, glow: &mut Brush, map: &MapDef, fired: &[f32], clock: f32) {
@@ -365,28 +471,29 @@ pub fn paint_cannons(b: &mut Brush, glow: &mut Brush, map: &MapDef, fired: &[f32
         let xf = Xf::new(px(c.pos), c.facing_at(clock)).shift(v2(-kick, 0.0));
         let ink = rgb(INK);
         let barrel = [v2(-34.0, -39.0), v2(50.0, -34.0), v2(50.0, 34.0), v2(-34.0, 39.0)];
-        b.poly(&xf.all(&rounded(&inset(&barrel, -5.0), 12.0)), ink);
-        b.poly(&xf.all(&rounded(&barrel, 9.0)), darker(rgb(CANNON), 0.45));
+        b.poly(&xf.all(&inset(&barrel, -5.0)), ink);
+        b.poly(&xf.all(&barrel), rgb(0x2b2829));
         // What is left of the wait, as lamps along the barrel that go on one by one.
         let charge = c.charge_at(clock);
         for i in 0..4 {
             let lit = charge > (i as f32 + 0.5) / 4.0;
             for side in [-1.0, 1.0] {
                 let at = xf.p(v2(-18.0 + i as f32 * 17.0, side * 41.0));
-                b.circle(at, 7.0, ink);
-                b.circle(at, 4.5, if lit { rgb(BRASS) } else { rgb(0x59627c) });
+                b.circle(at, 8.0, ink);
+                b.circle(at, 5.0, if lit { rgb(YELLOW) } else { rgb(0x6c6761) });
                 if lit {
-                    glow.glow(at, 20.0, fade(rgb(BRASS), 0.4));
+                    glow.glow(at, 20.0, fade(rgb(YELLOW), 0.45));
                 }
             }
         }
         // Where it points.
         for i in 0..3 {
             let k = (clock * 1.3 + i as f32 / 3.0).fract();
-            let tip = 68.0 + k * 44.0;
-            let c = fade(rgb(BRASS), (1.0 - k) * (k * 6.0).min(1.0) * (0.35 + 0.5 * charge));
-            for side in [-1.0, 1.0] {
-                b.line(xf.p(v2(tip - 9.0, side * 12.0)), xf.p(v2(tip, 0.0)), 5.0, c);
+            let show = (1.0 - k) * (k * 6.0).min(1.0) * (0.45 + 0.55 * charge);
+            for (w, c) in [(9.0, ink), (4.5, rgb(YELLOW))] {
+                let tip = 72.0 + k * 44.0;
+                let arrow = [v2(tip - 11.0, -14.0), v2(tip, 0.0), v2(tip - 11.0, 14.0)];
+                b.polyline(&xf.all(&arrow), w, fade(c, show));
             }
         }
         glow.glow(xf.p(v2(52.0, 0.0)), 130.0, fade(rgb(0xffb050), (-since * 6.0).exp()));
@@ -399,29 +506,47 @@ pub fn paint_cannon_fronts(b: &mut Brush, map: &MapDef, fired: &[f32], clock: f3
         let kick = (-since * 7.0).exp() * 15.0;
         let base = px(c.pos);
         let xf = Xf::new(base, c.facing_at(clock)).shift(v2(-kick, 0.0));
-        let (ink, steel) = (rgb(INK), rgb(CANNON));
+        let (ink, steel, light) = (rgb(INK), rgb(CANNON), rgb(STEEL_LIGHT));
+        // The knob at the back, and a short fuse.
+        b.circle(xf.p(v2(-46.0, 0.0)), 13.0, ink);
+        b.circle(xf.p(v2(-46.0, 0.0)), 9.0, light);
         let cup = [v2(-36.0, -40.0), v2(2.0, -37.0), v2(-8.0, 0.0), v2(2.0, 37.0), v2(-36.0, 40.0)];
-        b.circle(xf.p(v2(-44.0, 0.0)), 12.0, ink);
-        b.circle(xf.p(v2(-44.0, 0.0)), 8.0, rgb(BRASS));
-        b.poly(&xf.all(&rounded(&inset(&cup, -4.0), 10.0)), ink);
-        b.poly(&xf.all(&rounded(&cup, 9.0)), steel);
-        b.line(xf.p(v2(-24.0, -27.0)), xf.p(v2(-24.0, 27.0)), 5.0, lighter(steel, 0.22));
-        for y in [-1.0, 1.0] {
-            b.line(xf.p(v2(43.0, y * 29.0)), xf.p(v2(43.0, y * 39.0)), 15.0, ink);
-            b.line(xf.p(v2(43.0, y * 30.0)), xf.p(v2(43.0, y * 38.0)), 8.0, rgb(BRASS));
+        let mid = xf.p(v2(-22.0, 0.0));
+        let grown =
+            [v2(-41.0, -45.0), v2(9.0, -42.0), v2(-2.0, 0.0), v2(9.0, 42.0), v2(-41.0, 45.0)];
+        b.star(mid, &xf.all(&grown), ink, ink);
+        b.star(mid, &xf.all(&cup), steel, steel);
+        b.line(xf.p(v2(-30.0, -34.0)), xf.p(v2(-4.0, -31.0)), 5.0, light);
+        shaded(b, &xf, (-31.0, -3.0), 32.0);
+        for y in [-22.0, -8.0, 8.0, 22.0] {
+            b.circle(xf.p(v2(-29.0, y)), 3.6, ink);
+            b.circle(xf.p(v2(-29.6, y - 0.6)), 2.0, light);
         }
-        // A star on a wheel.
+        // Barrier tape around the muzzle: do not stand here.
+        for y in [-1.0, 1.0] {
+            let ring = rect_points(v2(44.0, y * 34.0), v2(9.0, 8.0));
+            b.poly(&xf.all(&inset(&ring, -4.0)), ink);
+            b.poly(&xf.all(&ring), rgb(YELLOW));
+            let bar = [v2(-4.0, 9.0), v2(2.0, 9.0), v2(6.0, -9.0), v2(0.0, -9.0)];
+            b.poly(&xf.all(&bar.map(|q| q + v2(44.0, y * 34.0))), ink);
+        }
+        // A cart wheel with a star somebody sprayed on it.
         let hub = base + v2(0.0, 26.0);
-        b.circle(hub, 26.0, ink);
-        b.circle(hub, 21.0, rgb(0xc7503f));
-        b.poly(&star_points(hub, 15.0, 6.5, 5, -PI / 2.0), rgb(0xffe6b0));
+        b.circle(hub, 29.0, ink);
+        b.circle(hub, 24.0, rgb(0x8f8a83));
+        b.circle(hub, 19.0, ink);
+        b.circle(hub, 16.5, rgb(0xc23b30));
+        b.poly(&star_points(hub, 14.0, 6.0, 5, -PI / 2.0), rgb(PAPER));
+        for i in 0..6 {
+            b.circle(hub + dir(i as f32 * TAU / 6.0 + 0.3) * 21.5, 1.9, ink);
+        }
     }
 }
 
 // ---------------------------------------------------------------- lasers
 
 pub fn paint_beams(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
-    let red = rgb(0xff2f4f);
+    let red = rgb(0xff2a2f);
     for def in &map.beams {
         let (from, to) = def.ends_at(clock);
         let (from, to) = (px(from), px(to));
@@ -431,35 +556,60 @@ pub fn paint_beams(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t:
             BeamPhase::On(_) => 1.0,
             BeamPhase::Off(left) => (1.0 - left / BeamDef::WARNING).max(0.0),
         };
+        let across = v2(-along.y, along.x);
+        let len = (to - from).length();
         if let BeamPhase::On(since) = phase {
             let snap = 1.0 + 1.4 * (-since * 9.0).exp();
-            let w = BeamDef::HALF * 2.0 * PIXELS_PER_METRE * snap * (1.0 + 0.1 * (t * 47.0).sin());
-            glow.line(from, to, w * 3.6, fade(red, 0.22));
-            glow.line(from, to, w * 2.0, fade(red, 0.4));
-            b.line(from, to, w, red);
-            b.line(from, to, w * 0.42, rgb(0xffe8ea));
-        } else if warn > 0.0 {
-            // Dashes that flicker faster and faster.
-            let on = (warn * warn * 34.0).sin() > -0.35;
-            let len = (to - from).length();
+            let w = BeamDef::HALF * 2.0 * PIXELS_PER_METRE * snap;
+            glow.line(from, to, w * 3.4, fade(red, 0.3));
+            // Teeth that run along it: it cuts, and it can be seen from the corner of an eye.
+            let n = (len / 15.0).max(2.0) as i32;
+            let edge = |reach: f32| -> Vec<(Vector2, Vector2)> {
+                (0..=n)
+                    .map(|i| {
+                        let q = from + along * (len * i as f32 / n as f32);
+                        let k = hash((i + 1) as u32 * 7 + (t * 24.0) as u32 * 131);
+                        let out = if i == 0 || i == n { 0.4 } else { 0.8 + 0.75 * k };
+                        (q + across * (reach * out), q - across * (reach * out))
+                    })
+                    .collect()
+            };
+            for (reach, c) in [(w * 0.5 + 5.0, rgb(INK)), (w * 0.5 + 1.5, red)] {
+                for s in edge(reach).windows(2) {
+                    b.gradient_quad([s[0].0, s[1].0, s[1].1, s[0].1], [c; 4]);
+                }
+            }
+            b.line(from, to, w * 0.46, rgb(0xfff4ec));
+        } else {
+            // Where it will be: thin and still, then dashes that flicker faster and faster.
+            let on = warn > 0.0 && (warn * warn * 34.0).sin() > -0.35;
             let n = (len / 26.0) as i32;
             for i in 0..n {
                 let at = from + along * ((i as f32 + 0.25) * 26.0);
-                let c = fade(red, if on { 0.35 + 0.5 * warn } else { 0.12 });
-                b.line(at, at + along * 12.0, 3.0 + 2.0 * warn, c);
+                if warn > 0.0 {
+                    b.line(at, at + along * 14.0, 7.0 + 3.0 * warn, fade(rgb(INK), 0.7));
+                    let c = if on { red } else { darker(red, 0.55) };
+                    b.line(at, at + along * 14.0, 3.0 + 3.0 * warn, c);
+                } else {
+                    b.line(at, at + along * 7.0, 2.4, fade(red, 0.38));
+                }
             }
-        } else {
-            // Where it will be.
-            b.line(from, to, 1.5, fade(red, 0.16));
         }
         for (at, d) in [(from, along), (to, along * -1.0)] {
+            // A box in warning colours with an eye that wakes up.
             let xf = Xf::new(at, d.y.atan2(d.x));
-            let body = [v2(-16.0, -17.0), v2(8.0, -11.0), v2(8.0, 11.0), v2(-16.0, 17.0)];
-            b.poly(&xf.all(&rounded(&inset(&body, -4.0), 7.0)), rgb(INK));
-            b.poly(&xf.all(&rounded(&body, 5.0)), rgb(0x68738c));
-            b.line(xf.p(v2(-10.0, -9.0)), xf.p(v2(-10.0, 9.0)), 4.0, rgb(0xffcf3f));
-            b.circle(xf.p(v2(6.0, 0.0)), 8.0, rgb(INK));
-            b.circle(xf.p(v2(6.0, 0.0)), 5.5, mix(rgb(0x6a2233), rgb(0xff8a98), warn));
+            let body = [v2(-18.0, -19.0), v2(7.0, -13.0), v2(7.0, 13.0), v2(-18.0, 19.0)];
+            b.poly(&xf.all(&inset(&body, -4.0)), rgb(INK));
+            b.poly(&xf.all(&body), rgb(0x8f8a83));
+            let band = [v2(-13.0, -17.8), v2(-4.0, -15.6), v2(-4.0, 15.6), v2(-13.0, 17.8)];
+            b.poly(&xf.all(&band), rgb(DANGER));
+            for y in [-10.0, 0.0, 10.0] {
+                let bar = [v2(-13.0, y + 1.0), v2(-4.0, y - 5.0), v2(-4.0, y), v2(-13.0, y + 6.0)];
+                b.poly(&xf.all(&bar), rgb(PAPER));
+            }
+            b.circle(xf.p(v2(6.0, 0.0)), 10.0, rgb(INK));
+            b.circle(xf.p(v2(6.0, 0.0)), 6.5, mix(rgb(0x6a1a1c), rgb(0xff6a5a), warn));
+            b.circle(xf.p(v2(7.0, -1.0)), 2.6, fade(rgb(PAPER), 0.35 + 0.65 * warn));
             glow.glow(xf.p(v2(6.0, 0.0)), 44.0, fade(red, 0.5 * warn));
         }
     }
@@ -467,21 +617,30 @@ pub fn paint_beams(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t:
 
 // ---------------------------------------------------------------- magnets
 
-const PULLS: u32 = 0xff5a4d;
-const PUSHES: u32 = 0x4da6ff;
+const PULLS: u32 = 0xf0452f;
+const PUSHES: u32 = 0x2f93e8;
 
 /// The field; behind everything.
-pub fn paint_fields(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t: f32) {
+pub fn paint_fields(
+    b: &mut Brush,
+    dots: &mut Brush,
+    glow: &mut Brush,
+    map: &MapDef,
+    clock: f32,
+    t: f32,
+) {
     for m in &map.magnets {
         let (at, r) = (px(m.pos), m.radius * PIXELS_PER_METRE);
         let k = m.strength_at(clock) * m.pull.signum();
         let color = rgb(if k >= 0.0 { PULLS } else { PUSHES });
         let strong = k.abs();
-        glow.glow(at, r, fade(color, 0.05 + 0.13 * strong));
+        dots.glow(at, r, fade(color, 0.12 + 0.55 * strong));
+        glow.glow(at, r * 0.6, fade(color, 0.12 * strong));
         let dashes = (r / 14.0) as i32;
         for i in 0..dashes {
             let a = (i as f32 + t * 0.15) * TAU / dashes as f32;
-            b.arc(at, r - 3.0, 4.0, a, a + 0.55 * TAU / dashes as f32, fade(color, 0.45));
+            b.arc(at, r - 3.0, 8.0, a, a + 0.55 * TAU / dashes as f32, fade(rgb(INK), 0.4));
+            b.arc(at, r - 3.0, 4.0, a, a + 0.55 * TAU / dashes as f32, fade(color, 0.8));
         }
         // Arrowheads on their way in, or out.
         for i in 0..24 {
@@ -489,11 +648,17 @@ pub fn paint_fields(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, t
             let run = (t * 0.55 + if i >= 12 { 0.5 } else { 0.0 }).fract();
             let reach = if k >= 0.0 { 1.0 - run } else { run };
             let q = at + dir(a) * (r * (0.17 + 0.78 * reach));
-            let c = fade(color, 0.6 * strong * (run * (1.0 - run) * 4.0));
-            let back = dir(a) * if k >= 0.0 { 10.0 } else { -10.0 };
-            let side = v2(-back.y, back.x) * 0.8;
-            b.line(q, q + back + side, 4.0, c);
-            b.line(q, q + back - side, 4.0, c);
+            let show = strong * (run * (1.0 - run) * 4.0);
+            let back = dir(a) * if k >= 0.0 { 13.0 } else { -13.0 };
+            let side = v2(-back.y, back.x) * 0.75;
+            let head = [q, q + back + side, q + back * 0.6, q + back - side];
+            b.star(
+                q + back * 0.5,
+                &inset(&head, -3.0),
+                fade(rgb(INK), 0.6 * show),
+                fade(rgb(INK), 0.6 * show),
+            );
+            b.star(q + back * 0.5, &head, fade(color, show), fade(color, show));
         }
     }
 }
@@ -512,14 +677,35 @@ pub fn paint_magnets(b: &mut Brush, glow: &mut Brush, map: &MapDef, clock: f32, 
         }));
         path.extend([v2(19.0, -2.0), v2(19.0, 25.0)]);
         let path = xf.all(&path);
-        b.stroke(&path, 25.0, rgb(INK), false);
+        b.stroke(&path, 33.0, rgb(INK), false);
+        b.stroke(&path, 27.0, rgb(PAPER_WHITE), false);
+        b.stroke(&path, 23.0, rgb(INK), false);
         b.stroke(&path, 17.0, color, false);
         for x in [-19.0, 19.0] {
-            b.line(xf.p(v2(x, 18.0)), xf.p(v2(x, 28.0)), 17.0, rgb(0xeef2f8));
+            let pole = rect_points(v2(x, 24.0), v2(9.0, 7.5));
+            b.poly(&xf.all(&inset(&pole, -4.0)), rgb(INK));
+            b.poly(&xf.all(&pole), rgb(STEEL_LIGHT));
         }
-        let shine = [v2(-22.0, -6.0), v2(-15.0, -17.0), v2(-5.0, -23.0)];
-        b.polyline(&xf.all(&shine), 3.5, fade(Color::WHITE, 0.7));
-        glow.glow(xf.origin(), 78.0, fade(color, 0.3));
+        // Dents, and dots on the dark side.
+        for (x, y, r) in [(24.0, 4.0, 2.8), (24.0, 12.0, 2.2), (20.0, 8.0, 2.2), (22.0, -6.0, 2.2)]
+        {
+            b.circle(xf.p(v2(x, y)), r, fade(rgb(INK), 0.65));
+        }
+        let shine = [v2(-23.0, -4.0), v2(-17.0, -16.0), v2(-7.0, -22.0)];
+        b.polyline(&xf.all(&shine), 3.5, fade(Color::WHITE, 0.8));
+        // Sparks between the poles say which way: towards each other, or apart.
+        for i in 0..2 {
+            let run = (t * 1.7 + i as f32 * 0.5).fract();
+            let far = if k >= 0.0 { 1.0 - run } else { run };
+            let y = 40.0 + 15.0 * far;
+            let half = 17.0 + 7.0 * far;
+            let zig =
+                [v2(-half, y), v2(-half * 0.4, y - 5.0), v2(half * 0.2, y + 5.0), v2(half, y)];
+            let show = k.abs() * (run * (1.0 - run) * 4.0);
+            b.polyline(&xf.all(&zig), 6.0, fade(rgb(INK), show * 0.8));
+            b.polyline(&xf.all(&zig), 3.0, fade(lighter(color, 0.5), show));
+        }
+        glow.glow(xf.origin(), 78.0, fade(color, 0.22));
     }
 }
 
@@ -538,21 +724,45 @@ pub fn paint_plates(b: &mut Brush, glow: &mut Brush, map: &MapDef, states: &[Pla
         let color = plate_color(i);
         let half = px(def.half);
         let xf = Xf::new(px(def.pos), def.rot);
-        let foot = rect_points(v2(0.0, half.y - 3.0), v2(half.x + 7.0, 5.0));
-        let top = if down { half.y - 9.0 } else { (-half.y).min(half.y - 19.0) };
+        // A fat button on a steel plate. Pressed, it is nearly flush, and its lamps are on.
+        let foot = rect_points(v2(0.0, half.y - 3.0), v2(half.x + 11.0, 6.0));
+        let top = if down { half.y - 12.0 } else { (-half.y).min(half.y - 24.0) };
         let cap = [
-            v2(-half.x + 6.0, top),
-            v2(half.x - 6.0, top),
-            v2(half.x, half.y - 4.0),
-            v2(-half.x, half.y - 4.0),
+            v2(-half.x + 7.0, top),
+            v2(half.x - 7.0, top),
+            v2(half.x, top + 7.0),
+            v2(half.x, half.y - 6.0),
+            v2(-half.x, half.y - 6.0),
+            v2(-half.x, top + 7.0),
         ];
-        b.poly(&xf.all(&rounded(&inset(&cap, -4.0), 6.0)), rgb(INK));
-        b.poly(&xf.all(&rounded(&cap, 5.0)), if down { lighter(color, 0.35) } else { color });
+        b.poly(&xf.all(&inset(&cap, -4.0)), rgb(INK));
+        b.poly(&xf.all(&cap), if down { darker(color, 0.12) } else { color });
+        let shine = [v2(-half.x + 11.0, top + 4.0), v2(half.x * 0.3, top + 4.0)];
+        b.line(xf.p(shine[0]), xf.p(shine[1]), 3.0, fade(Color::WHITE, 0.85));
+        if !down {
+            for k in 0..(half.x / 5.0) as i32 {
+                let x = half.x - 7.0 - k as f32 * 7.0;
+                let r = 2.6 - 0.35 * k as f32;
+                if r > 0.8 {
+                    b.circle(xf.p(v2(x, half.y - 11.0)), r, fade(rgb(INK), 0.55));
+                }
+            }
+        }
         b.poly(&xf.all(&inset(&foot, -4.0)), rgb(INK));
-        b.poly(&xf.all(&foot), rgb(0x5a6478));
-        let shine = [v2(-half.x + 11.0, top + 4.0), v2(half.x - 11.0, top + 4.0)];
-        b.line(xf.p(shine[0]), xf.p(shine[1]), 2.5, fade(Color::WHITE, 0.6));
-        glow.glow(xf.origin(), half.x * 1.5, fade(color, if down { 0.5 } else { 0.12 }));
+        b.poly(&xf.all(&foot), rgb(0x8f8a83));
+        for s in [-1.0, 1.0] {
+            let at = xf.p(v2(s * (half.x + 4.0), half.y - 3.0));
+            b.circle(at, 4.6, rgb(INK));
+            b.circle(at, 2.8, if down { rgb(0xfff4c8) } else { rgb(0x4c4a4b) });
+            if down {
+                // Click.
+                for a in [0.35, 0.9, 1.4] {
+                    let d = xf.vec(v2(s * f32::sin(a), -f32::cos(a)));
+                    b.taper(at + d * 13.0, at + d * 25.0, 4.0, 1.5, rgb(PAPER));
+                }
+            }
+        }
+        glow.glow(xf.origin(), half.x * 1.5, fade(color, if down { 0.45 } else { 0.08 }));
     }
 }
 
@@ -591,12 +801,16 @@ pub fn paint_gadgets(
                     let run = (t * 0.7 + i as f32 / 5.0).fract();
                     let c = fade(color, 0.5 * alpha * (run * (1.0 - run) * 4.0));
                     let size = r * (1.0 - run);
-                    behind.arc(at, size, 5.0, t * 3.0 + run * 7.0, t * 3.0 + run * 7.0 + 4.2, c);
+                    let a = t * 3.0 + run * 7.0;
+                    behind.arc(at, size, 10.0, a, a + 4.2, fade(rgb(INK), 0.6 * c.a));
+                    behind.arc(at, size, 5.0, a, a + 4.2, c);
                 }
                 glow.glow(at, r, fade(color, 0.45 * alpha));
                 let core = 17.0 + 2.5 * (t * 9.0).sin();
-                b.circle(at, core + 6.0, color);
-                b.circle(at, core + 2.0, lighter(color, 0.6));
+                let rim = |grow: f32| star_points(at, core + grow + 5.0, core + grow, 11, -t * 2.0);
+                b.star(at, &rim(9.0), rgb(INK), rgb(INK));
+                b.star(at, &rim(5.0), rgb(PAPER_WHITE), rgb(PAPER_WHITE));
+                b.star(at, &rim(1.0), color, color);
                 b.circle(at, core, rgb(0x120a1f));
                 for i in 0..3 {
                     let a = -t * 7.0 + i as f32 * TAU / 3.0;
@@ -612,8 +826,9 @@ pub fn paint_gadgets(
                         at + dir(a) * r * (0.97 + wobble)
                     })
                     .collect();
-                behind.poly(&edge, fade(honey, 0.38 * alpha));
-                behind.stroke(&edge, 6.0, fade(lighter(honey, 0.35), 0.8 * alpha), true);
+                behind.poly(&edge, fade(honey, 0.42 * alpha));
+                behind.stroke(&edge, 11.0, fade(rgb(INK), 0.75 * alpha), true);
+                behind.stroke(&edge, 6.0, fade(lighter(honey, 0.2), alpha), true);
                 for i in 0..9 {
                     let a = hash(i + 4) * TAU;
                     let q = at + dir(a) * r * 0.85 * hash(i + 9).sqrt();
@@ -637,14 +852,21 @@ fn mine(b: &mut Brush, glow: &mut Brush, at: Vector2, r: f32, owner: Color, t: f
     let dome = |r: f32| -> Vec<Vector2> {
         (0..=14).map(|i| foot + dir(PI + PI * i as f32 / 14.0) * v2(r * 1.35, r)).collect()
     };
-    b.poly(&dome(r + 5.0), rgb(INK));
-    b.poly(&dome(r + 1.0), rgb(0x4a5266));
-    b.poly(&rect_points(foot - v2(0.0, 2.0), v2(r * 1.4, 3.5)), owner);
-    b.arc(foot, r * 0.8, 3.5, PI * 1.15, PI * 1.45, fade(Color::WHITE, 0.5));
-    let lamp = foot - v2(0.0, r + 2.0);
-    b.circle(lamp, 6.5, rgb(INK));
-    b.circle(lamp, 4.5, if blink { rgb(DANGER) } else { rgb(0x7a2430) });
+    b.poly(&dome(r + 8.5), rgb(INK));
+    b.poly(&dome(r + 5.5), rgb(PAPER_WHITE));
+    b.poly(&dome(r + 2.5), rgb(INK));
+    b.poly(&dome(r - 1.0), rgb(0x6c6761));
+    b.poly(&rect_points(foot - v2(0.0, 1.0), v2(r * 1.45, 5.5)), rgb(INK));
+    b.poly(&rect_points(foot - v2(0.0, 1.0), v2(r * 1.4, 3.5)), owner);
+    b.arc(foot, r * 0.8, 3.5, PI * 1.15, PI * 1.45, fade(Color::WHITE, 0.7));
+    for i in 0..3 {
+        b.circle(foot + v2(r * (0.35 + 0.27 * i as f32), -7.0), 2.4, rgb(INK));
+    }
+    let lamp = foot - v2(0.0, r + 3.0);
+    b.circle(lamp, 8.0, rgb(INK));
+    b.circle(lamp, 5.0, if blink { rgb(DANGER) } else { rgb(0x7a2430) });
     if blink {
+        b.circle(lamp - v2(1.5, 1.5), 1.8, Color::WHITE);
         glow.glow(lamp, 44.0, fade(rgb(DANGER), 0.8));
     }
 }
@@ -661,11 +883,13 @@ pub fn paint_moons(b: &mut Brush, id: PlayerId, blob: &Blob, tick: f64) {
             b.circle(at(k as f64 * 1.4), 10.0 - 1.4 * k as f32, c);
         }
         let (p, r) = (at(0.0), MOON_RADIUS * scale);
-        b.circle(p, r + 3.0, darker(blob.look.color, 0.6));
-        b.circle(p, r, rgb(0xe6e2f2));
-        b.circle(p + v2(0.35, 0.3) * r, r * 0.55, rgb(0xb9b3cc));
-        b.circle(p - v2(0.3, 0.35) * r, r * 0.24, rgb(0xb9b3cc));
-        b.circle(p + v2(0.4, -0.3) * r, r * 0.16, rgb(0x9a94b0));
+        b.circle(p, r + 6.5, rgb(INK));
+        b.circle(p, r + 4.0, rgb(PAPER_WHITE));
+        b.circle(p, r + 1.5, rgb(INK));
+        b.circle(p, r - 1.0, mix(rgb(PAPER), blob.look.color, 0.35));
+        b.circle(p + v2(0.35, 0.3) * r, r * 0.55, rgb(0x9b958a));
+        b.circle(p - v2(0.3, 0.35) * r, r * 0.24, rgb(0x9b958a));
+        b.circle(p + v2(0.4, -0.3) * r, r * 0.16, rgb(0x7d776e));
     }
 }
 
@@ -679,7 +903,7 @@ pub fn paint_tongue(b: &mut Brush, from: Vector2, to: Vector2, t: f32) {
             from + way * k + side * ((k * 9.0 + t * 40.0).sin() * 7.0 * (k * (1.0 - k) * 4.0))
         })
         .collect();
-    b.polyline(&points, 13.0, rgb(0x8a2748));
+    b.polyline(&points, 14.0, rgb(INK));
     b.polyline(&points, 8.0, rgb(0xff7f9f));
     b.polyline(&points, 2.5, fade(rgb(0xffd0dc), 0.8));
 }

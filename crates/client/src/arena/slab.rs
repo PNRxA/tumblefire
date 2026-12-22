@@ -1,8 +1,9 @@
-//! What a platform is built from. Concrete stays where it is; steel in warning paint moves, or
-//! lets people through; boards will not hold for long; bricks can be knocked out.
+//! What a platform is built from. Concrete stays where it is; steel girders move; warning paint
+//! all over lets people through; boards will not hold for long; bricks can be knocked out.
 
 use super::brush::*;
-use super::theme::Palette;
+use super::dressing;
+use super::theme::{INK, Palette};
 use crate::style::surfaces::{self as surface, Top};
 use godot::builtin::{Color, Vector2};
 use tumblefire_core::protocol::*;
@@ -23,7 +24,15 @@ pub fn platform(s: &StaticDef, moves: bool, p: &Palette, seed: u32) -> Brush {
     }
     let (_, half) = bounds(&inner);
     if s.brick.is_some() {
-        surface::bricks(&mut b, &inner, s.rot, rgb(0xa8685a), seed);
+        if p.theme == Theme::Candy {
+            surface::chocolate(&mut b, &inner, s.rot, seed);
+        } else {
+            surface::bricks(&mut b, &inner, s.rot, rgb(0xa8685a), seed);
+        }
+        return b;
+    }
+    if s.crumble.is_some() && p.theme == Theme::Cloudtop {
+        cloud(&mut b, &raw, s.rot, seed);
         return b;
     }
     if s.crumble.is_some() {
@@ -31,9 +40,12 @@ pub fn platform(s: &StaticDef, moves: bool, p: &Palette, seed: u32) -> Brush {
         surface::cracks(&mut b, &inner, s.rot, (half.x / 30.0).ceil() as u32, 3.4, seed);
         return b;
     }
-    if s.one_way || moves {
-        let stripe = if s.one_way { 13.0 } else { 18.0 };
-        surface::warning_steel(&mut b, &raw, &inner, s.rot, stripe);
+    if s.one_way {
+        surface::warning_steel(&mut b, &raw, &inner, s.rot, 13.0);
+        return b;
+    }
+    if moves {
+        surface::girder(&mut b, &raw, &inner, s.rot);
         return b;
     }
 
@@ -55,7 +67,13 @@ pub fn platform(s: &StaticDef, moves: bool, p: &Palette, seed: u32) -> Brush {
     for (i, top) in surface::tops(&raw, s.rot).iter().enumerate() {
         surface::coat(&mut b, top, paint, light, seed + i as u32 * 7);
         match s.surface {
-            Surface::Normal => surface::weeds(&mut b, top, seed),
+            Surface::Normal => {
+                // Where nothing else has settled, weeds do.
+                if matches!(p.theme, Theme::Dusk | Theme::Desert | Theme::Foundry | Theme::Lagoon) {
+                    surface::weeds(&mut b, top, seed);
+                }
+                dressing::trim(&mut b, top, p.theme, seed);
+            }
             Surface::Rubber => surface::studs(&mut b, top, light),
             Surface::Ice => glare(&mut b, top, seed),
         }
@@ -74,6 +92,32 @@ fn come_through(b: &mut Brush, raw: &[Vector2], rot: f32) {
         let y = mid.y - up * (half.y + 17.0);
         b.line(v2(x - 8.0, y - up * 6.0), v2(x, y), 4.0, color);
         b.line(v2(x + 8.0, y - up * 6.0), v2(x, y), 4.0, color);
+    }
+}
+
+/// A cloud cut out of card, nailed to a board. Only its flat top holds anybody, so everything that
+/// is round hangs below that.
+fn cloud(b: &mut Brush, raw: &[Vector2], rot: f32, seed: u32) {
+    let (mid, half) = bounds(raw);
+    let up = if Xf::new(v2(0.0, 0.0), rot).vec(v2(0.0, -1.0)).y <= 0.0 { -1.0 } else { 1.0 };
+    let n = (half.x / 24.0).ceil().max(2.0) as u32;
+    let (shade, card) = (rgb(0xb9c2c9), rgb(0xf0f1ec));
+    for (grow, lift, c) in [(4.0, 0.0, rgb(INK)), (0.0, 0.0, shade), (-4.0, -4.0, card)] {
+        for i in 0..=n {
+            let k = i as f32 / n as f32 * 2.0 - 1.0;
+            let r = 13.0 + 9.0 * hash(seed + i) * (1.0 - k * k * 0.6);
+            let at = mid + v2(k * (half.x - 13.0), -up * (half.y - 2.0 - lift));
+            // Nothing may stick out above the edge.
+            let edge = mid.y + up * (half.y - 1.0);
+            b.poly(&clip_half(&circle_points(at, r + grow), v2(0.0, edge), v2(0.0, up)), c);
+        }
+    }
+    b.poly(raw, rgb(INK));
+    let inner = inset(raw, 3.6);
+    b.poly(&inner, card);
+    surface::cracks(b, &inner, rot, (half.x / 40.0).ceil() as u32, 3.0, seed);
+    for x in [-0.8, 0.0, 0.8] {
+        b.circle(mid + v2(x * half.x, 0.0), 2.6, rgb(INK));
     }
 }
 

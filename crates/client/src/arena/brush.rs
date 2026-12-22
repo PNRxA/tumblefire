@@ -7,7 +7,7 @@
 //! Coordinates are arena pixels: 60 per metre, origin in the middle of the arena, y down.
 
 use crate::style::colors;
-use godot::builtin::{Color, Vector2};
+use godot::builtin::{Color, Transform2D, Vector2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::Vec2;
 use tumblefire_core::protocol::Shape;
@@ -98,6 +98,9 @@ impl Xf {
     }
     pub fn origin(&self) -> Vector2 {
         self.o
+    }
+    pub fn transform(&self) -> Transform2D {
+        Transform2D::from_cols(self.x, self.y, self.o)
     }
 }
 
@@ -376,7 +379,7 @@ impl Brush {
 }
 
 fn segments(r: f32) -> usize {
-    ((r.max(0.0).sqrt() * 4.6) as usize).clamp(7, 80)
+    ((r.max(0.0).sqrt() * 3.7) as usize).clamp(6, 80)
 }
 
 /// Unit vectors along an arc: `n` of them, or `n + 1` to include the end.

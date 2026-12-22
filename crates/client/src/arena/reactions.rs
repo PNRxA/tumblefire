@@ -49,6 +49,8 @@ impl Arena {
                         let chips =
                             mix(self.terrain.palette.body[0], self.terrain.palette.cap, 0.4);
                         effects::hit_hard(ps, at, normal, c, chips);
+                        let seed = (ps.rng.unit() * 1e6) as u32;
+                        self.stains.hole(&self.terrain.pieces, at, dir(normal), seed);
                     }
                     HitTarget::Prop(id) => {
                         self.props.hit(id);
