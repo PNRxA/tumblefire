@@ -203,7 +203,14 @@ impl Blob {
     }
 
     fn raging(&self) -> bool {
-        self.stats.rage > 0.0 && self.hp < self.stats.max_hp * RAGE_HEALTH
+        // Rounded like on the wire, so that clients agree.
+        self.stats.rage > 0.0 && self.hp.ceil() < self.stats.max_hp * RAGE_HEALTH
+    }
+    /// Ticks between volleys of a burst: all of them before the next trigger pull.
+    fn burst_interval(&self) -> u32 {
+        let shots = self.stats.burst as f32 + 1.0;
+        let interval = self.stats.fire_interval / self.fury() / DT / shots;
+        (interval as u32).clamp(1, BURST_INTERVAL)
     }
     /// Multiplier on damage and fire rate from temporary effects.
     fn fury(&self) -> f32 {
@@ -470,7 +477,7 @@ impl Sim {
             blob.fire_cooldown += blob.stats.fire_interval / blob.fury();
             blob.shield_ticks = 0;
             blob.burst_left = blob.stats.burst;
-            blob.burst_wait = BURST_INTERVAL;
+            blob.burst_wait = blob.burst_interval();
             let last = blob.ammo == 0 && blob.stats.last_shot > 1.0;
             blob.burst_power = if last { blob.stats.last_shot } else { 1.0 };
         } else if blob.burst_left > 0 && !stunned {
@@ -478,7 +485,7 @@ impl Sim {
             if blob.burst_wait == 0 {
                 fire = true;
                 blob.burst_left -= 1;
-                blob.burst_wait = BURST_INTERVAL;
+                blob.burst_wait = blob.burst_interval();
             }
         }
         if pressed.contains(Buttons::FIRE) && blob.reload > 0.0 {

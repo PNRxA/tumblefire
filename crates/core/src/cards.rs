@@ -341,7 +341,7 @@ pub static CARDS: &[CardDef] = cards! {
             s.bullet_gravity += 0.2;
         }
 
-    10 Common "Slingshot Spine", "ruler", 0x7fd4c1, x 3;
+    10 Common "Slingshot Spine", "ruler", 0x7fd4c1, x 2;
         "Posture is everything.";
         [+ "+45% bullet speed", + "Flatter shots", - "+20% recoil"];
         |s| { s.bullet_speed *= 1.45; s.bullet_gravity *= 0.3; s.recoil *= 1.2; }
@@ -351,7 +351,7 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "+90% knockback", - "+20% recoil"];
         |s| { s.knockback *= 1.9; s.recoil *= 1.2; }
 
-    51 Common "Forklift Licence", "crate", 0xd9a066, x 3;
+    51 Common "Forklift Licence", "crate", 0xd9a066, x 2;
         "Fully certified to throw furniture.";
         [+ "Bullets shove props 2.5x harder", + "Your flying props deal +75% damage"];
         |s| { s.prop_force *= 2.5; s.crush += 0.75; }
@@ -591,6 +591,23 @@ mod tests {
         }
     }
 
+    /// A copy that a limit makes worthless should not be on offer.
+    #[test]
+    fn no_copy_is_wasted() {
+        let mut wasted = vec![];
+        for c in CARDS {
+            let mut raw = Stats::default();
+            (0..c.max_stacks).for_each(|_| (c.apply)(&mut raw));
+            let mut limited = raw.clone();
+            limited.sanitize();
+            raw.bullet_kind = limited.bullet_kind;
+            if raw != limited {
+                wasted.push(c.name);
+            }
+        }
+        assert!(wasted.is_empty(), "{wasted:?}");
+    }
+
     #[test]
     fn any_pile_of_cards_is_sane() {
         let in_order: Vec<CardId> =
@@ -604,7 +621,7 @@ mod tests {
             again.sanitize();
             assert_eq!(s, again);
             assert!(s.max_hp >= 15.0 && s.damage >= 1.0 && s.magazine >= 1, "{pile:?}");
-            assert!(s.radius >= 0.24 && s.speed >= 4.0 && s.pellets >= 1, "{pile:?}");
+            assert!(s.radius >= 0.21 && s.speed >= 4.0 && s.pellets >= 1, "{pile:?}");
         }
     }
 

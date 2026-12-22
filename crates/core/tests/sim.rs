@@ -1190,13 +1190,13 @@ fn ghosts_pass_walls_and_seekers_find_a_way() {
 
 #[test]
 fn wells_pull_others_only() {
-    let blobs = [(vec2(-6.0, STAND), with(&["Sinkhole"])), (vec2(2.0, STAND), Stats::default())];
+    let blobs = [(vec2(-6.0, STAND), with(&["Sinkhole"])), (vec2(1.0, STAND), Stats::default())];
     let mut t = Test::new(arena(), &blobs);
     t.input(0, 0.0, vec2(0.0, 5.0), Buttons::FIRE);
     t.run(1);
     t.input(0, 0.0, vec2(0.0, 5.0), Buttons::empty());
     t.run(50);
-    assert!(t.pos(1).x < 1.6 && (t.pos(0).x + 6.0).abs() < 0.6, "{:?} {:?}", t.pos(0), t.pos(1));
+    assert!(t.pos(1).x < 0.6 && (t.pos(0).x + 6.0).abs() < 0.6, "{:?} {:?}", t.pos(0), t.pos(1));
 }
 
 #[test]
@@ -1221,4 +1221,68 @@ fn shot_props_become_bombs() {
     t.run(80);
     assert_eq!(t.count(|e| matches!(e, GameEvent::PropPrimed { .. })), 1);
     assert!(t.damage(1, DamageKind::Explosion) > 5);
+}
+
+// ---------------------------------------------------------------- once broken
+
+#[test]
+fn poison_pays_out_under_fire() {
+    let shooter = edit(|s| (s.poison, s.damage, s.magazine, s.spread) = (1.0, 5.0, 60, 0.0));
+    let tank = edit(|s| s.max_hp = 800.0);
+    let mut t = Test::new(arena(), &[(vec2(-3.0, STAND), shooter), (vec2(3.0, STAND), tank)]);
+    t.input(0, 0.0, vec2(3.0, STAND), Buttons::FIRE);
+    t.run(150);
+    assert!(t.damage(1, DamageKind::Poison) >= 10, "{}", t.damage(1, DamageKind::Poison));
+}
+
+#[test]
+fn arena_damage_is_not_reflected_and_does_not_renew_blame() {
+    let hog = edit(|s| (s.thorns, s.max_hp) = (0.8, 800.0));
+    let mut t =
+        Test::new(arena(), &[(vec2(0.0, STAND), Stats::default()), (vec2(9.0, STAND), hog)]);
+    let left = Vec2 { x: -1.0, y: 0.0 };
+    t.sim.damage_blob(1, 5.0, Some(0), DamageKind::Bullet, left);
+    let hp = t.hp(0);
+    for _ in 0..30 {
+        t.sim.damage_blob(1, 10.0, Some(0), DamageKind::SuddenDeath, left);
+        t.run(10);
+    }
+    assert_eq!(t.hp(0), hp);
+    t.sim.kill_blob(1, None, DamageKind::RingOut, left);
+    t.run(1);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Died { killer: Some(_), .. })), 0);
+}
+
+#[test]
+fn every_follow_up_shot_comes_out() {
+    for names in [&["Hiccups", "Garden Hose", "Espresso Shot"][..], &["Hiccups", "Hiccups"]] {
+        let stats = with(names);
+        let (burst, magazine) = (stats.burst as usize, stats.magazine as usize);
+        let mut t = Test::new(arena(), &[(vec2(0.0, STAND), stats)]);
+        t.input(0, 0.0, vec2(9.0, -9.0), Buttons::FIRE);
+        while t.count(|e| matches!(e, GameEvent::ReloadStarted { .. })) == 0 {
+            t.run(1);
+        }
+        t.run(20);
+        let shots = t.count(|e| matches!(e, GameEvent::ShotFired { .. }));
+        assert_eq!(shots, magazine * (burst + 1), "{names:?}");
+    }
+}
+
+#[test]
+fn nonsense_shapes_are_skipped() {
+    let bad = [
+        Shape::Poly { points: vec![] },
+        Shape::Poly { points: vec![vec2(1.0, 1.0); 4] },
+        Shape::Poly { points: vec![vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(2.0, 2.0)] },
+        Shape::Poly { points: vec![vec2(f32::NAN, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)] },
+        Shape::Ball { radius: -1.0 },
+        Shape::Box { half: vec2(1.0, 0.0) },
+    ];
+    for shape in bad {
+        assert!(tumblefire_core::sim::collider(&shape).is_none(), "{shape:?}");
+        let mut map = arena();
+        map.statics.push(StaticDef::new(shape, Vec2::ZERO));
+        Test::plain(map, &[vec2(0.0, STAND)]).run(3);
+    }
 }

@@ -1,3 +1,4 @@
+use crate::DT;
 use crate::cards::{self, CardId};
 use crate::protocol::BulletFlags;
 
@@ -268,10 +269,10 @@ impl Stats {
             *v = v.max(lo).min(hi);
         }
         fix(&mut self.max_hp, 15.0, 800.0);
-        fix(&mut self.radius, 0.24, 1.0);
+        fix(&mut self.radius, 0.21, 1.0);
         fix(&mut self.density, 0.4, 5.0);
-        fix(&mut self.speed, 4.0, 18.0);
-        fix(&mut self.jump_speed, 9.0, 21.0);
+        fix(&mut self.speed, 4.0, 19.0);
+        fix(&mut self.jump_speed, 9.0, 21.5);
         self.air_jumps = self.air_jumps.min(5);
         fix(&mut self.gravity_scale, 0.3, 2.0);
         fix(&mut self.damage_taken, 0.35, 3.0);
@@ -296,6 +297,8 @@ impl Stats {
         fix(&mut self.reload_time, 0.25, 4.0);
         self.pellets = self.pellets.clamp(1, 12);
         self.burst = self.burst.min(4);
+        // Room for the follow-up shots.
+        self.fire_interval = self.fire_interval.max((self.burst + 1) as f32 * DT + 0.002);
         fix(&mut self.spread, 0.0, 0.6);
         fix(&mut self.recoil, 0.0, 14.0);
         fix(&mut self.last_shot, 1.0, 6.0);
@@ -316,8 +319,8 @@ impl Stats {
         fix(&mut self.homing, 0.0, 9.0);
         fix(&mut self.sticky_time, 0.0, 2.0);
         fix(&mut self.explosive_radius, 0.0, 4.5);
-        fix(&mut self.explosive_damage, 0.0, 2.0);
-        fix(&mut self.knockback, 0.0, 25.0);
+        fix(&mut self.explosive_damage, 0.0, 3.0);
+        fix(&mut self.knockback, 0.0, 28.0);
         fix(&mut self.prop_force, 0.2, 8.0);
         fix(&mut self.crush, 0.2, 5.0);
         fix(&mut self.poison, 0.0, 2.5);
@@ -330,8 +333,8 @@ impl Stats {
         fix(&mut self.tether, 0.0, 22.0);
         fix(&mut self.prop_fuse, 0.0, 120.0);
 
-        fix(&mut self.pulse_radius, 1.0, 6.0);
-        fix(&mut self.pulse_strength, 4.0, 32.0);
+        fix(&mut self.pulse_radius, 1.0, 6.2);
+        fix(&mut self.pulse_strength, 4.0, 35.0);
         fix(&mut self.pulse_cooldown, 0.8, 8.0);
         fix(&mut self.pulse_damage, 0.0, 100.0);
         fix(&mut self.pulse_reflect, 0.0, 4.0);

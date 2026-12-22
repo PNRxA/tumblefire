@@ -43,7 +43,8 @@ impl Dot {
     /// Adds damage and restarts the clock.
     fn add(&mut self, damage: f32, ticks: u32, by: Option<PlayerId>) {
         self.damage += damage;
-        self.ticks = ticks;
+        // Keep the rhythm, or a stream of hits would put off the next payment for ever.
+        self.ticks = ticks + self.ticks % DOT_INTERVAL;
         self.by = by.or(self.by);
     }
     /// Damage due this tick.
@@ -164,7 +165,16 @@ impl Sim {
         if source == Some(id) && !over_time {
             amount *= SELF_DAMAGE;
         }
-        if let Some(by) = source.filter(|&by| by != id) {
+        // Whoever is only blamed for what the arena does must not be blamed any longer for it.
+        let direct = matches!(
+            kind,
+            DamageKind::Bullet
+                | DamageKind::Explosion
+                | DamageKind::Pulse
+                | DamageKind::Crush
+                | DamageKind::Ram
+        );
+        if let Some(by) = source.filter(|&by| by != id && direct) {
             blob.last_hit = Some((by, tick));
         }
         blob.effects.since_hurt = 0;
@@ -202,7 +212,7 @@ impl Sim {
             self.kill_blob(id, source, kind, dir);
         }
 
-        let Some(by) = source.filter(|&by| by != id && !over_time) else { return };
+        let Some(by) = source.filter(|&by| by != id && direct) else { return };
         if matches!(kind, DamageKind::Bullet | DamageKind::Explosion | DamageKind::Pulse) {
             let share = self.blobs.get(&by).map_or(0.0, |b| b.stats.lifesteal);
             self.heal_blob(by, dealt * share);

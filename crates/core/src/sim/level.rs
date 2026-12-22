@@ -93,7 +93,12 @@ impl Prop {
 
 /// Collider for a shape; `None` when a polygon is degenerate.
 pub fn collider(shape: &Shape) -> Option<ColliderBuilder> {
+    let sane = |v: f32| v.is_finite() && v > 0.0;
     Some(match shape {
+        Shape::Ball { radius } if !sane(*radius) => return None,
+        Shape::Box { half } if !(sane(half.x) && sane(half.y)) => return None,
+        // The hull builder panics on some of these.
+        Shape::Poly { points } if shape.area() < 1e-3 || points.len() < 3 => return None,
         Shape::Ball { radius } => ColliderBuilder::ball(*radius),
         Shape::Box { half } => ColliderBuilder::cuboid(half.x, half.y),
         Shape::Poly { points } => {

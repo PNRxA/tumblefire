@@ -392,6 +392,19 @@ impl StaticDef {
 }
 
 impl Shape {
+    /// Square metres; 0 for polygons with less than three corners or with nonsense in them.
+    pub fn area(&self) -> f32 {
+        let area = match self {
+            Shape::Ball { radius } => radius * radius * std::f32::consts::PI,
+            Shape::Box { half } => half.x * half.y * 4.0,
+            Shape::Poly { points } => {
+                let next = |i: usize| points[(i + 1) % points.len()];
+                let cross = |(i, a): (usize, &Vec2)| a.x * next(i).y - a.y * next(i).x;
+                points.iter().enumerate().map(cross).sum::<f32>().abs() / 2.0
+            }
+        };
+        if area.is_finite() { area } else { 0.0 }
+    }
     /// Box from its full size.
     pub fn rect(w: f32, h: f32) -> Self {
         Shape::Box { half: Vec2 { x: w / 2.0, y: h / 2.0 } }
