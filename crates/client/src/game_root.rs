@@ -22,7 +22,6 @@ use godot::classes::{
 use godot::global::Error;
 use godot::prelude::*;
 use tumblefire_core::Vec2;
-use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::RoomConfig;
 
@@ -112,12 +111,11 @@ impl INode2D for GameRoot {
         let captured = self.ui().captures_input();
         let mouse = self.screen_to_world(self.base().get_global_mouse_position());
         let Some(session) = &mut self.session else { return };
+        if self.args.autoplay {
+            return session.autoplay();
+        }
         let seq = session.next_seq();
-        let input = if self.args.autoplay {
-            fake_input(session, seq)
-        } else {
-            self.input.frame(seq, session.my_position(), mouse, captured)
-        };
+        let input = self.input.frame(seq, session.my_position(), mouse, captured);
         session.send(ClientMsg::Input(input));
     }
 
@@ -301,7 +299,7 @@ impl GameRoot {
                 (Box::new(Remote::connect(url, hello(room))), text)
             }
         };
-        self.session = Some(Session::new(net));
+        self.session = Some(Session::new(net, self.args.autoplay));
         self.ui().ctx.shared.borrow_mut().target = description;
         self.ui().reset(Some(Page::Connecting));
     }
@@ -589,24 +587,4 @@ fn settings_path() -> String {
 fn load_settings() -> Settings {
     // Not having any yet is normal.
     std::fs::read_to_string(settings_path()).map(|t| Settings::parse(&t)).unwrap_or_default()
-}
-
-/// The nearest other blob.
-fn target_of(session: &Session) -> Option<Vec2> {
-    let you = session.view.as_ref()?.you;
-    let me = session.my_position();
-    let others = session.frame.players.iter().filter(|p| p.state.alive() && p.state.id != you);
-    others.map(|p| p.pos).min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
-}
-
-/// Something to look at in screenshots: wander, hop, and shoot at the nearest blob.
-fn fake_input(session: &Session, seq: u32) -> InputFrame {
-    let me = session.my_position();
-    let target = target_of(session);
-    let mut buttons = Buttons::empty();
-    buttons.set(Buttons::JUMP, seq % 70 < 5);
-    buttons.set(Buttons::FIRE, target.is_some() && seq % 20 < 3);
-    buttons.set(Buttons::PULSE, target.is_some_and(|t| t.distance(me) < 2.5));
-    let axis = if me.x.abs() > 9.0 { -me.x.signum() } else { (seq as f32 * 0.03).sin() };
-    InputFrame::new(seq, axis, target.unwrap_or(vec2(0.0, 0.0)), buttons)
 }

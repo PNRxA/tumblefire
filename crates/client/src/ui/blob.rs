@@ -1,14 +1,13 @@
-//! A blob for menus and the HUD. To be swapped for the arena's renderer: everything goes through
-//! [`blob`], and the counts below bound what the customise screen offers.
+//! A blob for menus and the HUD. The arena has a renderer of its own
+//! ([`crate::arena::blob`]), which does far more but only at arena scale.
 
 use super::kit::*;
 use godot::prelude::*;
 use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::{PLAYER_COLORS, PlayerLook};
 
-/// Same numbers and same order as in the arena.
-pub const FACES: u8 = 6;
-pub const HATS: u8 = 9;
+// The pictures here must stay in the same order as in the arena.
+pub use crate::arena::blob::{FACES, HATS};
 
 pub fn player_color(look: PlayerLook) -> Color {
     rgb(PLAYER_COLORS[look.color as usize % PLAYER_COLORS.len()])

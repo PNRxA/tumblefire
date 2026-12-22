@@ -3,6 +3,7 @@
 use crate::net::{Backend, NetEvent};
 use crate::view::{Frame, View};
 use tumblefire_core::Vec2;
+use tumblefire_core::bots::{Autopilot, BotLevel};
 use tumblefire_core::protocol::*;
 
 pub struct Session {
@@ -16,6 +17,9 @@ pub struct Session {
     /// Smoothed round trip in milliseconds.
     pub ping: Option<f32>,
     seq: u32,
+    /// Plays instead of the person, if asked to.
+    autoplay: bool,
+    pilot: Option<Autopilot>,
 }
 
 pub enum News {
@@ -30,8 +34,17 @@ pub enum News {
 }
 
 impl Session {
-    pub fn new(net: Box<dyn Backend>) -> Self {
-        Self { net, view: None, frame: Frame::default(), age: 0.0, ping: None, seq: 0 }
+    pub fn new(net: Box<dyn Backend>, autoplay: bool) -> Self {
+        Self {
+            net,
+            view: None,
+            frame: Frame::default(),
+            age: 0.0,
+            ping: None,
+            seq: 0,
+            autoplay,
+            pilot: None,
+        }
     }
 
     pub fn send(&mut self, msg: ClientMsg) {
@@ -56,8 +69,14 @@ impl Session {
                     continue;
                 }
             };
+            if let Some(pilot) = &mut self.pilot {
+                pilot.observe(&msg);
+            }
             match msg {
                 ServerMsg::Welcome(welcome) => {
+                    self.pilot = self
+                        .autoplay
+                        .then(|| Autopilot::new(&welcome, BotLevel::Medium, welcome.tick as u64));
                     news.push(News::Joined(welcome.clone()));
                     self.view = Some(View::new(*welcome));
                 }
@@ -89,6 +108,13 @@ impl Session {
         let events = view.advance(dt);
         self.frame = view.frame();
         events
+    }
+
+    /// Lets the autopilot make its move. Call at the simulation rate.
+    pub fn autoplay(&mut self) {
+        for msg in self.pilot.iter_mut().flat_map(|p| p.act()) {
+            self.net.send(msg);
+        }
     }
 
     /// The number for the next input frame.

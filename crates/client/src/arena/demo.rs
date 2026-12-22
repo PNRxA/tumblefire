@@ -2,8 +2,7 @@
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
 //! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`), `calm` (no
-//! extra events), `closing` (sudden death), `finale` (every death ends a round) and `flow` (runs
-//! through the phases of a match, for the sounds that go with them).
+//! extra events) and `closing` (sudden death from the start).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
 //! out some cards.
@@ -26,8 +25,6 @@ pub struct Demo {
     tick: u32,
     calm: bool,
     closing: bool,
-    finale: bool,
-    flow: bool,
     /// Explosive bullets seen, so that their hits can blow up.
     bullets: BTreeMap<BulletId, BulletFlags>,
 }
@@ -75,8 +72,6 @@ impl Demo {
             tick: 0,
             calm,
             closing: has("closing"),
-            finale: has("finale"),
-            flow: has("flow"),
             bullets: BTreeMap::new(),
         }
     }
@@ -95,8 +90,8 @@ impl Demo {
     }
 
     fn dress_event(&self, event: GameEvent, out: &mut Vec<GameEvent>) {
-        let extra = match &event {
-            &GameEvent::BulletHit { bullet, pos, .. }
+        let extra = match event {
+            GameEvent::BulletHit { bullet, pos, .. }
                 if self
                     .bullets
                     .get(&bullet)
@@ -104,11 +99,8 @@ impl Demo {
             {
                 Some(GameEvent::Explosion { pos, radius: 1.4.into(), owner: None })
             }
-            &GameEvent::PropDestroyed { pos, .. } => {
+            GameEvent::PropDestroyed { pos, .. } => {
                 Some(GameEvent::Explosion { pos, radius: 2.5.into(), owner: None })
-            }
-            GameEvent::Died { .. } if self.finale => {
-                Some(GameEvent::RoundEnded { winner: Some(self.me), scores: vec![] })
             }
             _ => None,
         };
@@ -119,51 +111,6 @@ impl Demo {
             event => event,
         });
         out.extend(extra);
-    }
-
-    /// The phase to pretend to be in, and whether it has just begun.
-    fn phase(&self) -> (PhaseInfo, bool) {
-        let phases = [
-            (Phase::Countdown, 180),
-            (Phase::Playing, 420),
-            (Phase::RoundEnd, 150),
-            (Phase::CardPick, 240),
-            (Phase::MatchEnd, 420),
-        ];
-        let mut t = self.tick as u16 % phases.iter().map(|p| p.1).sum::<u16>();
-        for (phase, ticks) in phases {
-            if t < ticks {
-                return (PhaseInfo { phase, round: 2, ticks_left: Some(ticks - t) }, t == 0);
-            }
-            t -= ticks;
-        }
-        unreachable!("t is less than the sum")
-    }
-
-    fn flow_events(&self) -> Vec<GameEvent> {
-        let (info, begun) = self.phase();
-        if info.phase == Phase::Playing && info.ticks_left == Some(180) {
-            return vec![GameEvent::SuddenDeath];
-        }
-        if !begun {
-            return vec![];
-        }
-        let mut out = vec![GameEvent::PhaseChanged(info)];
-        out.extend(match info.phase {
-            Phase::RoundEnd => {
-                Some(GameEvent::RoundEnded { winner: Some(self.me), scores: vec![(self.me, 4)] })
-            }
-            Phase::CardPick => Some(GameEvent::CardOffered(CardOffer {
-                offer_id: 1,
-                cards: vec![],
-                ticks_left: 240,
-                catch_up: false,
-                more: 0,
-            })),
-            Phase::MatchEnd => Some(GameEvent::MatchEnded { standings: vec![] }),
-            _ => None,
-        });
-        out
     }
 
     fn extra_events(&self, players: &[PlayerState]) -> Vec<GameEvent> {
@@ -231,11 +178,6 @@ impl Backend for Demo {
             let mut events = vec![];
             let mut tick = 0;
             let mut snapshot = self.room.snapshot_for(self.me);
-            if self.flow {
-                snapshot.phase = self.phase().0;
-                events = self.flow_events();
-                tick = snapshot.tick;
-            }
             if !self.calm {
                 tick = snapshot.tick;
                 events.extend(self.extra_events(&snapshot.players));
