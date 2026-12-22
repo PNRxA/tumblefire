@@ -13,7 +13,6 @@ use tumblefire_core::cards::CARDS;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig, Timing};
-use tumblefire_core::stats::Stats;
 use tumblefire_core::{DT, Vec2, maps};
 
 /// What a scripted player does on a tick.

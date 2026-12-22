@@ -272,6 +272,9 @@ pub struct Ui {
     shown: Option<Page>,
     /// The profile that the open page is up to date with.
     selected: usize,
+    /// See `make_way`.
+    hides: bool,
+    menu_x: f32,
 }
 
 impl Ui {
@@ -343,6 +346,8 @@ impl Ui {
             stack: vec![Page::Menu],
             shown: None,
             selected: 0,
+            hides: false,
+            menu_x: 0.0,
         }
     }
 
@@ -402,9 +407,35 @@ impl Ui {
         std::mem::take(&mut self.ctx.actions.borrow_mut())
     }
 
+    /// On a couch, the menu of one player closes when cards are dealt that it would hide from
+    /// the others, whose time is running. They may open it again.
+    fn make_way(&mut self) {
+        let (hides, x) = {
+            let s = self.ctx.shared.borrow();
+            let (hud, owner, covers) = (s.hud.as_ref(), s.owner, self.covers());
+            // Nothing happens offline while a page covers everything.
+            let running = s.stage == Stage::Playing && !(s.offline && covers);
+            let hides = |h: &HudState, o| {
+                h.others_pick(o) && (covers || !h.is_picking(o) && h.local_pickers().len() > 1)
+            };
+            let hides =
+                running && s.capture.is_none() && hud.zip(owner).is_some_and(|(h, o)| hides(h, o));
+            (hides, couch::menu_x(hud, owner.unwrap_or(0)))
+        };
+        if hides && !self.hides {
+            self.stack.clear();
+        }
+        self.hides = hides;
+        if x != self.menu_x {
+            self.menu_x = x;
+            self.refresh();
+        }
+    }
+
     /// Call after updating `ctx.shared`.
     pub fn update(&mut self, dt: f64) {
         kit::tick(dt);
+        self.make_way();
         let playing = {
             let mut s = self.ctx.shared.borrow_mut();
             s.covered = self.covers();

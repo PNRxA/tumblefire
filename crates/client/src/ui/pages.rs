@@ -970,7 +970,7 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let (c, mut root) = (ctx.clone(), root);
     node.refresh = Box::new(move || {
         let slot = c.shared.borrow().owner.unwrap_or(0);
-        root.set_position(v2(panel_rect(slot).position.x, 0.0));
+        root.set_position(v2(super::couch::menu_x(c.shared.borrow().hud.as_ref(), slot), 0.0));
     });
     node
 }
