@@ -34,8 +34,8 @@ pub struct Timing {
     pub drop_in_shield: f32,
     /// How long somebody who left can come back as the same player; see [`super::ghosts`].
     pub rejoin_grace: f32,
-    /// After this long on the hill, whoever has held it longest wins, and if that is not clear,
-    /// nobody does another while later.
+    /// After this long (more if the hill has to be held for more than 10 s), whoever has held it
+    /// longest wins, and if that is not clear, nobody does another while later.
     pub hill_limit: f32,
     pub hill_overtime: f32,
     /// Between two bombs.
@@ -67,8 +67,8 @@ impl Default for Timing {
             respawn_shield: 1.5,
             drop_in_shield: 2.0,
             rejoin_grace: 90.0,
-            hill_limit: 90.0,
-            hill_overtime: 20.0,
+            hill_limit: 60.0,
+            hill_overtime: 15.0,
             bomb_break: 1.5,
             vote: 30.0,
             vote_cooldown: 60.0,
@@ -141,7 +141,7 @@ impl Default for RoomConfig {
             mode: Mode::default(),
             teams: 0,
             mutators: Mutators::empty(),
-            hill_seconds: 20,
+            hill_seconds: 10,
             bomb_seconds: 12,
             lives: 3,
             friendly_fire: false,

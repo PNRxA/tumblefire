@@ -134,7 +134,12 @@ impl Room {
     /// When the fighting starts. Returns the time limit in seconds.
     pub(super) fn begin_mode(&mut self) -> Option<f32> {
         self.progress.next_bomb = self.sim.tick() + ticks(self.config.timing.bomb_break);
-        self.endless().then_some(self.config.timing.hill_limit)
+        self.endless().then(|| {
+            let rush = self.setup.mutators.contains(Mutators::RUSH);
+            // Those who want to hold it for longer get more time for that.
+            let extra = (self.setup.hold_ticks as f32 * DT - 10.0).max(0.0) * 2.0;
+            (self.config.timing.hill_limit + extra) * if rush { 0.5 } else { 1.0 }
+        })
     }
 
     /// Seconds until the arena starts closing in.
@@ -204,8 +209,6 @@ impl Room {
         }
         // Too long: whoever is ahead wins, as soon as somebody is.
         let end = self.phase_end?;
-        let rush = self.setup.mutators.contains(Mutators::RUSH);
-        let end = if rush { end - ticks(self.config.timing.hill_limit * 0.5) } else { end };
         let tick = self.sim.tick();
         if tick < end {
             return None;
