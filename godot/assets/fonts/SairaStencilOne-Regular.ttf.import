@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://djy3cutxf7cw8"
-path="res://.godot/imported/Fredoka-Variable.ttf-be82ba9dfdb46f07e2455d8b62d90c28.fontdata"
+uid="uid://0b1fvqk0ysoy"
+path="res://.godot/imported/SairaStencilOne-Regular.ttf-34cb3a80e7cf0376e30b8d70747f5f84.fontdata"
 
 [deps]
 
-source_file="res://assets/fonts/Fredoka-Variable.ttf"
-dest_files=["res://.godot/imported/Fredoka-Variable.ttf-be82ba9dfdb46f07e2455d8b62d90c28.fontdata"]
+source_file="res://assets/fonts/SairaStencilOne-Regular.ttf"
+dest_files=["res://.godot/imported/SairaStencilOne-Regular.ttf-34cb3a80e7cf0376e30b8d70747f5f84.fontdata"]
 
 [params]
 

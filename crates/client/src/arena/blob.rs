@@ -8,6 +8,7 @@ use super::flair::{self, Motion};
 use super::hats::{self, Craft};
 use super::theme::*;
 use crate::fx::particles::{Kind, Particle, Particles, Rng};
+use crate::style::colors;
 use crate::view::PlayerView;
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::{PI, TAU};
@@ -18,6 +19,8 @@ use tumblefire_core::stats::Stats;
 #[derive(Clone, Copy)]
 pub struct Look {
     pub color: Color,
+    /// Goes with the colour, for those who cannot tell it from another.
+    pub mark: colors::Mark,
     pub face: u8,
     pub hat: u8,
     pub pattern: u8,
@@ -46,8 +49,9 @@ impl Look {
         Self { moons: s.moons, ..Self::plain(entry.look, color, Gun::new(&s, color)) }
     }
     fn plain(look: PlayerLook, color: Color, gun: Gun) -> Self {
+        let mark = colors::player_mark(look.color);
         let PlayerLook { color: _, face, hat, pattern, trail, pop, pose } = look.known();
-        Self { color, face, hat, pattern, trail, pop, pose, gun, moons: 0 }
+        Self { color, mark, face, hat, pattern, trail, pop, pose, gun, moons: 0 }
     }
 }
 
@@ -85,8 +89,8 @@ impl Portrait {
     pub const R: f32 = 30.0;
 
     pub fn paint(&self, b: &mut Brush, glow: &mut Brush) {
-        let color = rgb(PLAYER_COLORS[self.look.color as usize % PLAYER_COLORS.len()]);
-        let color = if self.dead { mix(color, rgb(0x5b5472), 0.7) } else { color };
+        let color = colors::player(self.look.color);
+        let color = if self.dead { mix(color, rgb(0x6d6a66), 0.7) } else { color };
         let look = Look::plain(self.look, color, Gun::new(&Stats::default(), color));
         let blob = Blob {
             // Whoever draws this has the ground in mind already.
@@ -155,6 +159,9 @@ pub struct Blob {
 }
 
 impl Blob {
+    /// How far the sticker reaches, in radii.
+    pub const RIM: f32 = 1.27;
+
     /// A picture of a blob that does nothing but breathe.
     pub fn cutout(id: PlayerId, look: Look, pos: Vector2, radius: f32, age: f32) -> Self {
         Self { pos, radius, age, aim: -0.4, alive: true, ..Self::new(id, look) }
@@ -409,32 +416,25 @@ impl Blob {
             glow.glow(pos, r * 2.4, fade(rgb(FIRE), 0.45));
         }
         color = mix(color, Color::WHITE, self.flash * 0.85);
-        let line = darker(mix(color, rgb(INK), 0.35), 0.5);
+        let line = rgb(INK);
 
         shadow.oval(&body, v2(0.3, 0.42), one, super::terrain::shade());
 
-        // --- body
-        let rim = 1.0 + 1.0 / r;
-        b.oval(&body, zero, v2(rim, rim), line);
-        let inner = 1.0 - 3.6 / r;
-        b.oval(&body, zero, v2(inner, inner), darker(color, 0.2));
-        b.oval(&body, v2(-0.05, -0.08), v2(inner - 0.09, inner - 0.1), color);
-        // What is painted on it rolls with it.
-        let painted = body.rotate(self.rot);
-        flair::paint_pattern(b, &painted, r, self.look.pattern, color, self.seed, t);
-        b.oval(&body.rotate(-0.7), v2(0.0, -0.72), v2(0.3, 0.11), fade(lighter(color, 0.75), 0.85));
+        self.paint_sticker(b, &base, &body, color);
         if has(StatusFlags::SLOWED) {
             for i in 0..5 {
                 let a = 0.3 + i as f32 * TAU / 5.0;
                 let spike =
-                    [dir(a - 0.24) * 0.86, dir(a) * (1.16 + 0.08 * hash(i)), dir(a + 0.24) * 0.86];
+                    [dir(a - 0.24) * 0.86, dir(a) * (1.2 + 0.08 * hash(i)), dir(a + 0.24) * 0.86];
                 b.poly(&body.all(&spike), fade(rgb(0xd9f7ff), 0.9));
             }
         }
 
         // The face stays upright, unlike the hat.
-        self.paint_face(b, &body.rotate(-tilt), line);
+        self.paint_face(b, &body.rotate(-tilt));
+        let hat = b.points.len();
         self.paint_hat(b, &base, q, line, motion.hat);
+        b.wear(hat);
         if self.armed {
             self.paint_gun(b, line);
         }
@@ -489,7 +489,81 @@ impl Blob {
         }
     }
 
-    fn paint_face(&self, b: &mut Brush, body: &Xf, line: Color) {
+    /// A die-cut vinyl sticker of something sprayed on a wall: ink, a rim of paper, and paint that
+    /// ran. `base` is upright and in pixels, `body` maps the unit circle.
+    fn paint_sticker(&self, b: &mut Brush, base: &Xf, body: &Xf, color: Color) {
+        let zero = v2(0.0, 0.0);
+        let r = self.radius;
+        // The drips hang straight down whatever the body does.
+        let drips = [-0.5, 0.06, 0.52].map(|x| {
+            let i = self.seed % 9973 + ((x + 1.0) * 100.0) as u32;
+            let x = x + 0.12 * hash(i);
+            let long = 0.22 + 0.34 * hash(i * 5) - (self.vel.y / 4000.0).max(0.0);
+            let foot = (1.0 - x * x).sqrt() * 0.86;
+            let end = v2(x - self.vel.x / 5000.0, foot + long.max(0.06));
+            (base.p(v2(x, foot * 0.8) * r), base.p(end * r), 0.10 + 0.05 * hash(i * 3))
+        });
+        for (grow, c) in [
+            (Self::RIM - 1.0, rgb(INK)),
+            (0.185, rgb(colors::PAPER_WHITE)),
+            (0.045, darker(color, 0.62)),
+        ] {
+            b.oval(body, zero, v2(1.0 + grow, 1.0 + grow), c);
+            for &(a, z, w) in &drips {
+                b.line(a, z, (w + grow) * 2.0 * r, c);
+            }
+        }
+        if self.wince > 0.0 {
+            // The printing plates jump apart when somebody is hit.
+            for (x, c) in [(-0.16, colors::PLATE_RED), (0.16, colors::PLATE_BLUE)] {
+                b.oval(body, v2(x, 0.0), v2(1.1, 1.05), rgb(c));
+            }
+        }
+        let low = darker(color, 0.13);
+        for &(a, z, w) in &drips {
+            b.line(a, z, w * 2.0 * r, low);
+        }
+        b.oval(body, zero, v2(0.97, 0.97), low);
+        b.oval(body, v2(-0.06, -0.1), v2(0.83, 0.81), color);
+        // What is painted on it rolls with it.
+        let painted = body.rotate(self.rot);
+        flair::paint_pattern(b, &painted, r, self.look.pattern, color, self.seed, self.age);
+        self.paint_dots(b, body, darker(color, 0.55));
+        // Speckle from the can, and scuffs.
+        for i in 0..14 {
+            let i = self.seed % 9973 + i;
+            let at = dir(hash(i * 3) * TAU) * (0.35 + 0.55 * hash(i * 5));
+            let s = 0.018 + 0.035 * hash(i * 11);
+            let c = if i.is_multiple_of(3) { lighter(color, 0.6) } else { darker(color, 0.45) };
+            b.oval(&painted, at, v2(s, s), c);
+        }
+        for i in 0..3 {
+            let a = i as f32 * 2.1 + hash(self.seed) * TAU;
+            let (from, to) = (painted.p(dir(a) * 0.86), painted.p(dir(a + 0.3) * 0.56));
+            b.taper(from, to, 0.075 * r, 0.02 * r, darker(color, 0.4));
+        }
+        b.oval(&body.rotate(-0.7), v2(0.0, -0.74), v2(0.34, 0.085), lighter(color, 0.85));
+        b.oval(&body.rotate(-0.22), v2(0.0, -0.77), v2(0.07, 0.07), lighter(color, 0.85));
+    }
+
+    /// Shading as a printer does it: dots that grow towards the lower right.
+    fn paint_dots(&self, b: &mut Brush, body: &Xf, ink: Color) {
+        const CELL: f32 = 0.21;
+        let (turned, w) = (body.rotate(0.6), dir(0.6));
+        for i in -5..=5 {
+            for j in -5..=5 {
+                let p = v2(i as f32, j as f32) * CELL;
+                let world = v2(p.x * w.x - p.y * w.y, p.x * w.y + p.y * w.x);
+                let shade = world.dot(v2(0.55, 0.83)) - 0.36;
+                if p.length() < 0.9 && shade > 0.0 {
+                    let r = (0.13 * (shade * 1.35).sqrt()).min(0.125);
+                    b.oval(&turned, p, v2(r, r), ink);
+                }
+            }
+        }
+    }
+
+    fn paint_face(&self, b: &mut Brush, body: &Xf) {
         let mood = Mood {
             look: self.gaze.unwrap_or(dir(self.aim)),
             time: self.age,
@@ -502,7 +576,7 @@ impl Blob {
             gasp: self.vel.y > 800.0 || self.since_spawn < 0.4,
             dead: self.dead,
         };
-        faces::paint(b, body, self.radius, self.look.face, self.look.color, line, mood);
+        faces::paint(b, body, self.radius, self.look.face, self.look.color, mood);
     }
 
     /// `off`: how far it has been thrown, in radii.
@@ -523,8 +597,7 @@ impl Blob {
         let flip = if aim.cos() < 0.0 { -1.0 } else { 1.0 };
         let hold = self.radius * 0.92 - kick;
         let xf = Xf::new(self.pos + dir(aim) * hold + v2(0.0, 5.0), aim).scale(1.0, flip);
-        let (steel, dark, wood) = (rgb(0x8b95ad), rgb(0x4a5166), rgb(0x3b3450));
-        let ink = darker(line, 0.35);
+        let (steel, dark, wood) = (rgb(STEEL), rgb(0x4c4a4b), rgb(0x3a3230));
         let c = g.calibre;
         let end = 18.0 + g.length;
 
@@ -546,7 +619,7 @@ impl Blob {
         let h = (c * 0.8 + 1.5).max(7.0);
         parts.push((rounded(&bar(-4.0, 19.0, -1.5, h), 4.0), g.accent));
         for (pts, _) in &parts {
-            b.poly(&xf.all(&inset(pts, -3.0)), ink);
+            b.poly(&xf.all(&inset(pts, -3.4)), line);
         }
         for (pts, color) in &parts {
             b.poly(&xf.all(pts), *color);

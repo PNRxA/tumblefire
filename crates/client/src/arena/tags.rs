@@ -4,6 +4,8 @@ use super::blob::Blob;
 use super::brush::*;
 use super::layers::Text;
 use super::theme::*;
+use crate::style::colors;
+use crate::style::ink::{gnawed, mark};
 use godot::builtin::{Color, Vector2};
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -243,25 +245,24 @@ pub fn paint_status(
         let (x0, x1) = (-w + 2.0 * w * from, -w + 2.0 * w * to);
         if x1 - x0 > 0.5 {
             let half = v2((x1 - x0) * 0.5 + grow, h + grow);
-            b.poly(&rounded(&rect_points(bar + v2((x0 + x1) * 0.5, 0.0), half), half.y), c);
+            b.poly(&rect_points(bar + v2((x0 + x1) * 0.5, 0.0), half), c);
         }
     };
     block(b, 0.0, 1.0, fade(rgb(INK), 0.9), 3.0);
-    block(b, 0.0, 1.0, rgb(0x443c5c), 0.0);
+    block(b, 0.0, 1.0, rgb(colors::NIGHT), 0.0);
     block(b, 0.0, blob.hp_trail, Color::WHITE, 0.0);
     let good = mix(rgb(0xff4b3e), rgb(0xffc93c), blob.hp * 2.0);
     let color = mix(good, rgb(0x74e35c), blob.hp * 2.0 - 1.0);
     let color = if blob.hp < 0.3 { lighter(color, 0.3 + 0.3 * (time * 9.0).sin()) } else { color };
     block(b, 0.0, blob.hp, color, 0.0);
+    // Quarters, to read it at a glance.
+    for k in 1..4 {
+        let x = -w + 2.0 * w * k as f32 / 4.0;
+        b.poly(&rect_points(bar + v2(x, 0.0), v2(1.1, h)), rgb(INK));
+    }
 
     let name_at = bar - v2(0.0, 13.0);
-    let name_color = if you { rgb(0xfff0b8) } else { Color::WHITE };
-    let size = if you { 0.5 } else { 0.44 };
-    let name_color = extra.team.map_or(name_color, |t| {
-        lighter(crate::ui::teams::team_color(t), if you { 0.62 } else { 0.45 })
-    });
-    text.label(name, name_at, size, name_color);
-    let edge = text.width(name, size) * 0.5;
+    let edge = name_tag(b, text, name, name_at, if you { 0.5 } else { 0.44 }, blob.look, you);
     if let Some(team) = extra.team {
         super::hill::paint_badge(b, name_at - v2(edge + 15.0, 7.0), 8.0, team);
     }
@@ -319,12 +320,12 @@ pub fn paint_status(
             let done = 1.0 - s.reload.get();
             let half = 30.0;
             b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 12.0, fade(rgb(INK), 0.9));
-            b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 6.0, rgb(0x443c5c));
+            b.line(foot - v2(half, 0.0), foot + v2(half, 0.0), 6.0, rgb(colors::NIGHT));
             b.line(
                 foot - v2(half, 0.0),
                 foot + v2(half * (done * 2.0 - 1.0), 0.0),
                 6.0,
-                rgb(0xffc46b),
+                rgb(colors::YELLOW),
             );
         } else {
             let n = s.max_ammo.clamp(1, 30) as i32;
@@ -337,7 +338,7 @@ pub fn paint_status(
                 let full = i < s.ammo as i32;
                 b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 8.5, fade(rgb(INK), 0.85));
                 if full {
-                    b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 4.6, rgb(0xffe08a));
+                    b.line(at - v2(0.0, 2.5), at + v2(0.0, 2.5), 4.6, rgb(colors::PAPER));
                 }
             }
         }
@@ -352,8 +353,39 @@ pub fn paint_status(
         let done = 1.0 - s.reload.get();
         let at = bar + v2(w + 15.0, 0.0);
         b.ring(at, 6.0, 7.0, fade(rgb(INK), 0.8));
-        b.arc(at, 6.0, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, rgb(0xffc46b));
+        b.arc(at, 6.0, 3.4, -FRAC_PI_2, -FRAC_PI_2 + TAU * done, rgb(colors::YELLOW));
     }
+}
+
+/// A strip of paper in the colour of the player, with their mark and name in ink. `at` is on the
+/// baseline. Returns half of its width.
+fn name_tag(
+    b: &mut Brush,
+    text: &mut Text,
+    name: &str,
+    at: Vector2,
+    size: f32,
+    look: super::blob::Look,
+    you: bool,
+) -> f32 {
+    let seed = name.bytes().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c as u32));
+    let tall = size * 19.0;
+    let sign = tall * 0.62;
+    let half = v2(text.width(name, size) * 0.5 + 8.0 + sign * 1.3, tall);
+    let mid = at - v2(0.0, tall * 0.62);
+    let xf = Xf::new(mid, (hash(seed) - 0.5) * 0.09);
+    let strip = xf.all(&rect_points(v2(0.0, 0.0), half));
+    let fill = lighter(look.color, 0.12);
+    let ink = colors::lettering_on(fill);
+    if you {
+        b.poly(&inset(&strip, -6.5), rgb(INK));
+        b.poly(&inset(&strip, -4.2), rgb(colors::YELLOW));
+    }
+    b.poly(&inset(&strip, -2.2), rgb(INK));
+    b.star(mid, &gnawed(&strip, 1.6, 9.0, seed), fill, fill);
+    mark(b, xf.p(v2(4.0 + sign - half.x, 0.0)), sign, look.mark, ink);
+    text.plain(name, at + v2(sign * 1.3, 0.0), size, ink);
+    half.x
 }
 
 /// Points at blobs that are outside the visible area.
@@ -374,12 +406,9 @@ pub fn paint_offscreen(blob: &Blob, half: Vector2, b: &mut Brush) {
     let arrow = [tip, edge + out * 8.0 + side * 24.0 * k, edge + out * 8.0 - side * 24.0 * k];
     b.poly(&inset(&arrow, -4.0), rgb(INK));
     b.circle(edge, 27.0 * k + 4.0, rgb(INK));
-    b.poly(&arrow, Color::WHITE);
-    b.circle(edge, 27.0 * k, Color::WHITE);
+    b.poly(&arrow, rgb(colors::PAPER_WHITE));
+    b.circle(edge, 27.0 * k, rgb(colors::PAPER_WHITE));
     b.circle(edge, 21.0 * k, blob.look.color);
-    for x in [-0.32, 0.32] {
-        let at = edge + v2(x * 21.0 * k, -2.0);
-        b.circle(at, 7.0 * k, Color::WHITE);
-        b.circle(at + out * 2.5 * k, 3.6 * k, rgb(INK));
-    }
+    let ink = colors::lettering_on(blob.look.color);
+    mark(b, edge, 12.0 * k, blob.look.mark, ink);
 }

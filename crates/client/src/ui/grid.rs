@@ -215,7 +215,7 @@ impl Grid {
                 let y = 6.0 + track * scroll / height;
                 let x = r.size.x - 13.0;
                 pen.round(rect(x, 6.0, 8.0, track), 4.0, rgb(INK).with_alpha(0.5));
-                pen.round(rect(x, y, 8.0, track * share), 4.0, rgb(LILAC));
+                pen.round(rect(x, y, 8.0, track * share), 4.0, rgb(QUIET));
             }
         });
         Self { node, state }

@@ -3,6 +3,7 @@
 //! matters.
 
 use super::kit::{Pen, V2, rgb, v2};
+use crate::style::colors;
 use godot::prelude::Color;
 use std::f32::consts::{PI, TAU};
 
@@ -11,12 +12,10 @@ pub struct Team {
     pub color: u32,
 }
 
-pub const TEAMS: [Team; 4] = [
-    Team { name: "Sky", color: 0x43b8ff },
-    Team { name: "Ember", color: 0xf4511e },
-    Team { name: "Lemon", color: 0xffe14a },
-    Team { name: "Plum", color: 0x9d5cf0 },
-];
+const fn new(name: &'static str, i: usize) -> Team {
+    Team { name, color: colors::TEAMS[i] }
+}
+pub const TEAMS: [Team; 4] = [new("Sky", 0), new("Ember", 1), new("Lemon", 2), new("Plum", 3)];
 
 /// Never fails: what the server sends may be newer than we are.
 pub fn team(index: u8) -> &'static Team {

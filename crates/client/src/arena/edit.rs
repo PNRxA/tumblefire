@@ -109,7 +109,7 @@ impl Arena {
             let (mut shadow, mut ground) = <(Brush, Brush)>::default();
             self.terrain.paint_static(&mut shadow, &mut ground);
             self.layers.ground_shadow.show(&shadow);
-            self.layers.ground.show(&ground);
+            self.show_ground(&ground);
         }
         self.terrain.update(
             view.map.time_at(frame.present),

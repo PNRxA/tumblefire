@@ -13,8 +13,8 @@ use crate::ui::kit::*;
 use godot::prelude::*;
 use tumblefire_core::protocol::*;
 
-const PLAY: u32 = 0x3fa655;
-const PLUM: u32 = 0x6a5aa8;
+const PLAY: u32 = GO;
+const PLUM: u32 = PLAIN;
 
 pub fn draw(desk: &mut Desk, pen: &mut Pen) {
     tools(desk, pen);
@@ -27,7 +27,7 @@ fn panel(pen: &mut Pen, im: &mut Im, r: Rect2) {
     im.block(r.grow(6.0));
     let low = Rect2::new(r.position + v2(0.0, 6.0), r.size);
     let shadow = Some((16.0, v2(0.0, 6.0), Color::BLACK.with_alpha(0.3)));
-    pen.boxed(low, 24.0, Some(rgb(0x1d1730)), None, shadow);
+    pen.boxed(low, 24.0, Some(rgb(INK)), None, shadow);
     pen.boxed(r, 24.0, Some(rgb(PANEL)), Some((3.0, rgb(PANEL_HI))), None);
 }
 
@@ -37,7 +37,7 @@ fn panel(pen: &mut Pen, im: &mut Im, r: Rect2) {
 fn picture(pen: &mut Pen, studio: &mut Studio, make: Make, theme: Theme, r: Rect2) {
     let c = r.position + r.size / 2.0;
     match make {
-        Make::Polygon => return sign(pen, "corner", c, 19.0, rgb(CREAM), rgb(PANEL_HI)),
+        Make::Polygon => return sign(pen, "corner", c, 19.0, rgb(PAPER), rgb(PANEL_HI)),
         Make::Spawn => {
             let look = PlayerLook { color: 3, ..Default::default() };
             return crate::ui::blob::blob(pen, c, 17.0, look, Default::default());
@@ -45,7 +45,7 @@ fn picture(pen: &mut Pen, studio: &mut Studio, make: Make, theme: Theme, r: Rect
         _ => {}
     }
     let badge = match make {
-        Make::Wind => Some(("wind", 15.0, v2(0.0, 0.0), CREAM)),
+        Make::Wind => Some(("wind", 15.0, v2(0.0, 0.0), PAPER)),
         Make::Gravity => Some(("gravity", 15.0, v2(0.0, 0.0), 0xc79bff)),
         Make::Water => Some(("drop", 12.0, v2(0.0, 0.0), 0x7fd4ff)),
         Make::Mover => Some(("travel", 12.0, v2(0.0, 13.0), YELLOW)),
@@ -122,9 +122,9 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
         let on = desk.ed.tool == tool;
         let color = if on { ORANGE } else { PLUM };
         let me = id(("select", i));
-        if desk.im.toy(pen, me, cell, color, true, on, |pen, c| {
-            sign(pen, icon, c - v2(44.0, 0.0), 13.0, rgb(CREAM), rgb(color));
-            pen.text("SELECT", c - v2(22.0, 0.0), display(20.0, rgb(CREAM)).left());
+        if desk.im.plate(pen, me, cell, color, true, on, |pen, c| {
+            sign(pen, icon, c - v2(44.0, 0.0), 13.0, rgb(PAPER), rgb(color));
+            pen.text("SELECT", c - v2(22.0, 0.0), display(20.0, rgb(PAPER)).left());
         }) {
             wanted = Some(tool);
         }
@@ -133,10 +133,10 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     let cell = rect(x0 + (w + 8.0) * 2.0, y, w * 2.0 + 8.0, 50.0);
     let on = desk.ed.tool == Tool::Make(Make::Spawn);
     let me = id("spawn");
-    if desk.im.toy(pen, me, cell, if on { ORANGE } else { PLUM }, true, on, |pen, c| {
+    if desk.im.plate(pen, me, cell, if on { ORANGE } else { PLUM }, true, on, |pen, c| {
         let look = PlayerLook { color: 3, ..Default::default() };
         crate::ui::blob::blob(pen, c - v2(44.0, 0.0), 14.0, look, Default::default());
-        pen.text("SPAWN", c - v2(20.0, 0.0), display(20.0, rgb(CREAM)).left());
+        pen.text("SPAWN", c - v2(20.0, 0.0), display(20.0, rgb(PAPER)).left());
     }) {
         wanted = Some(Tool::Make(Make::Spawn));
     }
@@ -155,10 +155,10 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
     let h = (free / rows as f32 - 8.0).clamp(40.0, 68.0);
     let caption = if h > 54.0 { 16.0 } else { 0.0 };
     for (g, (title, makes)) in GROUPS.iter().enumerate() {
-        pen.text(title, v2(x0 + 2.0, y + 9.0), display(16.0, rgb(LILAC)).left());
+        pen.text(title, v2(x0 + 2.0, y + 9.0), display(16.0, rgb(QUIET)).left());
         pen.round(rect(r.position.x + r.size.x - 36.0, y, 20.0, 19.0), 6.0, rgb(NIGHT));
         let number = (g + 1).to_string();
-        pen.text(&number, v2(r.position.x + r.size.x - 26.0, y + 10.0), display(14.0, rgb(LILAC)));
+        pen.text(&number, v2(r.position.x + r.size.x - 26.0, y + 10.0), display(14.0, rgb(QUIET)));
         y += 26.0;
         let all: Vec<Tool> = makes
             .iter()
@@ -171,7 +171,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
             let act = desk.im.act(me, cell);
             let on = desk.ed.tool == tool;
             let lift = -2.0 * act.hover + 2.0 * act.press;
-            let base = if on { rgb(ORANGE) } else { mix(rgb(PANEL_HI), rgb(0x64569b), act.hover) };
+            let base = if on { rgb(ORANGE) } else { mix(rgb(PANEL_HI), rgb(PLAIN), act.hover) };
             pen.round(
                 Rect2::new(cell.position + v2(0.0, 4.0), cell.size),
                 14.0,
@@ -187,7 +187,7 @@ fn tools(desk: &mut Desk, pen: &mut Pen) {
             };
             if caption > 0.0 {
                 let at = face.position + v2(w / 2.0, h - 11.0);
-                pen.text_fit(label, at, w - 6.0, body(14.0, rgb(CREAM)));
+                pen.text_fit(label, at, w - 6.0, body(14.0, rgb(PAPER)));
             }
             let info = match tool {
                 Tool::Make(make) => {
@@ -230,12 +230,12 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let bar = rect(0.0, 0.0, W, TOP);
     desk.im.block(bar);
     pen.fill(rect(0.0, 0.0, W, TOP - 4.0), rgb(PANEL));
-    pen.fill(rect(0.0, TOP - 4.0, W, 4.0), rgb(0x1d1730));
+    pen.fill(rect(0.0, TOP - 4.0, W, 4.0), rgb(INK));
     let (y, h) = (13.0, 52.0);
 
     let me = id("close");
-    if desk.im.toy(pen, me, rect(16.0, y, 60.0, h), PLUM, true, false, |pen, c| {
-        sign(pen, "back", c, 15.0, rgb(CREAM), rgb(PLUM))
+    if desk.im.plate(pen, me, rect(16.0, y, 60.0, h), PLUM, true, false, |pen, c| {
+        sign(pen, "back", c, 15.0, rgb(PAPER), rgb(PLUM))
     }) {
         desk.close();
     }
@@ -251,7 +251,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         let (text, color) = if name.is_empty() {
             ("Name this map".to_string(), rgb(RED))
         } else {
-            (name.clone(), rgb(CREAM))
+            (name.clone(), rgb(PAPER))
         };
         let c = plate.position + v2(18.0, h / 2.0);
         pen.text_fit(&text, c, 262.0, display(27.0, color).left());
@@ -273,15 +273,15 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
 
     let small = |i: f32, x: f32| rect(x + i * 62.0, y, 54.0, h);
     let mut x = 446.0;
-    let quiet = 0x51467c;
+    let quiet = PANEL_HI;
     for (i, name, title, key, able) in [
         (0.0, "undo", "Undo", "Ctrl Z", desk.ed.doc.can_undo()),
         (1.0, "redo", "Redo", "Ctrl Y", desk.ed.doc.can_redo()),
     ] {
         let r = small(i, x);
         let me = id(name);
-        if desk.im.toy(pen, me, r, quiet, able, false, |pen, c| {
-            sign(pen, name, c, 14.0, rgb(CREAM), rgb(quiet))
+        if desk.im.plate(pen, me, r, quiet, able, false, |pen, c| {
+            sign(pen, name, c, 14.0, rgb(PAPER), rgb(quiet))
         }) {
             if name == "undo" {
                 desk.ed.undo()
@@ -298,8 +298,8 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let on = desk.ed.snap;
     let color = if on { BLUE } else { quiet };
     let me = id("snap");
-    if desk.im.toy(pen, me, r, color, true, on, |pen, c| {
-        sign(pen, "grid", c, 14.0, rgb(CREAM), rgb(color))
+    if desk.im.plate(pen, me, r, color, true, on, |pen, c| {
+        sign(pen, "grid", c, 14.0, rgb(PAPER), rgb(color))
     }) {
         desk.ed.snap = !on;
     }
@@ -317,7 +317,7 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         let me = id(("step", name));
         let act = desk.im.act(me, cell);
         let c = cell.position + cell.size / 2.0;
-        sign(pen, name, c, 6.0 + act.hover, mix(rgb(LILAC), rgb(YELLOW), act.hover), rgb(INK));
+        sign(pen, name, c, 6.0 + act.hover, mix(rgb(QUIET), rgb(YELLOW), act.hover), rgb(INK));
         if act.clicked {
             desk.coarser(dir);
         }
@@ -325,15 +325,15 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
         desk.im.explain(me, cell, title, "", key);
     }
     let step = plain(desk.ed.step).trim_start_matches('0').to_string();
-    pen.text(&step, r.position + r.size / 2.0, display(21.0, rgb(if on { CREAM } else { GREY })));
+    pen.text(&step, r.position + r.size / 2.0, display(21.0, rgb(if on { PAPER } else { GREY })));
     x += 178.0;
 
     let r = rect(x, y, 54.0, h);
     let on = desk.ed.mirror;
     let color = if on { BLUE } else { quiet };
     let me = id("mirror");
-    if desk.im.toy(pen, me, r, color, true, on, |pen, c| {
-        sign(pen, "mirror", c, 15.0, rgb(CREAM), rgb(color))
+    if desk.im.plate(pen, me, r, color, true, on, |pen, c| {
+        sign(pen, "mirror", c, 15.0, rgb(PAPER), rgb(color))
     }) {
         desk.ed.mirror = !on;
     }
@@ -350,11 +350,11 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let on = desk.stage.running();
     let color = if on { ORANGE } else { quiet };
     let me = id("simulate");
-    if desk.im.toy(pen, me, r, color, true, on, |pen, c| {
+    if desk.im.plate(pen, me, r, color, true, on, |pen, c| {
         let (icon, text) = if on { ("stop", "STOP") } else { ("gears", "SIMULATE") };
-        let w = pen.width(text, display(20.0, rgb(CREAM))) + 36.0;
-        sign(pen, icon, c + v2(-w / 2.0 + 12.0, 0.0), 13.0, rgb(CREAM), rgb(color));
-        pen.text(text, c + v2(-w / 2.0 + 36.0, 0.0), display(20.0, rgb(CREAM)).left());
+        let w = pen.width(text, display(20.0, rgb(PAPER))) + 36.0;
+        sign(pen, icon, c + v2(-w / 2.0 + 12.0, 0.0), 13.0, rgb(PAPER), rgb(color));
+        pen.text(text, c + v2(-w / 2.0 + 36.0, 0.0), display(20.0, rgb(PAPER)).left());
     }) {
         desk.simulate();
     }
@@ -372,9 +372,9 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let r = rect(right - 190.0, y, 140.0, h);
     let me = id("test");
     let color = if playable { PLAY } else { GREY };
-    if desk.im.toy(pen, me, r, color, true, false, |pen, c| {
-        sign(pen, "play", c - v2(40.0, 0.0), 14.0, rgb(CREAM), rgb(color));
-        pen.text("TEST", c - v2(18.0, 0.0), display(24.0, rgb(CREAM)).left());
+    if desk.im.plate(pen, me, r, color, true, false, |pen, c| {
+        sign(pen, "play", c - v2(40.0, 0.0), 14.0, rgb(PAPER), rgb(color));
+        pen.text("TEST", c - v2(18.0, 0.0), display(24.0, rgb(PAPER)).left());
     }) {
         desk.test();
     }
@@ -383,9 +383,9 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     let r = rect(right - 46.0, y, 46.0, h);
     let me = id("bots");
     let bots = desk.bots;
-    if desk.im.toy(pen, me, r, color, true, false, |pen, c| {
-        sign(pen, "person", c - v2(0.0, 9.0), 10.0, rgb(CREAM), rgb(color));
-        pen.text(&bots.to_string(), c + v2(0.0, 14.0), display(17.0, rgb(CREAM)));
+    if desk.im.plate(pen, me, r, color, true, false, |pen, c| {
+        sign(pen, "person", c - v2(0.0, 9.0), 10.0, rgb(PAPER), rgb(color));
+        pen.text(&bots.to_string(), c + v2(0.0, 14.0), display(17.0, rgb(PAPER)));
     }) {
         desk.dialog = Some(Dialog::Bots);
     }
@@ -394,12 +394,12 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
 
     let r = rect(right - 116.0, y, 116.0, h);
     let me = id("save");
-    if desk.im.toy(pen, me, r, BLUE, true, false, |pen, c| {
-        sign(pen, "save", c - v2(32.0, 0.0), 13.0, rgb(CREAM), rgb(BLUE));
+    if desk.im.plate(pen, me, r, BLUE, true, false, |pen, c| {
+        sign(pen, "save", c - v2(32.0, 0.0), 13.0, rgb(PAPER), rgb(BLUE));
         pen.text(
             if playable { "SAVE" } else { "DRAFT" },
             c - v2(12.0, 0.0),
-            display(21.0, rgb(CREAM)).left(),
+            display(21.0, rgb(PAPER)).left(),
         );
     }) {
         desk.save();
@@ -413,9 +413,9 @@ fn top(desk: &mut Desk, pen: &mut Pen) {
     right -= 124.0;
     let r = rect(right - 54.0, y, 54.0, h);
     let me = id("share");
-    let color = if playable { 0x9a5fe0 } else { GREY };
-    if desk.im.toy(pen, me, r, color, true, false, |pen, c| {
-        sign(pen, "share", c, 14.0, rgb(CREAM), rgb(color))
+    let color = if playable { VIOLET } else { GREY };
+    if desk.im.plate(pen, me, r, color, true, false, |pen, c| {
+        sign(pen, "share", c, 14.0, rgb(PAPER), rgb(color))
     }) {
         desk.share();
     }
@@ -501,7 +501,7 @@ fn actions(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
             icon,
             cell.position + cell.size / 2.0,
             10.0 + act.hover,
-            rgb(CREAM),
+            rgb(PAPER),
             mix(rgb(PANEL_HI), hot, act.hover),
         );
         desk.im.explain(me, cell, title, text, key);
@@ -540,7 +540,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if all.is_empty() && !desk.ed.doc.sel.iter().all(|i| matches!(i, Item::Spawn(_))) {
         let text = "Different kinds of things. You can still move, turn, copy, flip and delete them together.";
         let at = v2(r.position.x + r.size.x / 2.0, r.position.y + 110.0);
-        pen.paragraph(text, at, r.size.x - 60.0, body(19.0, rgb(LILAC)));
+        pen.paragraph(text, at, r.size.x - 60.0, body(19.0, rgb(QUIET)));
     }
     let links = attached(desk);
     let (top, bottom) = (r.position.y + 60.0, r.position.y + r.size.y - 12.0);
@@ -565,14 +565,14 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                 for (i, f) in row.iter().enumerate() {
                     let half = (w - 12.0) / 2.0;
                     let cell = rect(x + i as f32 * (half + 12.0), y, half, h - 8.0);
-                    pen.text(f.label, cell.position + v2(6.0, 9.0), body(16.0, rgb(LILAC)).left());
+                    pen.text(f.label, cell.position + v2(6.0, 9.0), body(16.0, rgb(QUIET)).left());
                     field(desk, pen, f, rect(cell.position.x, y + 20.0, half, 36.0));
                 }
             } else {
                 let f = &row[0];
                 match f.kind {
                     Kind::Choice(names) if names.len() > 3 => {
-                        pen.text(f.label, v2(x + 6.0, y + 12.0), body(18.0, rgb(LILAC)).left());
+                        pen.text(f.label, v2(x + 6.0, y + 12.0), body(18.0, rgb(QUIET)).left());
                         let per = 4;
                         for (k, chunk) in names.chunks(per).enumerate() {
                             let cell = rect(
@@ -593,7 +593,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                         }
                     }
                     _ => {
-                        pen.text(f.label, v2(x + 6.0, y + 18.0), body(19.0, rgb(LILAC)).left());
+                        pen.text(f.label, v2(x + 6.0, y + 18.0), body(19.0, rgb(QUIET)).left());
                         let width = match f.kind {
                             Kind::Choice(n) => (n.len() as f32 * 76.0).min(230.0),
                             Kind::Switch => 66.0,
@@ -607,7 +607,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         y += h;
     }
     if !links.is_empty() && y >= top - 1.0 && y + 74.0 <= bottom + 1.0 {
-        pen.text("Held by", v2(r.position.x + 24.0, y + 12.0), body(16.0, rgb(LILAC)).left());
+        pen.text("Held by", v2(r.position.x + 24.0, y + 12.0), body(16.0, rgb(QUIET)).left());
         let mut x = r.position.x + 18.0;
         for item in links.into_iter().take(4) {
             let name = fields::title(desk.ed.map(), &[item].into());
@@ -625,7 +625,7 @@ fn sheet(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
             text,
             v2(r.position.x + r.size.x / 2.0, r.position.y + 180.0),
             r.size.x - 60.0,
-            body(18.0, rgb(LILAC)),
+            body(18.0, rgb(QUIET)),
         );
     }
 }
@@ -674,7 +674,7 @@ fn field(desk: &mut Desk, pen: &mut Pen, f: &fields::Field, r: Rect2) {
 fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     let (x, w) = (r.position.x + 18.0, r.size.x - 36.0);
     let mut y = r.position.y + 62.0;
-    pen.text("Theme", v2(x + 6.0, y), body(18.0, rgb(LILAC)).left());
+    pen.text("Theme", v2(x + 6.0, y), body(18.0, rgb(QUIET)).left());
     y += 16.0;
     let themes = palette::themes();
     let per = if themes.len() > 8 { 4 } else { 3 };
@@ -691,7 +691,7 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         pen.round(
             cell.grow(3.0),
             8.0,
-            if now == theme { rgb(YELLOW) } else { mix(rgb(INK), rgb(CREAM), act.hover * 0.8) },
+            if now == theme { rgb(YELLOW) } else { mix(rgb(INK), rgb(PAPER), act.hover * 0.8) },
         );
         match desk.studio.pictures.get(&key) {
             Some(t) => pen.image(t, cell),
@@ -717,7 +717,7 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     .enumerate()
     {
         let cell = rect(x + i as f32 * (third + 8.0), y + 18.0, third, 36.0);
-        pen.text(label, v2(cell.position.x + 6.0, y + 7.0), body(16.0, rgb(LILAC)).left());
+        pen.text(label, v2(cell.position.x + 6.0, y + 7.0), body(16.0, rgb(QUIET)).left());
         let me = id(("size", i));
         if desk.typing != Some(Typing::Size(i)) {
             match desk.im.number(pen, me, cell, Some(v), range, "m") {
@@ -812,8 +812,8 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     };
     let c = r.position + v2(34.0, 30.0);
     pen.circle(c, 17.0, rgb(color));
-    sign(pen, icon, c, 9.0, rgb(CREAM), rgb(color));
-    pen.text(&title, c + v2(28.0, 0.0), display(22.0, rgb(CREAM)).left());
+    sign(pen, icon, c, 9.0, rgb(PAPER), rgb(color));
+    pen.text(&title, c + v2(28.0, 0.0), display(22.0, rgb(PAPER)).left());
 
     let shown = 3;
     let notes = desk.report.notes.clone();
@@ -830,7 +830,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         pen.round(cell, 11.0, mix(rgb(NIGHT), rgb(PANEL_HI), act.hover));
         let bar = rect(cell.position.x, cell.position.y + 8.0, 5.0, 30.0);
         pen.round(bar, 2.5, rgb(if note.error { RED } else { YELLOW }));
-        let style = body(16.5, rgb(CREAM)).left();
+        let style = body(16.5, rgb(PAPER)).left();
         let mut lines = pen.wrap(&note.text, cell.size.x - 34.0, style);
         if lines.len() > 2 {
             lines.truncate(2);
@@ -848,7 +848,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
     if notes.len() > shown {
         let text =
             format!("{}–{} of {}", desk.notes_scroll + 1, desk.notes_scroll + shown, notes.len());
-        pen.text(&text, r.position + v2(r.size.x - 20.0, 30.0), body(16.0, rgb(LILAC)).right());
+        pen.text(&text, r.position + v2(r.size.x - 20.0, 30.0), body(16.0, rgb(QUIET)).right());
     }
     if notes.is_empty() {
         let text = "Press TEST to try it, or keep building.";
@@ -856,7 +856,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
             text,
             r.position + v2(r.size.x / 2.0, 120.0),
             r.size.x - 60.0,
-            body(19.0, rgb(LILAC)),
+            body(19.0, rgb(QUIET)),
         );
     }
 
@@ -875,7 +875,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         } else {
             GREEN
         };
-        pen.text(m.name, p + v2(2.0, 8.0), body(14.0, rgb(LILAC)).left());
+        pen.text(m.name, p + v2(2.0, 8.0), body(14.0, rgb(QUIET)).left());
         let text = if m.name == "Size" {
             format!("{}%", (share * 100.0).ceil())
         } else {
@@ -884,7 +884,7 @@ fn checks_card(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
         pen.text(
             &text,
             p + v2(w - 2.0, 8.0),
-            display(13.0, rgb(if bad { RED } else { CREAM })).right(),
+            display(13.0, rgb(if bad { RED } else { PAPER })).right(),
         );
         let bar = rect(p.x, p.y + 18.0, w, 6.0);
         pen.round(bar, 3.0, rgb(INK));
@@ -924,16 +924,16 @@ fn hint(desk: &mut Desk, pen: &mut Pen) {
             }
         }
     };
-    let style = body(18.0, rgb(CREAM));
+    let style = body(18.0, rgb(PAPER));
     let mid = (LEFT.position.x + LEFT.size.x + RIGHT.position.x) / 2.0;
     let w = pen.width(text, style) + 40.0;
     let r = rect(mid - w / 2.0 - 60.0, H - 50.0, w, 36.0);
-    pen.round(r, 18.0, rgb(INK).with_alpha(0.75));
+    pen.glass(r, 18.0);
     pen.text(text, r.position + r.size / 2.0, style);
 
     let x = r.position.x + w + 10.0;
     desk.im.block(rect(x, H - 50.0, 124.0, 36.0));
-    pen.round(rect(x, H - 50.0, 124.0, 36.0), 18.0, rgb(INK).with_alpha(0.75));
+    pen.glass(rect(x, H - 50.0, 124.0, 36.0), 18.0);
     for (i, (icon, title, key)) in
         [("minus", "Zoom out", "-"), ("fit", "Show everything", "0"), ("plus", "Zoom in", "+")]
             .into_iter()
@@ -943,7 +943,7 @@ fn hint(desk: &mut Desk, pen: &mut Pen) {
         let me = id(("zoom", i));
         let act = desk.im.act(me, cell);
         let c = cell.position + cell.size / 2.0;
-        sign(pen, icon, c, 8.0 + act.hover, mix(rgb(LILAC), rgb(YELLOW), act.hover), rgb(INK));
+        sign(pen, icon, c, 8.0 + act.hover, mix(rgb(QUIET), rgb(YELLOW), act.hover), rgb(INK));
         desk.im.explain(me, cell, title, "", key);
         if act.clicked {
             let middle = v2(mid, H / 2.0);

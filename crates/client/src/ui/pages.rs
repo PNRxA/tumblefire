@@ -9,6 +9,7 @@ use super::icons::glyph;
 use super::kit::*;
 use super::rules::Purpose;
 use super::state::stacks;
+use super::wall::{self, logo};
 use super::{Action, Ctx, Page, Shared, codex, data, howto, profile, range, wardrobe};
 use super::{browser, lobby};
 use crate::app::Remedy;
@@ -19,7 +20,7 @@ use godot::classes::{Control, LineEdit};
 use godot::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 use std::rc::Rc;
 use tumblefire_core::protocol::*;
 use tumblefire_core::stats::Stats;
@@ -92,18 +93,10 @@ pub fn window_with(
     title: impl Fn(&Shared) -> &'static str + 'static,
 ) {
     let c = ctx.clone();
-    let color = rgb(ORANGE);
     sketch(ctx, parent, r, move |pen| {
         let r = Rect2::new(V2::ZERO, r.size);
         pen.panel(r, 36.0);
-        let title = title(&c.shared.borrow());
-        let style = display(46.0, rgb(CREAM)).outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
-        let w = pen.width(title, style) + 90.0;
-        pen.at(v2(r.size.x / 2.0, 2.0), -0.012, V2::ONE, |pen| {
-            pen.round(rect(-w / 2.0, -36.0, w, 80.0), 26.0, color.darkened(0.42));
-            pen.round(rect(-w / 2.0, -42.0, w, 78.0), 26.0, color);
-            pen.text(title, v2(0.0, -3.0), style);
-        });
+        pen.title_tab(title(&c.shared.borrow()), v2(r.size.x / 2.0, 2.0));
     });
 }
 
@@ -113,160 +106,11 @@ fn label(ctx: &Ctx, parent: &Gd<Control>, at: V2, text: &'static str, style: Tex
 
 // ---------------------------------------------------------------- backgrounds
 
-/// The menu's animated scenery.
-pub fn backdrop(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
-    let mut c = sketch(ctx, root, rect(0.0, 0.0, W, H), scenery);
-    // Nothing behind it should react to the mouse.
-    c.set_mouse_filter(MouseFilter::STOP);
-    c
-}
-
-const FLOOR: f32 = 1000.0;
-
-pub fn scenery(pen: &mut Pen) {
-    let t = time();
-    pen.fill(rect(0.0, 0.0, W, H), rgb(0x33285a));
-    let hub = v2(W / 2.0, 330.0);
-    for i in 0..16 {
-        let a = i as f32 / 16.0 * TAU + t * 0.035;
-        let (l, r) = (V2::from_angle(a), V2::from_angle(a + TAU / 32.0));
-        pen.poly(&[hub, hub + l * 1500.0, hub + r * 1500.0], rgb(0x3c3069));
-    }
-    for (r, a) in [(620.0, 0.05), (460.0, 0.06), (300.0, 0.07)] {
-        pen.circle(hub, r + (t * 0.8 + r).sin() * 12.0, rgb(0xff8a5a).with_alpha(a));
-    }
-    // Hills
-    for (k, y, amp, color) in [(0.0021, 850.0, 60.0, 0x2c2250u32), (0.0033, 930.0, 38.0, 0x251c44)]
-    {
-        let mut hill: Vec<V2> = (0..=48)
-            .map(|i| {
-                let x = i as f32 * 40.0;
-                v2(x, y + (x * k + t * 0.06 + y).sin() * amp)
-            })
-            .collect();
-        hill.extend([v2(W, H), v2(0.0, H)]);
-        pen.poly(&hill, rgb(color));
-    }
-    pen.fill(rect(0.0, FLOOR, W, H - FLOOR), rgb(0x1b1433));
-    pen.fill(rect(0.0, FLOOR, W, 6.0), rgb(0x5a4a94));
-
-    // Blobs going about their business.
-    for i in 0..9u32 {
-        let r = 26.0 + 18.0 * hash(i * 7 + 1);
-        let speed = (30.0 + 50.0 * hash(i * 7 + 2)) * if i % 2 == 0 { 1.0 } else { -1.0 };
-        let span = W + 300.0;
-        let x = (hash(i * 7 + 3) * span + t * speed).rem_euclid(span) - 150.0;
-        let period = 0.9 + 0.5 * hash(i * 7 + 4);
-        let phase = (t / period + hash(i * 7 + 5)).fract();
-        let height = 4.0 * phase * (1.0 - phase);
-        let y = FLOOR - r - height * (20.0 + 90.0 * hash(i * 7 + 6));
-        // Flat at the moment of touching the ground, stretched in flight.
-        let squash = 0.78 + 0.32 * smooth(height * 5.0) - 0.06 * smooth(height * 1.2);
-        let shadow = 1.0 - 0.55 * height;
-        pen.ellipse(v2(x, FLOOR + 14.0), v2(r * shadow, 7.0), rgb(INK).with_alpha(0.55));
-        let look = PlayerLook {
-            color: i as u8,
-            face: (i * 7 % 24) as u8,
-            hat: (i * 5 + 1) as u8 % look::HATS,
-            pattern: i as u8,
-            ..Default::default()
-        };
-        let pose = Pose {
-            look: v2(speed.signum() * 0.8, 0.4 - height),
-            squash,
-            tilt: speed.signum() * (phase - 0.5) * 0.35,
-            blink: (t * 0.31 + hash(i)).fract() < 0.035,
-            ..Default::default()
-        };
-        blob(pen, v2(x, y + r * (1.0 - squash.sqrt())), r, look, pose);
-    }
-}
-
 /// Darkens the game behind a page.
 pub fn dim(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
     sketch(ctx, root, rect(0.0, 0.0, W, H), |pen| {
-        pen.fill(rect(0.0, 0.0, W, H), rgb(0x120d20).with_alpha(0.72));
+        pen.shade(0.72);
     })
-}
-
-/// The name of the game, centred on the origin.
-fn logo(pen: &mut Pen, size: f32) {
-    let word = "TUMBLEFIRE";
-    let t = time();
-    let style = display(size, Color::WHITE);
-    let gap = size * 0.012;
-    let widths: Vec<f32> = word.chars().map(|c| pen.width(&c.to_string(), style) + gap).collect();
-    let total: f32 = widths.iter().sum();
-    let mut x = -total / 2.0;
-    let letters: Vec<(String, V2, f32, Color, Color)> = word
-        .chars()
-        .enumerate()
-        .map(|(i, c)| {
-            let center = x + widths[i] / 2.0;
-            x += widths[i];
-            let hot = i >= 6;
-            // A hop runs through the word every few seconds.
-            let wave = ((t * 0.9 - i as f32 * 0.09).rem_euclid(5.0) / 0.55).min(1.0);
-            let hop = (wave * PI).sin() * size * 0.13;
-            let tilt = if hot {
-                0.0
-            } else {
-                (if i % 2 == 0 { -0.075 } else { 0.075 }) + (t * 1.3 + i as f32).sin() * 0.02
-            };
-            let drop = if hot { 0.0 } else { (i as f32 * 2.3).sin() * size * 0.045 };
-            let colors = [0xffd23f, 0x7be36b, 0x35c2ff, 0xc77dff, 0xff7ac6, 0x2ee6c0];
-            let (top, side) = if hot {
-                (rgb([0xff7d3f, 0xff6b3a, 0xff5836, 0xff4632][i - 6]), rgb(0x9c1f2c))
-            } else {
-                let c = rgb(colors[i]);
-                (c, c.darkened(0.45))
-            };
-            (c.to_string(), v2(center, drop - hop), tilt, top, side)
-        })
-        .collect();
-
-    // Flames behind FIRE.
-    let from = letters[6].1.x - size * 0.2;
-    let to = letters[9].1.x;
-    for (layer, color) in [(0u32, 0xb3263a), (1, 0xff5a2e), (2, 0xffb52e)] {
-        for i in 0..9u32 {
-            let k = i as f32 / 8.0;
-            let id = i * 3 + layer;
-            let flicker = (t * (3.0 + 2.0 * hash(id)) + hash(id + 50) * TAU).sin();
-            let reach = 0.75 + 0.35 * hash(id + 99) + 0.1 * flicker;
-            let h = size * (0.2 + (0.86 - 0.16 * layer as f32) * reach);
-            let w = size * (0.21 - 0.04 * layer as f32);
-            let base = v2(from + (to - from) * k, size * 0.32);
-            // Two curves that meet in a swaying tip.
-            let tip = v2(flicker * w * 0.7, -h);
-            let side = |s: f32| {
-                let bulge = v2(s * w * 1.25, -h * 0.42);
-                move |u: f32| {
-                    let v = 1.0 - u;
-                    v2(s * w, 0.0) * (v * v) + bulge * (2.0 * u * v) + tip * (u * u)
-                }
-            };
-            let (left, right) = (side(-1.0), side(1.0));
-            let mut tongue: Vec<V2> = (0..=8).map(|j| base + left(j as f32 / 8.0)).collect();
-            tongue.extend((0..8).rev().map(|j| base + right(j as f32 / 8.0)));
-            pen.poly(&tongue, rgb(color));
-        }
-    }
-    let edge = size * 0.075;
-    for (c, at, tilt, _, _) in &letters {
-        for dy in [size * 0.1, 0.0] {
-            pen.at(*at + v2(0.0, dy), *tilt, V2::ONE, |pen| {
-                pen.text(c, V2::ZERO, Text { color: rgb(INK), ..style }.outline(edge));
-            });
-        }
-    }
-    for (c, at, tilt, top, side) in &letters {
-        for (dy, color) in [(0.07, *side), (0.035, *side), (0.0, *top)] {
-            pen.at(*at + v2(0.0, size * dy), *tilt, V2::ONE, |pen| {
-                pen.text(c, V2::ZERO, Text { color, ..style });
-            });
-        }
-    }
 }
 
 // ---------------------------------------------------------------- menu
@@ -274,12 +118,13 @@ fn logo(pen: &mut Pen, size: f32) {
 fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     sketch(ctx, &root, rect(W / 2.0, 205.0, 1.0, 1.0), |pen| logo(pen, 225.0));
+    sketch(ctx, &root, rect(0.0, 0.0, W, H), wall::graffiti);
     label(
         ctx,
         &root,
-        v2(W / 2.0, 368.0),
-        "Physics. Firearms. Poor decisions.",
-        body(32.0, rgb(LILAC)),
+        v2(W / 2.0, 384.0),
+        "Physics. Firearms. Poor decisions. Post no bills.",
+        body(32.0, rgb(PAPER)).on_wall(),
     );
 
     let act = |a: Action| {
@@ -288,12 +133,11 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     let icon_button = |r: Rect2, icon: &'static str, text: &'static str, color: u32, a: Action| {
         button_with(ctx, &root, r, color, act(a), move |pen, size| {
-            let style = display(size.y * 0.4, rgb(CREAM));
-            let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
+            let style = label_style(size.y * 0.43);
             let s = size.y * 0.24;
             let w = pen.width(text, style).min(size.x - s * 4.5);
             let x = (size.x - w - s * 3.0) / 2.0;
-            glyph(pen, icon, v2(x + s, size.y / 2.0), s, rgb(CREAM), rgb(color));
+            glyph(pen, icon, v2(x + s, size.y / 2.0), s, rgb(PAPER), rgb(color));
             pen.text_fit(text, v2(x + s * 3.0, size.y / 2.0), size.x - s * 4.5, style.left());
         })
     };
@@ -305,9 +149,9 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let next = x + half + 24.0;
     let browse = Action::Open(Page::Browser);
     let open = |p| Action::Open(p);
-    let green = 0x3fa655;
-    let violet = 0x9a5fe0;
-    let purple = 0x6a5aa8;
+    let green = GO;
+    let violet = VIOLET;
+    let purple = PLAIN;
     let offline = Action::Setup(Purpose::Offline);
     let rows = [
         [("eye", "FIND A ROOM", BLUE, browse), ("people", "JOIN CODE", BLUE, open(Page::Join))],
@@ -346,16 +190,16 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let x = card.position.x + 286.0;
     let name = name_field(ctx, &root, rect(x, 510.0, 298.0, 60.0));
     let a = act(Action::Open(Page::Customize));
-    button(ctx, &root, rect(x, 588.0, 298.0, 58.0), "CUSTOMISE", 0x9a5fe0, a);
+    button(ctx, &root, rect(x, 588.0, 298.0, 58.0), "CUSTOMISE", VIOLET, a);
     let a = act(Action::Open(Page::Profile));
-    button(ctx, &root, rect(x, 662.0, 298.0, 54.0), "PROFILE", 0x6a5aa8, a);
+    button(ctx, &root, rect(x, 662.0, 298.0, 54.0), "PROFILE", PLAIN, a);
     strip(ctx, &root, rect(1090.0, 772.0, 620.0, 146.0));
 
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 1052.0, 1.0, 1.0), move |pen| {
         let server = c.shared.borrow().settings.server.clone();
         let line = format!("v{}   |   server: {server}", env!("CARGO_PKG_VERSION"));
-        pen.text(&line, V2::ZERO, body(20.0, rgb(GREY)));
+        pen.text(&line, V2::ZERO, body(20.0, rgb(PAPER)).outline(4.0));
     });
     let mut node = PageNode::new(root, &play);
     node.refresh = sync_name(ctx, name);
@@ -388,11 +232,11 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
                 let next = (0..SEATS).find(|i| s.seats.iter().all(|x| x.slot != *i));
                 let fill = mix(rgb(INK), rgb(PANEL), 0.4 + 0.6 * hover);
                 pen.boxed(all, 24.0, Some(fill), Some((3.0, rgb(PANEL_HI))), None);
-                let bright = rgb(if next == Some(slot) { CREAM } else { GREY });
+                let bright = rgb(if next == Some(slot) { PAPER } else { GREY });
                 glyph(pen, "plus", v2(mid, 44.0), 17.0, bright, rgb(INK));
                 if next == Some(slot) {
-                    pen.text("PRESS A", v2(mid, 88.0), display(21.0, rgb(CREAM)));
-                    pen.text("to join in", v2(mid, 114.0), body(19.0, rgb(LILAC)));
+                    pen.text("PRESS A", v2(mid, 88.0), display(21.0, rgb(PAPER)));
+                    pen.text("to join in", v2(mid, 114.0), body(19.0, rgb(QUIET)));
                 }
                 return;
             };
@@ -400,15 +244,15 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
             let color = blob::player_color(profile.look);
             let chosen = s.selected == slot && s.couch();
             let fill = mix(rgb(PANEL), color, 0.12 + 0.1 * hover + 0.14 * chosen as u8 as f32);
-            let border = if chosen { (5.0, rgb(CREAM)) } else { (3.0, color) };
+            let border = if chosen { (5.0, rgb(PAPER)) } else { (3.0, color) };
             pen.boxed(all, 24.0, Some(fill), Some(border), None);
             let hop = (time() * 3.0 + slot as f32).sin().abs();
             let pose = Pose { squash: 0.94 + 0.08 * hop, ..Default::default() };
             blob(pen, v2(mid, 66.0 - hop * 5.0), 27.0, profile.look, pose);
             badge(pen, v2(24.0, 20.0), slot, color, 18.0);
-            let ink = rgb(if seat.lost.is_some() { RED } else { LILAC });
+            let ink = rgb(if seat.lost.is_some() { RED } else { QUIET });
             device_glyph(pen, v2(tile.size.x - 25.0, 20.0), 9.5, seat.device, ink);
-            let style = display(19.0, rgb(CREAM));
+            let style = display(19.0, rgb(PAPER));
             pen.text_fit(&profile.name, v2(mid, 109.0), tile.size.x - 16.0, style);
             let hint = match seat.device {
                 _ if seat.leaving > 0.0 => "leaving...",
@@ -417,7 +261,7 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
                 Device::Pad(_) => "gamepad",
                 Device::Keyboard => "keyboard",
             };
-            pen.text(hint, v2(mid, 130.0), body(15.0, rgb(LILAC)));
+            pen.text(hint, v2(mid, 130.0), body(15.0, rgb(QUIET)));
         });
         // For those who have no button to hold.
         let c = ctx.clone();
@@ -432,7 +276,7 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
             let color = if me.is_hovered() { rgb(RED) } else { rgb(PANEL_HI) };
             pen.circle(v2(20.0, 20.0), 18.0, rgb(INK));
             pen.circle(v2(20.0, 20.0), 15.0, color);
-            glyph(pen, "cross", v2(20.0, 20.0), 8.0, rgb(CREAM), color);
+            glyph(pen, "cross", v2(20.0, 20.0), 8.0, rgb(PAPER), color);
         });
         let c = ctx.clone();
         sketch(ctx, root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
@@ -527,10 +371,10 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     sketch(ctx, &root, rect(W / 2.0, 368.0, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
         if wrong(&s) {
-            pen.paragraph(&s.reason, v2(0.0, -4.0), 640.0, body(28.0, rgb(0xff8f8f)));
+            pen.paragraph(&s.reason, v2(0.0, -4.0), 640.0, body(28.0, rgb(BAD)));
         } else {
             let hint = "Ask a friend for the code on their screen";
-            pen.text(hint, V2::ZERO, body(28.0, rgb(LILAC)));
+            pen.text(hint, V2::ZERO, body(28.0, rgb(QUIET)));
         }
     });
     let code = line_edit(&root, rect(710.0, 408.0, 500.0, 140.0), "", ROOM_CODE_LEN, 96);
@@ -555,9 +399,9 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let go = submit(ctx.clone(), code.clone(), false);
     code.signals().text_submitted().connect(move |_: GString| go());
     let r = rect(840.0, 640.0, 270.0, 96.0);
-    button(ctx, &root, r, "JOIN", 0x3fa655, submit(ctx.clone(), code.clone(), false));
+    button(ctx, &root, r, "JOIN", GO, submit(ctx.clone(), code.clone(), false));
     let r = rect(1130.0, 640.0, 190.0, 96.0);
-    button(ctx, &root, r, "WATCH", 0x6a5aa8, submit(ctx.clone(), code.clone(), true));
+    button(ctx, &root, r, "WATCH", PLAIN, submit(ctx.clone(), code.clone(), true));
     let c = ctx.clone();
     button(ctx, &root, rect(600.0, 640.0, 220.0, 96.0), "BACK", GREY, move || c.act(Action::Back));
     let c = ctx.clone();
@@ -583,7 +427,7 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let frame = rect(170.0, 120.0, 1580.0, 850.0);
     window(ctx, &root, frame, "SETTINGS");
     let head = display(34.0, rgb(YELLOW)).left();
-    let text = body(28.0, rgb(CREAM)).left();
+    let text = body(28.0, rgb(PAPER)).left();
     let s = ctx.shared.borrow().settings.clone();
 
     let (x, field) = (240.0, 470.0);
@@ -593,7 +437,7 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         ("Everything", 280.0, ORANGE, |s| &mut s.master),
         ("Music", 338.0, BLUE, |s| &mut s.music),
         ("Effects", 396.0, BLUE, |s| &mut s.sfx),
-        ("Screen shake", 594.0, GREEN, |s| &mut s.shake),
+        ("Screen shake", 548.0, GREEN, |s| &mut s.shake),
     ];
     let mut first = None;
     for (name, y, color, get) in sliders {
@@ -608,22 +452,23 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let c = ctx.clone();
         sketch(ctx, &root, rect(field + 420.0, y, 1.0, 1.0), move |pen| {
             let v = *get(&mut c.shared.borrow().settings.clone());
-            pen.text(&format!("{:.0}%", v * 100.0), V2::ZERO, display(26.0, rgb(LILAC)).right());
+            pen.text(&format!("{:.0}%", v * 100.0), V2::ZERO, display(26.0, rgb(QUIET)).right());
         });
         first.get_or_insert(node);
     }
-    label(ctx, &root, v2(x, 536.0), "SCREEN", head);
+    label(ctx, &root, v2(x, 490.0), "SCREEN", head);
     type Flag = fn(&mut crate::settings::Settings) -> &mut bool;
-    let toggles: [(&'static str, f32, Flag); 3] = [
-        ("Fullscreen", 652.0, |s| &mut s.fullscreen),
-        ("V-sync", 712.0, |s| &mut s.vsync),
-        ("Instant controls", 772.0, |s| &mut s.prediction),
+    let toggles: [(&'static str, f32, Flag); 4] = [
+        ("Reduce screen effects", 606.0, |s| &mut s.calm),
+        ("Fullscreen", 666.0, |s| &mut s.fullscreen),
+        ("V-sync", 726.0, |s| &mut s.vsync),
+        ("Instant controls", 786.0, |s| &mut s.prediction),
     ];
     for (name, y, get) in toggles {
         label(ctx, &root, v2(x, y), name, text);
         let c = ctx.clone();
         let initial = *get(&mut s.clone());
-        toggle(ctx, &root, rect(field, y - 22.0, 104.0, 44.0), initial, move |v| {
+        toggle(ctx, &root, rect(field + 20.0, y - 22.0, 104.0, 44.0), initial, move |v| {
             *get(&mut c.shared.borrow_mut().settings) = v;
             c.act(Action::SettingsChanged);
         });
@@ -649,27 +494,27 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(x, 400.0, 690.0, 340.0), move |pen| {
         let rows = controls::overview(&c.shared.borrow().settings.controls);
-        let h = 37.0;
+        let h = 34.0;
         for (i, (what, keys, pad)) in rows.iter().enumerate() {
             let y = i as f32 * h;
             if i % 2 == 0 {
                 pen.round(rect(-14.0, y, 718.0, h), 12.0, rgb(NIGHT));
             }
-            let (y, bright) = (y + h / 2.0, body(22.0, rgb(CREAM)).left());
-            pen.text(what, v2(4.0, y), body(22.0, rgb(LILAC)).left());
+            let (y, bright) = (y + h / 2.0, body(22.0, rgb(PAPER)).left());
+            pen.text(what, v2(4.0, y), body(22.0, rgb(QUIET)).left());
             pen.text_fit(keys, v2(232.0, y), 232.0, bright);
             pen.text_fit(pad, v2(474.0, y), 222.0, bright);
         }
     });
     let c = ctx.clone();
     let r = rect(x, 754.0, 690.0, 72.0);
-    button(ctx, &root, r, "CHANGE CONTROLS", 0x6a5aa8, move || c.act(Action::Open(Page::Controls)));
+    button(ctx, &root, r, "CHANGE CONTROLS", PLAIN, move || c.act(Action::Open(Page::Controls)));
     let c = ctx.clone();
     let r = rect(x, 858.0, 334.0, 76.0);
-    button(ctx, &root, r, "STATS FILE", 0x6a5aa8, move || c.act(Action::Open(Page::Data)));
+    button(ctx, &root, r, "STATS FILE", PLAIN, move || c.act(Action::Open(Page::Data)));
     let c = ctx.clone();
     let r = rect(x + 356.0, 858.0, 334.0, 76.0);
-    button(ctx, &root, r, "DONE", 0x3fa655, move || c.act(Action::Back));
+    button(ctx, &root, r, "DONE", GO, move || c.act(Action::Back));
     PageNode::new(root, first.as_ref().expect("there are sliders"))
 }
 
@@ -684,12 +529,12 @@ fn connecting(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         let dots = ".".repeat(1 + (time() * 2.5) as usize % 3);
         let title = if s.reconnecting { "RECONNECTING" } else { "CONNECTING" };
-        let style = display(56.0, rgb(CREAM));
+        let style = display(56.0, rgb(PAPER));
         let w = pen.width(title, style);
         let x = frame.size.x / 2.0;
         pen.text(title, v2(x, 206.0), style);
         pen.text(&dots, v2(x + w / 2.0 + 4.0, 206.0), style.left());
-        pen.text_fit(&s.target, v2(x, 258.0), 700.0, body(26.0, rgb(LILAC)));
+        pen.text_fit(&s.target, v2(x, 258.0), 700.0, body(26.0, rgb(QUIET)));
         for i in 0..5 {
             let hop = (time() * 5.0 - i as f32 * 0.6).sin().max(0.0);
             let look = PlayerLook { color: i, face: i, ..Default::default() };
@@ -730,7 +575,7 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             let at = v2(x, 92.0) + V2::from_angle(a) * v2(72.0, 16.0);
             super::icons::star(pen, at, 13.0, rgb(YELLOW));
         }
-        pen.paragraph(&s.reason, v2(x, 322.0), 800.0, body(32.0, rgb(CREAM)));
+        pen.paragraph(&s.reason, v2(x, 322.0), 800.0, body(32.0, rgb(PAPER)));
     });
     let c = ctx.clone();
     let r = rect(940.0, 680.0, 420.0, 90.0);
@@ -742,8 +587,7 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let retry = button_with(ctx, &root, r, ORANGE, act, move |pen, size| {
         let quick = other_rooms(&c.shared.borrow());
         let label = if quick { "QUICK PLAY" } else { "TRY AGAIN" };
-        let style = display(size.y * 0.42, rgb(CREAM));
-        let style = style.outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
+        let style = display(size.y * 0.42, rgb(PAPER));
         pen.text_fit(label, size / 2.0, size.x - 40.0, style);
     });
     let c = ctx.clone();
@@ -768,12 +612,12 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let resume = button(ctx, &root, rect(x, 260.0, w, 100.0), "RESUME", ORANGE, act(Action::Back));
     let c = ctx.clone();
     let setup = act(Action::Setup(Purpose::Live));
-    button_with(ctx, &root, rect(x, 384.0, w, 92.0), 0x3fa655, setup, move |pen, size| {
+    button_with(ctx, &root, rect(x, 384.0, w, 92.0), GO, setup, move |pen, size| {
         let s = c.shared.borrow();
         let Some(hud) = &s.hud else { return };
         let host = hud.hosting().is_some();
         let title = if host { "RULES AND BOTS" } else { "RULES AND PLAYERS" };
-        let style = display(35.0, rgb(CREAM)).outline(3.0);
+        let style = display(35.0, rgb(PAPER)).outline(3.0);
         let style = style.outline_color(rgb(INK).with_alpha(0.35));
         pen.text_fit(title, v2(size.x / 2.0, 34.0), size.x - 30.0, style);
         let line = format!(
@@ -781,13 +625,13 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             super::rules::mode_name(hud.settings.mode),
             hud.players().count()
         );
-        pen.text_fit(&line, v2(size.x / 2.0, 66.0), size.x - 30.0, body(20.0, rgb(CREAM)));
+        pen.text_fit(&line, v2(size.x / 2.0, 66.0), size.x - 30.0, body(20.0, rgb(PAPER)));
     });
     let open = act(Action::Open(Page::Settings));
     let half = (w - 16.0) / 2.0;
-    button(ctx, &root, rect(x, 742.0, half, 60.0), "SETTINGS", 0x6a5aa8, open);
+    button(ctx, &root, rect(x, 742.0, half, 60.0), "SETTINGS", PLAIN, open);
     let open = act(Action::Open(Page::Codex));
-    button(ctx, &root, rect(x + half + 16.0, 742.0, half, 60.0), "CODEX", 0x6a5aa8, open);
+    button(ctx, &root, rect(x + half + 16.0, 742.0, half, 60.0), "CODEX", PLAIN, open);
     button(ctx, &root, rect(x, 822.0, w, 60.0), "LEAVE GAME", RED, act(Action::Leave));
 
     // Room code
@@ -809,12 +653,12 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 let s = c.shared.borrow();
                 let Some(hud) = &s.hud else { return };
                 if s.offline {
-                    pen.text("Offline game", size / 2.0, display(32.0, rgb(LILAC)));
+                    pen.text("Offline game", size / 2.0, display(32.0, rgb(QUIET)));
                     return;
                 }
                 let fresh = time() - copied.get() < 1.6;
                 let hint = if fresh { "Copied!" } else { "Click to copy, send to friends" };
-                let color = rgb(if fresh { 0x8fe57f } else { LILAC });
+                let color = rgb(if fresh { GOOD } else { QUIET });
                 pen.text(hint, v2(size.x / 2.0, 77.0), body(21.0, color));
                 let code = format!("ROOM {}", hud.room.code);
                 pen.text(&code, v2(size.x / 2.0, 40.0), display(44.0, rgb(YELLOW)));
@@ -905,20 +749,20 @@ fn own_button(
         }
     };
     let c = ctx.clone();
-    button_with(ctx, parent, r, 0x6a5aa8, act, move |pen, size| {
+    button_with(ctx, parent, r, PLAIN, act, move |pen, size| {
         let s = c.shared.borrow();
         let y = size.y / 2.0;
-        let style = display((size.y * 0.32).min(24.0), rgb(CREAM)).left();
+        let style = display((size.y * 0.32).min(24.0), rgb(PAPER)).left();
         let Some((icon, text, team)) = label(&s) else {
             // Only the team can be missing.
             let teams = s.hud.as_ref().is_some_and(|h| h.settings.teams > 0);
             let text = if teams { "Teams: between rounds" } else { "No teams" };
-            pen.text_fit(text, size / 2.0, size.x - 20.0, body(19.0, rgb(NIGHT)));
+            pen.text_fit(text, size / 2.0, size.x - 20.0, body(20.0, rgb(PAPER)));
             return;
         };
         match team {
             Some(t) => super::teams::emblem(pen, v2(30.0, y), 13.0, t),
-            None => glyph(pen, icon, v2(30.0, y), 13.0, rgb(CREAM), rgb(0x6a5aa8)),
+            None => glyph(pen, icon, v2(30.0, y), 13.0, rgb(PAPER), rgb(PLAIN)),
         }
         pen.text_fit(&text, v2(54.0, y), size.x - 64.0, style);
     })
@@ -941,9 +785,9 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let color = blob::player_color(look);
         let all = Rect2::new(V2::ZERO, r.size);
         let shade = Some((16.0, v2(0.0, 8.0), Color::BLACK.with_alpha(0.3)));
-        pen.boxed(all, 28.0, Some(rgb(PANEL).with_alpha(0.96)), Some((5.0, color)), shade);
+        pen.boxed(all, 28.0, Some(rgb(PANEL)), Some((5.0, color)), shade);
         badge(pen, v2(38.0, 36.0), slot, color, 24.0);
-        pen.text_fit(name, v2(74.0, 36.0), r.size.x - 92.0, display(27.0, rgb(CREAM)).left());
+        pen.text_fit(name, v2(74.0, 36.0), r.size.x - 92.0, display(27.0, rgb(PAPER)).left());
     });
     let (x, w) = (20.0, r.size.x - 40.0);
     let act = |a: Action| {
@@ -952,7 +796,7 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     let at = |i: usize| rect(x, r.position.y + 72.0 + i as f32 * 72.0, w, 56.0);
     let resume = button(ctx, &root, at(0), "RESUME", ORANGE, act(Action::Back));
-    let purple = 0x6a5aa8;
+    let purple = PLAIN;
     button(ctx, &root, at(1), "ROOM AND BUILD", purple, act(Action::Open(Page::Pause)));
     button(ctx, &root, at(2), "SETTINGS", purple, act(Action::Open(Page::Settings)));
     let c = ctx.clone();
@@ -985,7 +829,7 @@ fn build_view(
     if owned.is_empty() {
         let mid = r.center() - v2(0.0, 60.0);
         glyph(pen, "cards", mid - v2(0.0, 80.0), 60.0, rgb(PANEL_HI), rgb(PANEL));
-        pen.text("No cards yet", mid + v2(0.0, 20.0), display(38.0, rgb(LILAC)));
+        pen.text("No cards yet", mid + v2(0.0, 20.0), display(38.0, rgb(QUIET)));
         let hint = "Losing a round has its upsides: losers pick a card.";
         pen.text(hint, mid + v2(0.0, 66.0), body(24.0, rgb(GREY)));
     }
@@ -1005,7 +849,7 @@ fn build_view(
         }
         let size = h.min(56.0);
         cards::chip(pen, id, v2(x + size / 2.0, y + h / 2.0), size, n);
-        let style = display((h * 0.34).min(21.0), rgb(CREAM)).left();
+        let style = display((h * 0.34).min(21.0), rgb(PAPER)).left();
         let room = w - size - 14.0;
         let lines = pen.wrap(cards::card_name(id), room, style);
         let top = y + h / 2.0 - (lines.len() - 1) as f32 * style.size * 0.6;
@@ -1032,15 +876,15 @@ fn build_view(
         let better = if more_is_better { value > base * 1.01 } else { value < base * 0.99 };
         let worse = if more_is_better { value < base * 0.99 } else { value > base * 1.01 };
         let color = if better {
-            0x8fe57f
+            GOOD
         } else if worse {
-            0xff8f8f
+            BAD
         } else {
-            CREAM
+            PAPER
         };
         let unit = if decimals > 0 { "s" } else { "" };
         let y = bar.position.y;
         pen.text(&format!("{value:.decimals$}{unit}"), v2(x, y + 36.0), display(34.0, rgb(color)));
-        pen.text(name, v2(x, y + 68.0), body(17.0, rgb(LILAC)));
+        pen.text(name, v2(x, y + 68.0), body(17.0, rgb(QUIET)));
     }
 }

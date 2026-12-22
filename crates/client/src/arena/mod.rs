@@ -6,6 +6,7 @@
 //!
 //! * [`brush`] - anti-aliased vector shapes as triangle meshes, and polygon helpers.
 //! * [`layers`] - uploading brushes and text to the engine.
+//! * [`slab`], [`signs`] - what platforms are built from, and what is written on them.
 //! * [`theme`], [`backdrop`], [`terrain`], [`props`], [`blob`], [`bullets`], [`tags`], [`zone`] -
 //!   how each kind of thing looks.
 //! * [`elements`] - zones, portals, belts, crumbling platforms, and what cards leave about.
@@ -30,6 +31,8 @@ pub mod layers;
 pub mod picture;
 mod props;
 mod reactions;
+mod signs;
+mod slab;
 pub mod tags;
 pub mod terrain;
 pub mod theme;
@@ -39,11 +42,14 @@ use crate::fx::effects;
 use crate::fx::particles::Particles;
 use crate::fx::shake::{Shake, Shaken};
 use crate::fx::stains::Stains;
+use crate::style::finish::{self, Billboard, Pass};
+use crate::style::{colors, fonts::Fonts};
 use crate::view::{Frame, View};
 use blob::{Blob, Look};
 use brush::{Brush, PIXELS_PER_METRE, px, v2};
 use bullets::Bullets;
 use elements::Elements;
+use godot::classes::Material;
 use godot::prelude::*;
 use layers::{Layer, Text};
 use props::Props;
@@ -78,6 +84,7 @@ pub fn to_screen(map: &MapDef, world: Vec2) -> Vector2 {
 pub struct Arena {
     root: Gd<Node2D>,
     layers: Layers,
+    fonts: Fonts,
     text: Text,
 
     /// Which map the static layers show.
@@ -114,10 +121,16 @@ struct Layers {
     far: Layer,
     moving: Layer,
     near: Layer,
+    /// Prints what is below it on a wall.
+    billboard: (Billboard, Layer),
+    /// Tags on that wall.
+    tags: Layer,
     world: Layer,
     ground_shadow: Layer,
     shadow: Layer,
     ground: Layer,
+    /// Terrain and props that move, with the texture of the ground.
+    movers: Layer,
     main: Layer,
     glow: Layer,
     over: Layer,
@@ -129,6 +142,7 @@ struct Brushes {
     moving: Brush,
     /// Shadows and hazards, behind platforms.
     shadow: Brush,
+    movers: Brush,
     main: Brush,
     glow: Brush,
     over: Brush,
@@ -142,28 +156,36 @@ impl Arena {
         parent.clone().add_child(&root);
         let item = root.get_canvas_item();
         let add = layers::additive();
-        let backdrop = Layer::new(item, 0);
+        let print = Billboard::new(&mut root.clone().upcast());
+        let backdrop = Layer::new(item, 0).picture(&print.texture(), finish::BILLBOARD);
         let world = Layer::new(item, 1);
-        let back = |i| Layer::new(backdrop.rid(), i);
+        let back = |i| Layer::new(print.canvas(), i);
         let front = |i| Layer::new(world.rid(), i);
+        let concrete: Gd<Material> = finish::material(Pass::Concrete).upcast();
+        let poster = back(3).filter(print.material(), finish::BILLBOARD);
+        let fonts = Fonts::load();
         let layers = Layers {
             far: back(0),
             moving: back(1),
             near: back(2),
+            billboard: (print, poster),
+            tags: Layer::new(backdrop.rid(), 0),
             ground_shadow: front(0),
             shadow: front(1),
-            ground: front(2),
-            main: front(3),
-            glow: front(4).with_material(add),
-            over: front(5),
-            labels: front(6),
+            ground: front(2).with_material(concrete.clone()),
+            movers: front(3).with_material(concrete),
+            main: front(4),
+            glow: front(5).with_material(add),
+            over: front(6),
+            labels: front(7),
             backdrop,
             world,
         };
         Self {
             root,
             layers,
-            text: Text::new(),
+            text: Text::new(&fonts),
+            fonts,
             map: None,
             terrain: Terrain::new(&MapDef::default()),
             blobs: BTreeMap::new(),
@@ -201,6 +223,15 @@ impl Arena {
     pub fn set_shake(&mut self, scale: f32) {
         self.shake.scale = scale.clamp(0.0, 1.0);
     }
+    /// How hard the picture is shaken at the moment, 0..=1.
+    pub fn trauma(&self) -> f32 {
+        self.shake.strength()
+    }
+    fn show_ground(&self, ground: &Brush) {
+        self.layers.ground.show(ground);
+        signs::notices(&self.layers.ground, &self.terrain, &self.fonts);
+    }
+
     /// Shows one frame. `events` are what [`View::advance`] just returned; `local_aim` is the
     /// point in the world under the local player's cursor, which their gun follows without delay.
     pub fn update(
@@ -261,7 +292,7 @@ impl Arena {
         self.props.clear();
         self.tags.clear();
         (self.finale, self.pass) = (None, None);
-        let palette = &self.terrain.palette;
+        let palette = &theme::scenery(map.theme);
         let show = |layer: &Layer, paint: &dyn Fn(&mut Brush)| {
             let mut brush = Brush::default();
             paint(&mut brush);
@@ -272,7 +303,12 @@ impl Arena {
         let (mut shadow, mut ground) = <(Brush, Brush)>::default();
         self.terrain.paint_static(&mut shadow, &mut ground);
         self.layers.ground_shadow.show(&shadow);
-        self.layers.ground.show(&ground);
+        self.show_ground(&ground);
+        signs::tags(&self.layers.tags, map.theme, &self.fonts);
+        let lit = theme::lightest(palette);
+        let site = colors::site(map.theme);
+        let seed = map.theme as u8 as f32;
+        self.layers.billboard.0.paint(seed, &site, palette.near, lit);
     }
 
     fn update_blobs(&mut self, view: &View, frame: &Frame, aims: &[(PlayerId, Vec2)], dt: f32) {
@@ -366,12 +402,13 @@ impl Arena {
 
     fn paint(&mut self, view: &View, frame: &Frame, seats: &[(PlayerId, usize)]) {
         let t = self.time;
-        let Brushes { moving, shadow, main, glow, over } = &mut self.brushes;
-        for b in [&mut *moving, &mut *shadow, &mut *main, &mut *glow, &mut *over] {
+        let Brushes { moving, shadow, movers, main, glow, over } = &mut self.brushes;
+        for b in [&mut *moving, &mut *shadow, &mut *movers, &mut *main, &mut *glow, &mut *over] {
             b.clear();
         }
         let terrain = &self.terrain;
-        backdrop::paint_moving(moving, view.map.def.theme, &terrain.palette, t);
+        let theme = view.map.def.theme;
+        backdrop::paint_moving(moving, theme, &theme::scenery(theme), t);
 
         terrain.paint_pits(shadow, t);
         let clock = view.map.time_at(frame.present);
@@ -388,11 +425,13 @@ impl Arena {
             &mut self.text,
         );
         elements::paint_fields(shadow, glow, &view.map.def, clock, t);
+        let hazards = shadow.points.len();
         terrain.paint_hazards(shadow, glow, view.map.time_at(frame.present));
+        shadow.wear(hazards);
 
-        // Painter's order, all in one mesh.
+        // Painter's order, in as few meshes as possible.
         let mut cast = Brush::default();
-        terrain.paint_moving(shadow, main, clock);
+        terrain.paint_moving(shadow, movers, clock);
         self.stains.paint(&terrain.pieces, main);
         elements::paint_portals(main, glow, &view.map.def, &self.elements.portals, t);
         terrain.paint_pads(&mut cast, main, glow, t);
@@ -401,7 +440,9 @@ impl Arena {
         elements::paint_cannons(main, glow, &view.map.def, &self.elements.cannons, clock);
         let look = |id| self.blobs.get(&id).map(|b| b.look);
         elements::paint_gadgets(&frame.gadgets, look, shadow, main, glow, t);
-        self.props.paint(view, frame, &mut cast, main, glow, t);
+        let props = movers.points.len();
+        self.props.paint(view, frame, &mut cast, movers, glow, t);
+        movers.wear(props);
         self.bullets.paint_trails(main, glow);
         let alive = |own: bool| {
             let blobs = self.blobs.iter();
@@ -412,6 +453,7 @@ impl Arena {
                 elements::paint_tongue(main, owner.pos, px(b.pos), t);
             }
         }
+        self.particles.draw_behind(main);
         for (&id, blob) in alive(false).chain(alive(true)) {
             let own = view.is_local(id);
             if let Some(team) = view.roster.get(&id).and_then(|r| r.team) {
@@ -441,7 +483,7 @@ impl Arena {
                 let several = view.locals.len() > 1;
                 let you = view.is_local(id).then(|| tags::Marker {
                     seat: seats.iter().find(|s| s.0 == id).filter(|_| several).map(|s| s.1),
-                    color: if several { blob.look.color } else { brush::rgb(0xffe08a) },
+                    color: if several { blob.look.color } else { brush::rgb(colors::YELLOW) },
                 });
                 let lives = match &frame.objective {
                     Objective::Lives(l) => l.iter().find(|l| l.0 == id).map(|l| l.1),
@@ -490,7 +532,9 @@ impl Arena {
         self.tags.paint_numbers(&mut self.text);
 
         self.layers.moving.show(moving);
+        self.layers.billboard.0.update(t);
         self.layers.shadow.show(shadow);
+        self.layers.movers.show(movers);
         self.layers.main.show(main);
         self.layers.glow.show(glow);
         self.layers.over.show(over);

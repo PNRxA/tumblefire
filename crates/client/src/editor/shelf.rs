@@ -6,7 +6,7 @@ use super::library::{MapEntry, State};
 use super::palette;
 use super::signs::sign;
 use crate::ui::kit::*;
-use crate::ui::pages::scenery;
+use crate::ui::wall::scenery;
 use godot::classes::ImageTexture;
 use godot::global::Key;
 use godot::prelude::*;
@@ -14,9 +14,9 @@ use std::sync::OnceLock;
 use tumblefire_core::maps;
 use tumblefire_core::protocol::*;
 
-const PLAY: u32 = 0x3fa655;
-const PLUM: u32 = 0x6a5aa8;
-const PURPLE: u32 = 0x9a5fe0;
+const PLAY: u32 = GO;
+const PLUM: u32 = PLAIN;
+const PURPLE: u32 = VIOLET;
 
 #[derive(Default)]
 pub struct Shelf {
@@ -45,24 +45,23 @@ const SIDE: Rect2 = rect(1300.0, 150.0, 560.0, 850.0);
 
 pub fn draw(desk: &mut Desk, pen: &mut Pen) {
     scenery(pen);
-    pen.fill(rect(0.0, 0.0, W, H), rgb(INK).with_alpha(0.45));
 
     let back = rect(40.0, 34.0, 76.0, 66.0);
-    if desk.im.toy(pen, id("leave"), back, PLUM, true, false, |pen, c| {
-        sign(pen, "back", c, 18.0, rgb(CREAM), rgb(PLUM))
+    if desk.im.plate(pen, id("leave"), back, PLUM, true, false, |pen, c| {
+        sign(pen, "back", c, 18.0, rgb(PAPER), rgb(PLUM))
     }) {
         desk.orders.push(Order::Leave);
     }
     desk.im.explain(id("leave"), back, "Main menu", "", "Esc");
-    let style = display(52.0, rgb(CREAM)).outline(7.0).left();
+    let style = display(52.0, rgb(PAPER)).outline(7.0).left();
     pen.text("MAP WORKSHOP", v2(146.0, 68.0), style);
 
     for (i, label) in ["YOUR MAPS", "START FROM"].into_iter().enumerate() {
         let r = rect(610.0 + i as f32 * 232.0, 40.0, 220.0, 56.0);
         let on = desk.shelf.templates == (i == 1);
         let color = if on { ORANGE } else { PLUM };
-        if desk.im.toy(pen, id(("tab", i)), r, color, true, on, |pen, c| {
-            pen.text(label, c, display(23.0, rgb(CREAM)))
+        if desk.im.plate(pen, id(("tab", i)), r, color, true, on, |pen, c| {
+            pen.text(label, c, display(23.0, rgb(PAPER)))
         }) {
             desk.shelf.templates = i == 1;
             desk.shelf.scroll = 0;
@@ -110,7 +109,7 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
         pen.round(track, 6.0, rgb(INK).with_alpha(0.6));
         let h = track.size.y * ROWS as f32 / rows as f32;
         let y = track.position.y + (track.size.y - h) * desk.shelf.scroll as f32 / last as f32;
-        pen.round(rect(track.position.x, y, 12.0, h), 6.0, rgb(LILAC));
+        pen.round(rect(track.position.x, y, 12.0, h), 6.0, rgb(QUIET));
         for (up, y, able) in [
             (true, track.position.y - 34.0, desk.shelf.scroll > 0),
             (false, track.position.y + track.size.y + 6.0, desk.shelf.scroll < last),
@@ -120,7 +119,7 @@ pub fn draw(desk: &mut Desk, pen: &mut Pen) {
             let c = r.position + r.size / 2.0;
             let d = if up { -7.0 } else { 7.0 };
             let color = if able {
-                mix(rgb(LILAC), rgb(YELLOW), act.hover)
+                mix(rgb(QUIET), rgb(YELLOW), act.hover)
             } else {
                 rgb(GREY).with_alpha(0.4)
             };
@@ -157,12 +156,12 @@ fn card(
     pen.boxed(
         low,
         20.0,
-        Some(rgb(0x1d1730)),
+        Some(rgb(INK)),
         None,
         Some((14.0, v2(0.0, 6.0), Color::BLACK.with_alpha(0.3))),
     );
     let r = Rect2::new(r.position + lift, r.size);
-    let edge = if chosen { rgb(YELLOW) } else { mix(rgb(PANEL_HI), rgb(CREAM), act.hover * 0.7) };
+    let edge = if chosen { rgb(YELLOW) } else { mix(rgb(PANEL_HI), rgb(PAPER), act.hover * 0.7) };
     pen.boxed(r, 20.0, Some(rgb(PANEL)), Some((4.0, edge)), None);
     let photo = rect(
         r.position.x + 10.0,
@@ -188,7 +187,7 @@ fn card(
         pen.text(label, c.position + c.size / 2.0, style);
         room -= w + 10.0;
     }
-    pen.text_fit(name, v2(r.position.x + 18.0, y), room, display(23.0, rgb(CREAM)).left());
+    pen.text_fit(name, v2(r.position.x + 18.0, y), room, display(23.0, rgb(PAPER)).left());
     act.clicked
 }
 
@@ -208,9 +207,9 @@ fn starters(desk: &mut Desk, pen: &mut Pen) {
     pen.panel(r, 32.0);
     let c = r.position + v2(r.size.x / 2.0, 150.0);
     sign(pen, "copy", c, 48.0, rgb(YELLOW), rgb(PANEL));
-    pen.text("PICK ONE AND MAKE IT YOURS", c + v2(0.0, 110.0), display(29.0, rgb(CREAM)));
+    pen.text("PICK ONE AND MAKE IT YOURS", c + v2(0.0, 110.0), display(29.0, rgb(PAPER)));
     let text = "You get a copy to play around with. The maps of the game stay as they are.";
-    pen.paragraph(text, c + v2(0.0, 185.0), r.size.x - 120.0, body(23.0, rgb(LILAC)));
+    pen.paragraph(text, c + v2(0.0, 185.0), r.size.x - 120.0, body(23.0, rgb(QUIET)));
     if let Some(map) = chosen {
         desk.edit_copy(map.clone());
     }
@@ -223,11 +222,11 @@ fn empty(desk: &mut Desk, pen: &mut Pen) {
     let look = PlayerLook { color: 2, hat: 4, ..Default::default() };
     let hop = (time() * 3.0).sin().abs() * 16.0;
     crate::ui::blob::blob(pen, c - v2(0.0, hop), 70.0, look, Default::default());
-    pen.text("NOTHING HERE YET", c + v2(0.0, 140.0), display(44.0, rgb(CREAM)));
+    pen.text("NOTHING HERE YET", c + v2(0.0, 140.0), display(44.0, rgb(PAPER)));
     pen.text(
         "Build an arena for your friends to fall out of.",
         c + v2(0.0, 194.0),
-        body(25.0, rgb(LILAC)),
+        body(25.0, rgb(QUIET)),
     );
     let y = c.y + 250.0;
     if desk.im.text_button(
@@ -285,10 +284,10 @@ fn details(desk: &mut Desk, pen: &mut Pen, e: &MapEntry) {
         None => sign(pen, "skull", photo.position + photo.size / 2.0, 40.0, rgb(GREY), rgb(INK)),
     }
     let mut y = photo.position.y + photo.size.y + 40.0;
-    pen.text_fit(&e.name, v2(x + 4.0, y), w, display(36.0, rgb(CREAM)).left());
+    pen.text_fit(&e.name, v2(x + 4.0, y), w, display(36.0, rgb(PAPER)).left());
     y += 38.0;
     let (text, color) = match &e.state {
-        State::Ready => (ago(e.edited), LILAC),
+        State::Ready => (ago(e.edited), QUIET),
         State::Draft(why) => (format!("Draft. {}", why), YELLOW),
         State::Broken(why) => (why.clone(), RED),
     };
@@ -420,10 +419,10 @@ impl Desk {
 // ---------------------------------------------------------------- dialogs
 
 fn window(pen: &mut Pen, w: f32, h: f32, title: &str) -> Rect2 {
-    pen.fill(rect(0.0, 0.0, W, H), rgb(0x120d20).with_alpha(0.66));
+    pen.fill(rect(0.0, 0.0, W, H), rgb(SHADE).with_alpha(0.66));
     let r = rect((W - w) / 2.0, (H - h) / 2.0, w, h);
     pen.panel(r, 32.0);
-    let style = display(36.0, rgb(CREAM)).outline(3.0).outline_color(rgb(INK).with_alpha(0.35));
+    let style = display(36.0, rgb(PAPER));
     let tw = pen.width(title, style) + 80.0;
     let c = v2(W / 2.0, r.position.y);
     pen.round(rect(c.x - tw / 2.0, c.y - 30.0, tw, 66.0), 22.0, rgb(ORANGE).darkened(0.42));
@@ -439,7 +438,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
             text,
             r.position + v2(r.size.x / 2.0, y),
             r.size.x - 100.0,
-            body(24.0, rgb(CREAM)),
+            body(24.0, rgb(PAPER)),
         );
     };
     match dialog {
@@ -515,7 +514,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
             say(pen, r, 90.0, &text);
             let page = rect(r.position.x + 40.0, r.position.y + 146.0, r.size.x - 80.0, 216.0);
             pen.round(page, 16.0, rgb(INK));
-            let style = body(18.0, rgb(LILAC)).left();
+            let style = body(18.0, rgb(QUIET)).left();
             let per = 84;
             for (i, line) in code.as_bytes().chunks(per).take(8).enumerate() {
                 let mut line = String::from_utf8_lossy(line).to_string();
@@ -590,13 +589,13 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                     &e,
                     r.position + v2(r.size.x / 2.0, 246.0),
                     r.size.x - 100.0,
-                    body(22.0, rgb(0xff8a8a)),
+                    body(22.0, rgb(BAD)),
                 );
             } else {
                 pen.text(
                     "You can also drop a file onto the window.",
                     r.position + v2(r.size.x / 2.0, 246.0),
-                    body(20.0, rgb(LILAC)),
+                    body(20.0, rgb(QUIET)),
                 );
             }
             let y = r.position.y + 318.0;
@@ -654,7 +653,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
         }
         Dialog::Bots => {
             let r = window(pen, 760.0, 400.0, "TEST WITH");
-            pen.text("Bots", r.position + v2(50.0, 88.0), body(24.0, rgb(LILAC)).left());
+            pen.text("Bots", r.position + v2(50.0, 88.0), body(24.0, rgb(QUIET)).left());
             let names = ["None", "1", "2", "3", "4", "5", "6", "7"];
             let row = rect(r.position.x + 40.0, r.position.y + 110.0, 680.0, 48.0);
             if let Some(i) =
@@ -665,7 +664,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
             pen.text(
                 "How good they are",
                 r.position + v2(50.0, 190.0),
-                body(24.0, rgb(LILAC)).left(),
+                body(24.0, rgb(QUIET)).left(),
             );
             let names: Vec<String> = BotLevel::ALL.iter().map(|l| format!("{l:?}")).collect();
             let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
@@ -712,7 +711,7 @@ impl Desk {
 /// News at the bottom of the screen.
 pub fn toast(desk: &mut Desk, pen: &mut Pen) {
     let Some((text, bad, age)) = desk.toast.clone() else { return };
-    let style = display(23.0, rgb(CREAM));
+    let style = display(23.0, rgb(PAPER));
     let lines = pen.wrap(&text, 900.0, style);
     let w = lines.iter().map(|l| pen.width(l, style)).fold(0.0, f32::max) + 80.0;
     let h = 28.0 + lines.len() as f32 * 30.0;

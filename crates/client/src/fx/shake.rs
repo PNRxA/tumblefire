@@ -40,6 +40,11 @@ impl Shake {
         self.punch = self.punch.max(amount.min(1.0));
     }
 
+    /// Present trauma, as far as the user wants any.
+    pub fn strength(&self) -> f32 {
+        self.trauma * self.scale
+    }
+
     pub fn update(&mut self, dt: f32) -> Shaken {
         self.time += dt;
         self.trauma = (self.trauma - dt * 1.5).max(0.0);

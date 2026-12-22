@@ -6,6 +6,7 @@
 //!
 //! Coordinates are arena pixels: 60 per metre, origin in the middle of the arena, y down.
 
+use crate::style::colors;
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::Vec2;
@@ -80,11 +81,11 @@ impl Xf {
     pub fn shift(self, by: Vector2) -> Self {
         Self { o: self.p(by), ..self }
     }
-    /// Transforms a point.
     /// The same, elsewhere.
     pub fn moved(self, by: Vector2) -> Self {
         Self { o: self.o + by, ..self }
     }
+    /// Transforms a point.
     pub fn p(&self, p: Vector2) -> Vector2 {
         self.x * p.x + self.y * p.y + self.o
     }
@@ -135,6 +136,11 @@ impl Brush {
         self.points.clear();
         self.colors.clear();
         self.indices.clear();
+    }
+
+    /// Makes everything painted since there were `from` points look [`worn`](colors::worn).
+    pub fn wear(&mut self, from: usize) {
+        self.colors[from..].iter_mut().for_each(|c| *c = colors::worn(*c));
     }
 
     fn vertex(&mut self, p: Vector2, c: Color) -> i32 {

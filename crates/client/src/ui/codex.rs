@@ -25,8 +25,6 @@ const TITLES: [&str; 4] = ["CARDS", "MAPS", "ELEMENTS", "RULES"];
 const RARITIES: [Rarity; 3] = [Rarity::Common, Rarity::Uncommon, Rarity::Rare];
 /// Everything below the tabs.
 const BODY: Rect2 = rect(110.0, 236.0, 1700.0, 740.0);
-const GOOD: u32 = 0x8fe57f;
-const BAD: u32 = 0xff8f8f;
 
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
@@ -34,9 +32,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let which: fn(&mut Extra) -> &mut usize = |e| &mut e.codex;
     let bar = tabs(ctx, &root, rect(110.0, 160.0, 1420.0, 56.0), &TITLES, which);
     let c = ctx.clone();
-    button(ctx, &root, rect(1560.0, 158.0, 250.0, 58.0), "DONE", 0x3fa655, move || {
-        c.act(Action::Back)
-    });
+    button(ctx, &root, rect(1560.0, 158.0, 250.0, 58.0), "DONE", GO, move || c.act(Action::Back));
 
     let layers: Vec<(Gd<Control>, Grid)> = [cards_tab, maps_tab, elements_tab, rules_tab]
         .map(|f| {
@@ -167,7 +163,7 @@ fn cards_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let size = side.size;
         pen.round(Rect2::new(V2::ZERO, size), 30.0, rgb(NIGHT));
         let Some(&id) = l.ids.get(g.current()) else {
-            pen.text("No card like that", size / 2.0, display(30.0, rgb(LILAC)));
+            pen.text("No card like that", size / 2.0, display(30.0, rgb(QUIET)));
             return;
         };
         if details.as_ref().is_none_or(|d| d.0 != id) {
@@ -187,9 +183,9 @@ fn card_cell(pen: &mut Pen, s: &Shared, id: CardId, size: V2, look: Look) {
     let hot = look.hot || (look.selected && nav());
     let mid = size.x / 2.0;
     if !visible(s, id) {
-        pen.boxed(all, 22.0, Some(rgb(0x211a35)), Some((3.0, rgb(0x3a3058))), None);
-        let ink = rgb(if hot { 0x6a5e92 } else { 0x4a4070 });
-        glyph(pen, glyph_for(def.icon, def.name), v2(mid, 56.0), 27.0, ink, rgb(0x211a35));
+        pen.boxed(all, 22.0, Some(rgb(NIGHT)), Some((3.0, rgb(PANEL_HI))), None);
+        let ink = rgb(if hot { DIM } else { PANEL_HI });
+        glyph(pen, glyph_for(def.icon, def.name), v2(mid, 56.0), 27.0, ink, rgb(NIGHT));
         pen.text("?", v2(mid, 118.0), display(28.0, ink));
         return;
     }
@@ -197,7 +193,7 @@ fn card_cell(pen: &mut Pen, s: &Shared, id: CardId, size: V2, look: Look) {
     pen.boxed(all, 22.0, Some(mix(base, color, 0.08)), Some((3.0, color.darkened(0.25))), None);
     let k = if hot { 78.0 } else { 70.0 };
     cards::chip(pen, id, v2(mid, 54.0), k, 1);
-    let style = display(18.0, rgb(CREAM));
+    let style = display(18.0, rgb(PAPER));
     let lines = pen.wrap(def.name, size.x - 14.0, style);
     for (i, line) in lines.iter().take(2).enumerate() {
         let y = 119.0 + (i as f32 - (lines.len().min(2) - 1) as f32 / 2.0) * 20.0;
@@ -235,12 +231,12 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
         let r = rect(x, 28.0 + i as f32 * 88.0, size.x - x - 24.0, 76.0);
         pen.round(r, 18.0, rgb(PANEL));
         pen.text(&n.to_string(), r.position + v2(18.0, 28.0), display(34.0, rgb(color)).left());
-        pen.text(label, r.position + v2(18.0, 58.0), body(17.0, rgb(LILAC)).left());
+        pen.text(label, r.position + v2(18.0, 58.0), body(17.0, rgb(QUIET)).left());
     }
     if !known {
         let text =
             "You have not been offered this one yet. Once you have, everything about it is here.";
-        pen.paragraph(text, v2(size.x / 2.0, 520.0), 440.0, body(26.0, rgb(LILAC)));
+        pen.paragraph(text, v2(size.x / 2.0, 520.0), 440.0, body(26.0, rgb(QUIET)));
         return;
     }
     let y = 300.0;
@@ -253,16 +249,16 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
         &times,
         v2(x + (size.x - x - 24.0) / 2.0, y + 10.0),
         210.0,
-        body(20.0, rgb(CREAM)),
+        body(20.0, rgb(PAPER)),
     );
     let kinds = catalog::kinds(def).iter().map(|k| k.name()).collect::<Vec<_>>().join(", ");
-    let style = body(17.0, rgb(LILAC));
+    let style = body(17.0, rgb(QUIET));
     pen.paragraph(&kinds, v2(x + (size.x - x - 24.0) / 2.0, y + 66.0), 210.0, style);
 
     let top = 424.0;
     let stacks = def.max_stacks > 1;
     let columns: [f32; 3] = [312.0, 424.0, 536.0];
-    let head = body(17.0, rgb(LILAC)).right();
+    let head = body(17.0, rgb(QUIET)).right();
     pen.text("WITHOUT", v2(columns[0], top), head);
     pen.text("WITH IT", v2(columns[1], top), head);
     if stacks {
@@ -275,8 +271,8 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
         if i % 2 == 0 {
             pen.round(rect(16.0, y - step / 2.0, size.x - 32.0, step), 10.0, rgb(PANEL));
         }
-        pen.text_fit(c.one.label, v2(28.0, y), 180.0, body(font, rgb(CREAM)).left());
-        let style = display(font, rgb(LILAC)).right();
+        pen.text_fit(c.one.label, v2(28.0, y), 180.0, body(font, rgb(PAPER)).left());
+        let style = display(font, rgb(QUIET)).right();
         pen.text(&c.before.text(), v2(columns[0], y), style);
         let shades = [Some(&c.one), stacks.then_some(&c.max)];
         for (fact, x) in shades.into_iter().zip(&columns[1..]) {
@@ -284,7 +280,7 @@ fn card_details(pen: &mut Pen, s: &Shared, id: CardId, changes: &[Change], size:
             let color = match fact.better_than(&c.before) {
                 Some(true) => GOOD,
                 Some(false) => BAD,
-                None => CREAM,
+                None => PAPER,
             };
             pen.text(&fact.text(), v2(*x, y), Text { color: rgb(color), ..style });
         }
@@ -304,7 +300,7 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let hot = look.hot || (look.selected && nav());
         let r = Rect2::new(V2::ZERO, size);
         let base = if look.selected {
-            rgb(0x9a5fe0)
+            rgb(VIOLET)
         } else if hot {
             rgb(PANEL_HI)
         } else {
@@ -320,7 +316,7 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             &map.name,
             v2(size.x / 2.0, size.y - 21.0),
             size.x - 70.0,
-            display(23.0, rgb(CREAM)),
+            display(23.0, rgb(PAPER)),
         );
         let s = c.shared.borrow();
         let tally = s.record().maps.get(&maps::slug(&map.name)).copied().unwrap_or_default();
@@ -348,9 +344,9 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             pen.texture(&texture, picture);
         }
         let top = picture.end().y;
-        pen.text(&map.name, v2(30.0, top + 44.0), display(40.0, rgb(CREAM)).left());
+        pen.text(&map.name, v2(30.0, top + 44.0), display(40.0, rgb(PAPER)).left());
         let theme = guide::theme_name(map.theme);
-        pen.text(theme, v2(size.x - 30.0, top + 44.0), body(24.0, rgb(LILAC)).right());
+        pen.text(theme, v2(size.x - 30.0, top + 44.0), body(24.0, rgb(QUIET)).right());
         let tally = s.record().maps.get(&maps::slug(&map.name)).copied().unwrap_or_default();
         let line = match tally.played {
             0 => "You have not played here yet.".to_string(),
@@ -361,7 +357,7 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         // What to look out for.
         let mut at = v2(26.0, top + 118.0);
         for entry in guide::found_on(map) {
-            let style = body(20.0, rgb(CREAM)).left();
+            let style = body(20.0, rgb(PAPER)).left();
             let w = pen.width(entry.name, style) + 58.0;
             if at.x + w > size.x - 24.0 {
                 at = v2(26.0, at.y + 50.0);
@@ -385,13 +381,13 @@ fn elements_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
     let cell = |pen: &mut Pen, i: usize, size: V2, look: Look| {
         let e = &ENTRIES[i];
         let hot = look.hot || (look.selected && nav());
-        let base = if look.selected { 0x9a5fe0 } else { NIGHT };
+        let base = if look.selected { VIOLET } else { NIGHT };
         let bg = mix(rgb(base), rgb(PANEL_HI), if hot && !look.selected { 1.0 } else { 0.0 });
         pen.round(Rect2::new(V2::ZERO, size), 20.0, bg);
         let at = v2(44.0, size.y / 2.0);
         pen.circle(at, 26.0, rgb(INK).with_alpha(0.55));
-        glyph(pen, e.icon, at, 15.0, rgb(if look.selected { CREAM } else { ORANGE }), rgb(INK));
-        let style = display(23.0, rgb(CREAM)).left();
+        glyph(pen, e.icon, at, 15.0, rgb(if look.selected { PAPER } else { ORANGE }), rgb(INK));
+        let style = display(23.0, rgb(PAPER)).left();
         pen.text_fit(e.name, v2(84.0, size.y / 2.0), size.x - 96.0, style);
     };
     let spec = Spec { columns: 2, height: 78.0, gap: 14.0 };
@@ -423,10 +419,10 @@ fn elements_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
             pen.texture(&texture, picture);
         }
         let top = picture.end().y;
-        pen.text(e.name, v2(34.0, top + 42.0), display(40.0, rgb(CREAM)).left());
-        pen.text_fit(e.text, v2(34.0, top + 94.0), size.x - 68.0, body(26.0, rgb(CREAM)).left());
+        pen.text(e.name, v2(34.0, top + 42.0), display(40.0, rgb(PAPER)).left());
+        pen.text_fit(e.text, v2(34.0, top + 94.0), size.x - 68.0, body(26.0, rgb(PAPER)).left());
         let line = format!("On: {}", on[i]);
-        let mut style = body(20.0, rgb(LILAC)).left();
+        let mut style = body(20.0, rgb(QUIET)).left();
         let mut lines = pen.wrap(&line, size.x - 68.0, style);
         while lines.len() > 2 && style.size > 14.0 {
             style.size -= 1.0;
@@ -455,17 +451,17 @@ fn rules_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
                 (t.icon, t.name, t.about)
             }
         };
-        let color = rgb(if mode.is_some() { ORANGE } else { 0x9a5fe0 });
+        let color = rgb(if mode.is_some() { ORANGE } else { VIOLET });
         let bg = rgb(if hot { PANEL_HI } else { NIGHT });
         pen.boxed(Rect2::new(V2::ZERO, size), 24.0, Some(bg), Some((3.0, color)), None);
         let at = v2(68.0, size.y / 2.0);
         pen.circle(at + v2(0.0, 4.0), 42.0, color.darkened(0.45));
         pen.circle(at, 42.0, color);
-        glyph(pen, icon, at, 23.0, rgb(CREAM), color);
+        glyph(pen, icon, at, 23.0, rgb(PAPER), color);
         let kind = if mode.is_some() { "MODE" } else { "MUTATOR" };
-        pen.text(kind, v2(size.x - 20.0, 24.0), body(15.0, rgb(LILAC)).right());
-        pen.text(name, v2(130.0, 42.0), display(28.0, rgb(CREAM)).left());
-        let style = body(21.0, rgb(LILAC)).left();
+        pen.text(kind, v2(size.x - 20.0, 24.0), body(15.0, rgb(QUIET)).right());
+        pen.text(name, v2(130.0, 42.0), display(28.0, rgb(PAPER)).left());
+        let style = body(21.0, rgb(QUIET)).left();
         for (j, line) in pen.wrap(about, size.x - 150.0, style).iter().take(3).enumerate() {
             pen.text(line, v2(130.0, 76.0 + j as f32 * 26.0), style);
         }
@@ -489,6 +485,6 @@ fn rules_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         "Set them up in a room of your own."
     );
     let at = rect(W / 2.0, BODY.end().y - 34.0, 1.0, 1.0);
-    sketch(ctx, root, at, move |pen| pen.text(&line, V2::ZERO, body(24.0, rgb(LILAC))));
+    sketch(ctx, root, at, move |pen| pen.text(&line, V2::ZERO, body(24.0, rgb(QUIET))));
     grid
 }

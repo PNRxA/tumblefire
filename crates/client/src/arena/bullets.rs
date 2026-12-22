@@ -3,6 +3,7 @@
 use super::brush::*;
 use super::theme::*;
 use crate::fx::particles::{Kind, Particle, Particles};
+use crate::style::colors::PAPER_WHITE;
 use crate::view::BulletView;
 use godot::builtin::{Color, Vector2};
 use std::collections::{BTreeMap, VecDeque};
@@ -156,6 +157,11 @@ fn body(
     let ink = rgb(INK);
     let along = vel.y.atan2(vel.x);
     let xf = Xf::new(at, along);
+    // Ink and a rim of paper, so that nothing behind them can hide them.
+    let half = v2((vel.length() * 0.004).min(r * 1.3), 0.0);
+    for (grow, c) in [(18.0, ink), (13.0, rgb(PAPER_WHITE))] {
+        b.line(xf.p(-half), xf.p(half), r * 2.0 + grow, c);
+    }
     glow.glow(at, r * 5.0, fade(color, 0.55));
 
     if has(BulletFlags::STICKY) {
@@ -274,7 +280,6 @@ fn body(
         b.ring(at, r, 2.0, owner);
     } else {
         // Capsule stretched by speed, hot in the middle.
-        let half = v2((vel.length() * 0.004).min(r * 1.3), 0.0);
         b.line(xf.p(-half), xf.p(half), r * 2.0 + 5.0, darker(color, 0.5));
         b.line(xf.p(-half), xf.p(half), r * 2.0, lighter(color, 0.25));
         b.line(xf.p(-half * 0.4), xf.p(half), r * 1.05, lighter(color, 0.85));
