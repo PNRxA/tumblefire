@@ -3,13 +3,15 @@
 //! * `connection` - one task per socket: handshake, then shovelling bytes both ways.
 //! * `rooms` - the directory of rooms (join codes, quick play) and one task per room that owns
 //!   the `Room`, runs its clock and talks to connections over channels.
+//! * `limits` - what one connection, and one address, may ask for.
 //! * [`headless`] - a minimal client for tests, bots and load generation.
 
 mod connection;
 pub mod headless;
+mod limits;
 mod rooms;
 
-pub use rooms::RoomSettings;
+pub use rooms::ServerConfig;
 
 use rooms::Rooms;
 use std::future::Future;
@@ -24,7 +26,7 @@ use tokio::time::{sleep, timeout};
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 /// Accepts connections forever.
-pub async fn serve(listener: TcpListener, settings: RoomSettings) {
+pub async fn serve(listener: TcpListener, settings: ServerConfig) {
     serve_until(listener, settings, std::future::pending()).await;
 }
 
@@ -32,7 +34,7 @@ pub async fn serve(listener: TcpListener, settings: RoomSettings) {
 /// client has been told.
 pub async fn serve_until(
     listener: TcpListener,
-    settings: RoomSettings,
+    settings: ServerConfig,
     shutdown: impl Future<Output = ()>,
 ) {
     let slots = Arc::new(Semaphore::new(settings.max_connections));
@@ -56,7 +58,7 @@ pub async fn serve_until(
                 connections.spawn(async move {
                     let _slot = slot;
                     tracing::debug!(%peer, "connected");
-                    if let Err(e) = connection::run(stream, &rooms).await {
+                    if let Err(e) = connection::run(stream, peer.ip(), &rooms).await {
                         tracing::debug!(%peer, "connection ended: {e:#}");
                     }
                 });

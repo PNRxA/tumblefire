@@ -1,0 +1,469 @@
+//! Whether a map from somewhere else can be played. The rules here are the only ones: the
+//! editor, the import of shared maps, rooms and the server all ask the same functions.
+
+use crate::bots::Arena;
+use crate::math::vec2;
+use crate::protocol::*;
+use crate::sim::{Sim, collider};
+use crate::stats::Stats;
+use crate::{MAX_PLAYERS, Vec2, ticks};
+use std::fmt;
+use std::ops::RangeInclusive;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+/// Limits on maps that are not built in.
+pub mod limits {
+    pub const NAME_CHARS: usize = 32;
+    pub const HALF_WIDTH: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+    pub const HALF_HEIGHT: std::ops::RangeInclusive<f32> = 5.0..=18.0;
+    pub const KILL_MARGIN: std::ops::RangeInclusive<f32> = 0.5..=6.0;
+    pub const STATICS: usize = 96;
+    pub const PROPS: usize = 64;
+    pub const JOINTS: usize = 80;
+    pub const BOUNCE_PADS: usize = 16;
+    pub const HAZARDS: usize = 24;
+    /// One for everybody.
+    pub const MIN_SPAWNS: usize = crate::MAX_PLAYERS;
+    pub const MAX_SPAWNS: usize = 24;
+    /// Between two spawn points, m.
+    pub const SPAWN_GAP: f32 = 1.05;
+    pub const ZONES: usize = 12;
+    pub const PORTALS: usize = 4;
+    /// Speed of a conveyor belt in either direction, m/s.
+    pub const BELT: f32 = 12.0;
+    /// Seconds until a crumbling platform gives way, and until it is back.
+    pub const CRUMBLE_DELAY: std::ops::RangeInclusive<f32> = 0.1..=5.0;
+    pub const CRUMBLE_GONE: std::ops::RangeInclusive<f32> = 0.5..=20.0;
+    /// Acceleration by wind, m/s^2. Gravity is 28.
+    pub const WIND: f32 = 90.0;
+    /// Seconds of a cycle of gusts, unless it is 0.
+    pub const GUST: std::ops::RangeInclusive<f32> = 1.0..=20.0;
+    /// Factor on gravity.
+    pub const GRAVITY: std::ops::RangeInclusive<f32> = -1.5..=2.0;
+    /// Half the width of a portal, m, and the least distance between its ends.
+    pub const PORTAL_HALF: std::ops::RangeInclusive<f32> = 0.7..=3.0;
+    pub const PORTAL_GAP: f32 = 2.0;
+    pub const POLY_POINTS: usize = 12;
+    /// Postcard, uncompressed.
+    pub const ENCODED_BYTES: usize = 8 * 1024;
+}
+use limits::*;
+
+/// Things may stick out of the arena by this much.
+const OVERHANG: f32 = 6.0;
+/// Room a blob needs around a spawn point.
+const SPAWN_RADIUS: f32 = 0.48;
+/// Simulated time of the trial run, and the most it may take per tick on average.
+const TRIAL_TICKS: u32 = ticks(6.0);
+const TRIAL_BUDGET: Duration = Duration::from_millis(4);
+
+/// What an error is about, so that an editor can point at it. Indices are into the lists of
+/// [`MapDef`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapPart {
+    /// The map as a whole.
+    Map,
+    Static(usize),
+    Prop(usize),
+    Joint(usize),
+    BouncePad(usize),
+    Hazard(usize),
+    Spawn(usize),
+    Zone(usize),
+    Portal(usize),
+}
+
+/// Displays as e.g. "prop 3: the density must be between 0.1 and 10". Counts from 1 there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapError {
+    pub part: MapPart,
+    pub problem: String,
+}
+
+impl fmt::Display for MapError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (what, i) = match self.part {
+            MapPart::Map => return f.write_str(&self.problem),
+            MapPart::Static(i) => ("platform", i),
+            MapPart::Prop(i) => ("prop", i),
+            MapPart::Joint(i) => ("joint", i),
+            MapPart::BouncePad(i) => ("bounce pad", i),
+            MapPart::Hazard(i) => ("hazard", i),
+            MapPart::Spawn(i) => ("spawn point", i),
+            MapPart::Zone(i) => ("zone", i),
+            MapPart::Portal(i) => ("portal", i),
+        };
+        write!(f, "{what} {}: {}", i + 1, self.problem)
+    }
+}
+impl std::error::Error for MapError {}
+
+type Check = Result<(), String>;
+
+fn within(what: &str, v: f32, range: RangeInclusive<f32>) -> Check {
+    if range.contains(&v) {
+        return Ok(()); // never for NaN
+    }
+    Err(format!("the {what} must be between {} and {}", range.start(), range.end()))
+}
+fn at_most(what: &str, n: usize, max: usize) -> Check {
+    if n <= max { Ok(()) } else { Err(format!("too many {what}: {n}, at most {max}")) }
+}
+fn place(def: &MapDef, p: Vec2) -> Check {
+    let edge = def.half_size + vec2(OVERHANG, OVERHANG);
+    // Written so that NaN fails.
+    if p.x.abs() <= edge.x && p.y.abs() <= edge.y {
+        Ok(())
+    } else {
+        Err("it is outside of the arena".into())
+    }
+}
+fn angle(v: f32) -> Check {
+    if v.abs() <= 100.0 { Ok(()) } else { Err("the rotation makes no sense".into()) }
+}
+
+/// Checks sizes; `lo` and `hi` are the least and greatest half extent.
+fn shape(s: &Shape, lo: f32, hi: f32) -> Check {
+    match s {
+        Shape::Ball { radius } => within("radius", *radius, lo..=hi),
+        Shape::Box { half } => {
+            within("width", half.x * 2.0, lo * 2.0..=hi * 2.0)?;
+            within("height", half.y * 2.0, lo * 2.0..=hi * 2.0)
+        }
+        Shape::Poly { points } => {
+            if !(3..=POLY_POINTS).contains(&points.len()) {
+                return Err(format!("a shape needs 3 to {POLY_POINTS} corners"));
+            }
+            // Written so that NaN fails.
+            if !points.iter().all(|p| p.x.abs() <= hi && p.y.abs() <= hi) {
+                return Err(format!("a corner is more than {hi} m from the centre"));
+            }
+            let n = points.len();
+            let turn = |i: usize| {
+                let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
+                let (e, f) = (b - a, c - b);
+                e.x * f.y - e.y * f.x
+            };
+            let area: f32 = (1..n - 1)
+                .map(|i| {
+                    let (e, f) = (points[i] - points[0], points[i + 1] - points[0]);
+                    (e.x * f.y - e.y * f.x) / 2.0
+                })
+                .sum();
+            if area.abs() < lo * lo {
+                return Err("the shape is too thin".into());
+            }
+            if (0..n).any(|i| turn(i) * area.signum() < -1e-3)
+                || (0..n).any(|i| points[i].distance(points[(i + 1) % n]) < 0.02)
+            {
+                return Err("the outline must be convex, without repeated corners".into());
+            }
+            // Going around more than once would pass the test above.
+            let span = |f: fn(&Vec2) -> f32| {
+                let (lo, hi) = points
+                    .iter()
+                    .map(f)
+                    .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                hi - lo
+            };
+            if area.abs() > span(|p| p.x) * span(|p| p.y) * 1.01 {
+                return Err("the outline crosses itself".into());
+            }
+            Ok(())
+        }
+    }?;
+    if collider(s).is_none() { Err("the shape is degenerate".into()) } else { Ok(()) }
+}
+
+fn motion(def: &MapDef, m: &MotionDef) -> Check {
+    if !(m.offset.x.abs() <= def.half_size.x * 2.0 && m.offset.y.abs() <= def.half_size.y * 2.0) {
+        return Err("it moves too far".into());
+    }
+    if m.period != 0.0 {
+        within("period", m.period, 0.5..=120.0)?;
+        if m.offset.length() * std::f32::consts::PI / m.period > 16.0 {
+            return Err("it moves too fast".into());
+        }
+    }
+    within("phase", m.phase, 0.0..=1.0)?;
+    within("spin", m.spin, -12.0..=12.0)
+}
+
+/// Whether a map keeps to the rules. Takes microseconds to a millisecond, so an editor may call
+/// it on every change. Before a map is played, [`validate_fully`] has a closer look.
+pub fn validate(def: &MapDef) -> Result<(), MapError> {
+    let on = |part: MapPart| move |problem: String| MapError { part, problem };
+    let map = on(MapPart::Map);
+    let name = def.name.trim();
+    if name.is_empty() || name.len() != def.name.len() {
+        return Err(map("the map needs a name, without spaces around it".into()));
+    }
+    at_most("letters in the name", name.chars().count(), NAME_CHARS).map_err(map)?;
+    if name.chars().any(|c| c.is_control() || crate::protocol::invisible(c)) {
+        return Err(map("the name contains invisible characters".into()));
+    }
+    within("width of the arena", def.half_size.x * 2.0, doubled(HALF_WIDTH)).map_err(map)?;
+    within("height of the arena", def.half_size.y * 2.0, doubled(HALF_HEIGHT)).map_err(map)?;
+    within("margin around the arena", def.kill_margin, KILL_MARGIN).map_err(map)?;
+    for (what, n, max) in [
+        ("platforms", def.statics.len(), STATICS),
+        ("props", def.props.len(), PROPS),
+        ("joints", def.joints.len(), JOINTS),
+        ("bounce pads", def.bounce_pads.len(), BOUNCE_PADS),
+        ("hazards", def.hazards.len(), HAZARDS),
+        ("spawn points", def.spawns.len(), MAX_SPAWNS),
+        ("zones", def.zones.len(), ZONES),
+        ("portals", def.portals.len(), PORTALS),
+    ] {
+        at_most(what, n, max).map_err(map)?;
+    }
+    if def.spawns.len() < MIN_SPAWNS {
+        let n = def.spawns.len();
+        return Err(map(format!("not enough spawn points: {n}, at least {MIN_SPAWNS}")));
+    }
+
+    let widest = def.half_size.x.max(def.half_size.y) + OVERHANG;
+    for (i, s) in def.statics.iter().enumerate() {
+        let check = || {
+            shape(&s.shape, 0.05, widest)?;
+            place(def, s.pos)?;
+            angle(s.rot)?;
+            within("speed of the belt", s.belt, -BELT..=BELT)?;
+            if let Some(c) = s.crumble {
+                within("time until it crumbles", c.delay, CRUMBLE_DELAY)?;
+                within("time until it is back", c.gone, CRUMBLE_GONE)?;
+            }
+            s.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
+        };
+        check().map_err(on(MapPart::Static(i)))?;
+    }
+    for (i, p) in def.props.iter().enumerate() {
+        let check = || {
+            shape(&p.shape, 0.05, 8.0)?;
+            place(def, p.pos)?;
+            angle(p.rot)?;
+            within("density", p.density, 0.1..=10.0)?;
+            p.hp.map_or(Ok(()), |hp| within("health", hp, 1.0..=5000.0))
+        };
+        check().map_err(on(MapPart::Prop(i)))?;
+    }
+    for (i, j) in def.joints.iter().enumerate() {
+        joint(def, j).map_err(on(MapPart::Joint(i)))?;
+    }
+    for (i, p) in def.bounce_pads.iter().enumerate() {
+        let check = || {
+            place(def, p.pos)?;
+            angle(p.rot)?;
+            within("width", p.half.x * 2.0, 0.1..=12.0)?;
+            within("height", p.half.y * 2.0, 0.1..=12.0)?;
+            // Also for infinities, whose length is not in the range either.
+            within("launch speed", p.launch.length(), 4.0..=40.0)
+        };
+        check().map_err(on(MapPart::BouncePad(i)))?;
+    }
+    for (i, h) in def.hazards.iter().enumerate() {
+        let check = || {
+            shape(&h.shape, 0.05, widest)?;
+            place(def, h.pos)?;
+            angle(h.rot)?;
+            within("damage", h.damage_per_second, 0.0..=1000.0)?;
+            within("knockback", h.knockback, 0.0..=30.0)?;
+            h.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
+        };
+        check().map_err(on(MapPart::Hazard(i)))?;
+    }
+    for (i, z) in def.zones.iter().enumerate() {
+        zone(def, z).map_err(on(MapPart::Zone(i)))?;
+    }
+    for (i, p) in def.portals.iter().enumerate() {
+        let check = || {
+            within("half width", p.half, PORTAL_HALF)?;
+            for end in &p.ends {
+                place(def, end.pos)?;
+                angle(end.facing)?;
+            }
+            if p.ends[0].pos.distance(p.ends[1].pos) < PORTAL_GAP {
+                return Err("its ends are too close together".into());
+            }
+            Ok(())
+        };
+        check().map_err(on(MapPart::Portal(i)))?;
+    }
+    spawns(def)?;
+    let size = encode(def).len();
+    if size > ENCODED_BYTES {
+        return Err(map(format!("the map is too big: {size} bytes, at most {ENCODED_BYTES}")));
+    }
+    Ok(())
+}
+
+fn doubled(r: RangeInclusive<f32>) -> RangeInclusive<f32> {
+    r.start() * 2.0..=r.end() * 2.0
+}
+
+fn zone(def: &MapDef, z: &ZoneDef) -> Check {
+    place(def, z.pos)?;
+    let widest = (def.half_size.x.max(def.half_size.y) + OVERHANG) * 2.0;
+    within("width", z.half.x * 2.0, 0.1..=widest)?;
+    within("height", z.half.y * 2.0, 0.1..=widest)?;
+    match z.kind {
+        ZoneKind::Wind { push, gust } => {
+            within("strength of the wind", push.length(), 0.0..=WIND)?;
+            if gust == 0.0 { Ok(()) } else { within("time between gusts", gust, GUST) }
+        }
+        ZoneKind::Gravity { scale } => within("gravity", scale, GRAVITY),
+        ZoneKind::Water => Ok(()),
+    }
+}
+
+fn joint(def: &MapDef, j: &JointDef) -> Check {
+    let mut bodies = vec![];
+    for (body, anchor) in [(j.a, j.anchor_a), (j.b, j.anchor_b)] {
+        match body {
+            BodyRef::World => place(def, anchor)?,
+            BodyRef::Prop(i) if (i as usize) < def.props.len() => {
+                if !(anchor.x.abs() <= 12.0 && anchor.y.abs() <= 12.0) {
+                    return Err("it is attached too far from the prop".into());
+                }
+                bodies.push(i);
+            }
+            BodyRef::Prop(i) => return Err(format!("there is no prop {}", i as usize + 1)),
+        }
+    }
+    match bodies[..] {
+        [] => return Err("it holds nothing".into()),
+        [a, b] if a == b => return Err("it ties a prop to itself".into()),
+        _ => {}
+    }
+    // Where the anchors are at the start. Far apart, the solver would tear at them.
+    let at = |body, anchor: Vec2| match body {
+        BodyRef::World => anchor,
+        BodyRef::Prop(i) => {
+            let p = &def.props[i as usize];
+            p.pos + anchor.rotated(p.rot)
+        }
+    };
+    let gap = at(j.a, j.anchor_a).distance(at(j.b, j.anchor_b));
+    match j.kind {
+        JointKind::Hinge { limits, motor } => {
+            if let Some((lo, hi)) = limits
+                && !(lo <= hi && lo.abs() <= 10.0 && hi.abs() <= 10.0)
+            {
+                return Err("the limits of the hinge make no sense".into());
+            }
+            if let Some(m) = motor {
+                within("motor speed", m.speed, -12.0..=12.0)?;
+                within("torque", m.max_torque, 0.0..=5000.0)?;
+            }
+            if gap > 0.5 {
+                return Err("the two sides of the hinge are too far apart".into());
+            }
+        }
+        JointKind::Rope { length } => {
+            within("length of the rope", length, 0.1..=60.0)?;
+            if gap > length + 0.5 {
+                return Err("the rope is too short".into());
+            }
+        }
+        JointKind::Weld if gap > 0.5 => return Err("the welded points are too far apart".into()),
+        JointKind::Weld => {}
+    }
+    Ok(())
+}
+
+fn spawns(def: &MapDef) -> Result<(), MapError> {
+    let map = MapInstance { started: 0, def: def.clone() };
+    let props = def.props.iter().enumerate().map(|(i, p)| {
+        let state = PropState {
+            id: i as PropId,
+            pos: p.pos.into(),
+            rot: p.rot.into(),
+            ..Default::default()
+        };
+        (state, p)
+    });
+    let arena = Arena::new(&map, 0, 0.0, &[], &[], props);
+    for (i, &at) in def.spawns.iter().enumerate() {
+        let check = || {
+            if !(at.x.abs() <= def.half_size.x && at.y.abs() <= def.half_size.y) {
+                return Err("it is outside of the arena");
+            }
+            if def.spawns[..i].iter().any(|b| b.distance(at) < SPAWN_GAP) {
+                return Err("it is too close to another one");
+            }
+            if arena.nearest(at, 0.0, SPAWN_RADIUS, |s| !s.one_way).is_some() {
+                return Err("it is inside something");
+            }
+            if arena.in_hazard(at, 0.0, SPAWN_RADIUS) {
+                return Err("it is in a hazard");
+            }
+            Ok(())
+        };
+        let part = MapPart::Spawn(i);
+        check().map_err(|problem| MapError { part, problem: problem.into() })?;
+    }
+    Ok(())
+}
+
+/// [`validate`], followed by a trial run: nobody dies right after spawning, everything stays
+/// finite and bounded while eight blobs run amok, and it does not take too long. Takes about a
+/// tenth of a second, and a second and a half at worst.
+pub fn validate_fully(def: &MapDef) -> Result<(), MapError> {
+    validate(def)?;
+    catch_unwind(AssertUnwindSafe(|| trial(def))).unwrap_or_else(|_| {
+        let problem = "the physics cannot handle this map".into();
+        Err(MapError { part: MapPart::Map, problem })
+    })
+}
+
+fn trial(def: &MapDef) -> Result<(), MapError> {
+    let error = |part, problem: &str| Err(MapError { part, problem: problem.into() });
+    // One blob per spawn point, doing nothing.
+    let mut sim = Sim::new(def.clone(), 1);
+    for (i, &at) in def.spawns.iter().enumerate() {
+        sim.add_blob(i as PlayerId, Stats::default());
+        sim.spawn_blob(i as PlayerId, at, 0, SpawnKind::RoundStart);
+    }
+    (0..ticks(1.0)).for_each(|_| sim.step());
+    if let Some(dead) = sim.player_states().iter().find(|p| !p.alive()) {
+        let problem = "whoever starts there falls out or dies at once";
+        return error(MapPart::Spawn(dead.id as usize), problem);
+    }
+
+    let mut sim = Sim::new(def.clone(), 7);
+    for id in 0..MAX_PLAYERS as PlayerId {
+        sim.add_blob(id, Stats::default());
+    }
+    let start = Instant::now();
+    for tick in 1..=TRIAL_TICKS {
+        for id in 0..MAX_PLAYERS as u32 {
+            let phase = tick / 25 + id * 5;
+            let axis = [1.0, 0.4, -1.0, -0.6, 0.0][(phase % 5) as usize];
+            let mut buttons = Buttons::empty();
+            buttons.set(Buttons::JUMP, (tick + id * 9) % 45 < 3);
+            buttons.set(Buttons::FIRE, phase.is_multiple_of(3));
+            buttons.set(Buttons::PULSE, tick % 97 == id);
+            let aim = Vec2::from_angle(tick as f32 * 0.05 + id as f32) * 9.0;
+            let who = id as PlayerId;
+            sim.set_input(who, InputFrame::new(tick, axis, aim, buttons));
+            if !sim.blobs()[&who].alive() {
+                let at = def.spawns[(tick + id) as usize % def.spawns.len()];
+                sim.spawn_blob(who, at, 30, SpawnKind::Respawn);
+            }
+        }
+        sim.step();
+        sim.drain_events();
+        let far = def.half_size.length() * 3.0 + 40.0;
+        // Written so that NaN fails.
+        let sane = |p: Option<Vec2>| p.is_some_and(|p| p.length() < far);
+        let blobs = sim.blobs().keys().all(|&id| sane(sim.blob_pos(id)));
+        if !blobs || !sim.props().keys().all(|&id| sane(sim.prop_pos(id))) {
+            return error(MapPart::Map, "things fly apart in this map");
+        }
+        if start.elapsed() > TRIAL_BUDGET * TRIAL_TICKS {
+            return error(MapPart::Map, "the map is too much work for the physics");
+        }
+    }
+    Ok(())
+}

@@ -11,12 +11,13 @@ pub struct Snapshot {
     /// Sudden death: how far the safe area has shrunk; 0 = not active.
     /// Turn it into a rectangle with [`MapDef::safe_half_size`].
     pub closing: QFrac,
-    /// Everyone in the roster, dead or alive (see [`PlayerFlags::ALIVE`]).
+    /// Everyone in the roster except spectators, dead or alive (see [`PlayerFlags::ALIVE`]).
     pub players: Vec<PlayerState>,
     pub bullets: Vec<BulletState>,
     pub props: Vec<PropState>,
     /// About the recipient's blob, while it is alive.
     pub own: Option<OwnState>,
+    pub objective: Objective,
     /// Things that cards have left lying around.
     pub gadgets: Vec<GadgetState>,
     /// Crumbling platforms that are not in their normal state.

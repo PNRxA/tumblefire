@@ -342,7 +342,7 @@ impl GameRoot {
             let s = &ui.ctx.shared.borrow().settings;
             let name = self.args.name.clone().unwrap_or_else(|| s.name.clone());
             let (look, rejoin) = (s.look, self.flow.rejoin());
-            Hello { version: PROTOCOL_VERSION, name, look, room, rejoin }
+            Hello { version: PROTOCOL_VERSION, name, look, room, rejoin, spectate: false }
         };
         let (net, description): (Box<dyn Backend>, _) = match target {
             Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => {

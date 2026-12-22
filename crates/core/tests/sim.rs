@@ -1147,6 +1147,21 @@ fn mines_go_down_with_their_platform() {
 }
 
 #[test]
+fn mines_and_rams_spare_allies() {
+    let miner = edit(|s| (s.mine, s.ram, s.speed) = (40.0, 40.0, 14.0));
+    let mut t =
+        Test::new(arena(), &[(vec2(0.0, STAND), miner), (vec2(6.0, STAND), Stats::default())]);
+    t.sim.truce.teams = [(0, 1), (1, 1)].into();
+    t.tap(0, vec2(0.0, -9.0), Buttons::FIRE);
+    t.tap(0, vec2(0.0, -9.0), Buttons::RELOAD);
+    t.input(0, 1.0, Vec2::ZERO, Buttons::empty());
+    t.run(50);
+    t.sim.spawn_blob(1, vec2(0.0, STAND), 0, SpawnKind::Respawn);
+    t.run(60);
+    assert_eq!((t.hp(1), t.sim.gadget_states().len()), (100.0, 1));
+}
+
+#[test]
 fn ramming_and_stomping_hurt_the_other_one() {
     let ram = edit(|s| (s.ram, s.speed) = (40.0, 14.0));
     let mut t =
@@ -1299,4 +1314,25 @@ fn nonsense_shapes_are_skipped() {
         map.statics.push(StaticDef::new(shape, Vec2::ZERO));
         Test::plain(map, &[vec2(0.0, STAND)]).run(3);
     }
+}
+
+/// They could come from a server that is not to be trusted.
+#[test]
+fn degenerate_shapes_are_skipped() {
+    use tumblefire_core::sim::collider;
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    let bad: &[&[(f32, f32)]] = &[
+        &[],
+        &[(1.0, 1.0)],
+        &[(1.0, 1.0); 4],
+        &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)],
+        &[(0.0, 0.0), (1.0, 0.0), (nan, 2.0)],
+        &[(0.0, 0.0), (1.0, 0.0), (inf, 2.0)],
+    ];
+    for points in bad {
+        let points = points.iter().map(|&(x, y)| vec2(x, y)).collect();
+        assert!(collider(&Shape::Poly { points }).is_none());
+    }
+    let points = vec![vec2(0.0, 0.0), vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)];
+    assert!(collider(&Shape::Poly { points }).is_some());
 }

@@ -18,6 +18,7 @@ pub enum GameEvent {
     },
     /// Replaces the whole entry (rename, new look, score/kill changes, card changes).
     RosterUpdated(RosterEntry),
+    /// Comes with `SettingsChanged`.
     BotFillChanged(u8),
     Emote {
         id: PlayerId,
@@ -29,10 +30,15 @@ pub enum GameEvent {
     PhaseChanged(PhaseInfo),
     /// All previous props and bullets are gone.
     MapChanged(Box<MapInstance>),
-    /// With `PhaseChanged(RoundEnd)`. `winner` is `None` for a draw. `scores` lists everybody.
+    /// With `PhaseChanged(RoundEnd)`. `scores` lists everybody but spectators.
     RoundEnded {
+        /// `None` for a draw, and always with teams.
         winner: Option<PlayerId>,
         scores: Vec<(PlayerId, u8)>,
+        /// The winners, with teams.
+        team: Option<u8>,
+        /// Rounds won by each team; empty without teams.
+        team_scores: Vec<u8>,
     },
     /// With `PhaseChanged(CardPick)`: who is choosing, so that others can be shown waiting. Sent
     /// again, replacing the earlier list, when somebody joins in the middle of the phase.
@@ -51,7 +57,12 @@ pub enum GameEvent {
     SuddenDeath,
     /// With `PhaseChanged(MatchEnd)`. Best first.
     MatchEnded {
+        /// Without spectators. With teams, the members of the best team come first.
         standings: Vec<Standing>,
+        /// Best first; empty without teams.
+        teams: Vec<TeamStanding>,
+        /// Nobody has won: the host changed the mode in the middle of the match.
+        cut_short: bool,
     },
     /// A new match begins: clear all scores, kills, deaths and cards.
     MatchReset,
@@ -185,6 +196,69 @@ pub enum GameEvent {
     DryFire {
         id: PlayerId,
     },
+
+    // ---- settings and rules ----
+    /// What the host has set; when that takes effect depends, see [`RoomSettings`].
+    SettingsChanged(Box<RoomSettings>),
+    /// The rules in force from now on. With every new map, right after `MapChanged`; also when the
+    /// room returns to warmup, and when the settings change during that.
+    RoundSetup(Box<RoundSetup>),
+    /// Cards that nobody chose, with [`Mutators`] that deal them: before a round, or `gained` by
+    /// somebody and lost by somebody else. Only for show; `RosterUpdated` has the consequences.
+    CardsDealt {
+        reason: DealReason,
+        gained: Vec<(PlayerId, CardId)>,
+    },
+
+    // ---- objectives ----
+    /// Another side has the hill to itself (`None`: nobody has).
+    HillTaken {
+        by: Option<Side>,
+        contested: bool,
+    },
+    /// Somebody has the bomb now, from somebody else or (`None`) out of thin air.
+    BombPassed {
+        from: Option<PlayerId>,
+        to: PlayerId,
+        /// Until it goes off.
+        fuse: u16,
+    },
+    /// The bomb went off (`Died` and `Explosion` follow), or its carrier died of something else.
+    BombGone {
+        id: PlayerId,
+        exploded: bool,
+    },
+
+    // ---- social ----
+    /// `preset` indexes [`CHAT_PRESETS`].
+    Chat {
+        id: PlayerId,
+        preset: u8,
+    },
+    /// Also sent to whoever joins while a vote is going on.
+    VoteStarted {
+        by: PlayerId,
+        target: PlayerId,
+        /// Until it fails for lack of interest.
+        ticks_left: u16,
+    },
+    /// After `VoteStarted`, and whenever a number changes.
+    VoteProgress {
+        yes: u8,
+        no: u8,
+        /// Yes votes it takes.
+        needed: u8,
+    },
+    VoteEnded {
+        target: PlayerId,
+        result: VoteResult,
+    },
+    /// See [`Welcome::host`].
+    HostChanged {
+        id: PlayerId,
+    },
+
+    // ---- map elements and what cards leave about ----
     /// Something went through a portal: a blob, or `None` for anything else.
     Teleported {
         id: Option<PlayerId>,
@@ -233,6 +307,16 @@ pub enum GameEvent {
         id: PropId,
         ticks: u8,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DealReason {
+    /// [`Mutators::HEAD_START`]
+    HeadStart,
+    /// [`Mutators::SAME_FOR_ALL`]
+    SameForAll,
+    /// [`Mutators::MUSICAL_CARDS`]
+    Musical,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

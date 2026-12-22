@@ -22,6 +22,7 @@ fn hello(version: u16) -> ClientMsg {
         look: PlayerLook { color: 3, face: 1, hat: 255 },
         room: RoomSelector::Code("BCDF".into()),
         rejoin: Some(RejoinToken(u128::MAX)),
+        spectate: true,
     })
 }
 
@@ -36,9 +37,26 @@ fn client_messages() {
     client_round_trip(ClientMsg::SetBotFill(6));
     client_round_trip(ClientMsg::Ping { time: u32::MAX });
     client_round_trip(ClientMsg::Leave);
+    client_round_trip(ClientMsg::ListRooms { version: 9 });
+    client_round_trip(ClientMsg::AddBot { level: BotLevel::Beginner, team: Some(3) });
+    client_round_trip(ClientMsg::SetBot { id: 9, level: BotLevel::Hard, team: None });
+    client_round_trip(ClientMsg::CastVote { yes: true });
+    // The largest settings there can be fit into the limit for them.
+    let mut maps = tumblefire_core::maps::all();
+    let slugs = maps.iter().map(|m| tumblefire_core::maps::slug(&m.name)).collect();
+    maps.sort_by_key(|m| std::cmp::Reverse(encode(m).len()));
+    let mut settings = RoomConfig::default().initial_settings();
+    settings.maps = slugs;
+    settings.banned_cards = tumblefire_core::cards::CARDS.iter().map(|c| c.id).collect();
+    let bare = encode(&ClientMsg::SetSettings(Box::new(settings.clone()))).len();
+    let custom = tumblefire_core::maps::limits::ENCODED_BYTES * MAX_CUSTOM_MAPS;
+    assert!(bare + custom < MAX_SETTINGS_BYTES, "{bare}");
+    settings.custom_maps = maps.into_iter().take(MAX_CUSTOM_MAPS).collect();
+    let msg = ClientMsg::SetSettings(Box::new(settings));
+    assert_eq!(decode::<ClientMsg>(&encode(&msg)).unwrap(), msg);
     for room in [RoomSelector::Quick, RoomSelector::Create { private: true }] {
         let (name, look) = (String::new(), PlayerLook::default());
-        let hello = Hello { version: 1, name, look, room, rejoin: None };
+        let hello = Hello { version: 1, name, look, room, rejoin: None, spectate: false };
         client_round_trip(ClientMsg::Hello(hello));
     }
 }
@@ -49,6 +67,7 @@ fn server_messages() {
     let id = room.join("Ada", PlayerLook::default()).unwrap();
     server_round_trip(ServerMsg::Welcome(Box::new(room.welcome_for(id))));
     server_round_trip(ServerMsg::Snapshot(room.snapshot_for(id)));
+    server_round_trip(ServerMsg::RoomList(vec![room.summary(); MAX_LISTED_ROOMS]));
     server_round_trip(ServerMsg::Pong { time: 1, tick: 2 });
     server_round_trip(ServerMsg::Error { code: ErrorCode::RoomFull, message: "full".into() });
 }
@@ -61,14 +80,15 @@ fn events() {
     let map = MapInstance { started: 99, def: tumblefire_core::maps::all().remove(0) };
     let barrel = PropDef::new(PropKind::ExplosiveBarrel, Shape::Ball { radius: 0.5 }, vec2(0., 0.));
     let entry = RosterEntry {
-        id: 1,
-        name: "Bo".into(),
-        look: PlayerLook::default(),
         bot: true,
         score: 2,
         kills: 3,
         deaths: 4,
         cards: vec![CardId(1), CardId(1)],
+        team: Some(1),
+        bot_level: Some(BotLevel::Expert),
+        placed: true,
+        ..RosterEntry::new(1, "Bo".into(), PlayerLook::default())
     };
     let offer = CardOffer {
         offer_id: 9,
@@ -78,6 +98,10 @@ fn events() {
         more: 1,
     };
     let standing = Standing { id: 1, score: 5, kills: 9, deaths: 2, damage: 70_000 };
+    let room = Room::new(RoomConfig { teams: 2, ..Default::default() });
+    let hill = HillZone { pos: vec2(1.0, 2.0), half: vec2(2.0, 1.0) };
+    let mutators = Mutators::RUSH | Mutators::BIG_SHOVES;
+    let setup = RoundSetup { hill: Some(hill), mutators, ..Default::default() };
     let events = vec![
         GameEvent::PlayerJoined(entry.clone()),
         GameEvent::PlayerLeft { id: 1 },
@@ -86,12 +110,21 @@ fn events() {
         GameEvent::Emote { id: 1, emote: 2 },
         GameEvent::PhaseChanged(phase),
         GameEvent::MapChanged(Box::new(map)),
-        GameEvent::RoundEnded { winner: None, scores: vec![(1, 2), (2, 0)] },
+        GameEvent::RoundEnded {
+            winner: None,
+            scores: vec![(1, 2), (2, 0)],
+            team: Some(0),
+            team_scores: vec![2, 0],
+        },
         GameEvent::PicksStarted { pickers: vec![1, 2] },
         GameEvent::CardOffered(offer),
         GameEvent::CardPicked { id: 1, card: CardId(2), auto: false },
         GameEvent::SuddenDeath,
-        GameEvent::MatchEnded { standings: vec![standing] },
+        GameEvent::MatchEnded {
+            standings: vec![standing],
+            teams: vec![TeamStanding { team: 1, score: 5, kills: 9, damage: 70_000 }],
+            cut_short: false,
+        },
         GameEvent::MatchReset,
         GameEvent::Spawned { id: 1, pos, shield_ticks: 90, kind: SpawnKind::DropIn },
         GameEvent::Died {
@@ -113,6 +146,17 @@ fn events() {
         GameEvent::Explosion { pos, radius: 2.5.into(), owner: None },
         GameEvent::PropSpawned { id: 40, def: barrel },
         GameEvent::BouncePadUsed { pad: 0, id: Some(1) },
+        GameEvent::SettingsChanged(Box::new(room.settings().clone())),
+        GameEvent::RoundSetup(Box::new(setup)),
+        GameEvent::CardsDealt { reason: DealReason::Musical, gained: vec![(1, CardId(2))] },
+        GameEvent::HillTaken { by: Some(Side::Player(1)), contested: false },
+        GameEvent::BombPassed { from: Some(1), to: 2, fuse: 600 },
+        GameEvent::BombGone { id: 2, exploded: true },
+        GameEvent::Chat { id: 1, preset: 3 },
+        GameEvent::VoteStarted { by: 1, target: 2, ticks_left: 1800 },
+        GameEvent::VoteProgress { yes: 1, no: 0, needed: 2 },
+        GameEvent::HostChanged { id: 4 },
+        GameEvent::VoteEnded { target: 2, result: VoteResult::TimedOut },
         GameEvent::Teleported { id: None, portal: 1, end: 0 },
         GameEvent::Swapped { a: 1, from_a: pos, b: 2, from_b: pos },
     ];
@@ -185,7 +229,8 @@ fn snapshot_size_budget() {
             slow: 0.5.into(),
             ..Default::default()
         }),
-        gadgets: (0..12)
+        objective: Objective::Lives((0..8).map(|i| (i, 3)).collect()),
+        gadgets: (0..10)
             .map(|i| GadgetState {
                 id: 300 + i as u16,
                 kind: GadgetKind::Molasses,

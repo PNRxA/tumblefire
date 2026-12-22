@@ -6,15 +6,22 @@
 //! * `nav` - rough path distances.
 //! * `planner` - choosing a manoeuvre by playing out candidates.
 //! * this file - targets, aiming, shooting, pulsing, and the imperfections that make bots human.
+//! * `cards` - which card to take.
+//! * `hill` - where the hill could be.
 //! * [`Autopilot`] - a bot at the far end of a connection.
 
 mod arena;
 mod autopilot;
+mod cards;
+mod hill;
 mod nav;
 mod planner;
 
-pub use arena::Arena;
+pub use crate::protocol::BotLevel;
+pub use arena::{Arena, Brief};
 pub use autopilot::Autopilot;
+pub use cards::choose_card;
+pub use hill::hill_spots;
 
 use crate::math::{lerp_angle, vec2};
 use crate::protocol::*;
@@ -59,16 +66,6 @@ pub const BOT_NAMES: &[&str] = &[
     "Big Marble",
 ];
 
-/// How good a bot is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum BotLevel {
-    /// Slow to react, wild aim, long pauses. Meant to be beaten.
-    Easy,
-    Medium,
-    /// Leads its shots, dodges, and swats bullets back.
-    Hard,
-}
-
 struct Skill {
     /// Ticks before it notices what others do.
     reaction: usize,
@@ -83,11 +80,23 @@ struct Skill {
     deflect: f32,
     /// Longest pause between bursts, seconds.
     pause: f32,
+    /// Willingness to shove people, on top of what the persona likes, 0..=1.
+    shove: f32,
 }
 
 impl BotLevel {
     fn skill(self) -> Skill {
         match self {
+            BotLevel::Beginner => Skill {
+                reaction: 32,
+                wobble: 0.3,
+                turn: 3.0,
+                replan: 26,
+                dodge: 0.0,
+                deflect: 0.0,
+                pause: 2.5,
+                shove: 0.1,
+            },
             BotLevel::Easy => Skill {
                 reaction: 20,
                 wobble: 0.17,
@@ -96,6 +105,7 @@ impl BotLevel {
                 dodge: 0.15,
                 deflect: 0.12,
                 pause: 1.4,
+                shove: 1.0,
             },
             BotLevel::Medium => Skill {
                 reaction: 13,
@@ -105,6 +115,7 @@ impl BotLevel {
                 dodge: 0.55,
                 deflect: 0.4,
                 pause: 0.7,
+                shove: 1.0,
             },
             BotLevel::Hard => Skill {
                 reaction: 8,
@@ -114,16 +125,18 @@ impl BotLevel {
                 dodge: 1.0,
                 deflect: 0.75,
                 pause: 0.25,
+                shove: 1.0,
             },
-        }
-    }
-
-    /// Mostly beatable, with the occasional menace.
-    pub fn random(rng: &mut StdRng) -> Self {
-        match rng.random_range(0..10) {
-            0..4 => BotLevel::Easy,
-            4..8 => BotLevel::Medium,
-            _ => BotLevel::Hard,
+            BotLevel::Expert => Skill {
+                reaction: 5,
+                wobble: 0.012,
+                turn: 26.0,
+                replan: 5,
+                dodge: 1.0,
+                deflect: 0.95,
+                pause: 0.05,
+                shove: 1.0,
+            },
         }
     }
 }
@@ -177,6 +190,10 @@ pub struct Bot {
     planned_at: Tick,
     replan_at: Tick,
     jump_held: bool,
+    /// Holding jump, but only to fall slowly.
+    gliding: bool,
+    /// Let go of the glider in order to jump.
+    jump_next: bool,
     air_jumps: u8,
 
     aim: f32,
@@ -212,6 +229,8 @@ impl Bot {
             planned_at: 0,
             replan_at: 0,
             jump_held: false,
+            gliding: false,
+            jump_next: false,
             air_jumps: 0,
             aim: 0.0,
             error: 0.0,
@@ -225,6 +244,9 @@ impl Bot {
 
     pub fn level(&self) -> BotLevel {
         self.level
+    }
+    pub fn set_level(&mut self, level: BotLevel) {
+        self.level = level;
     }
 
     /// Decides what to do on this tick. `stats` are the bot's own.
@@ -253,9 +275,13 @@ impl Bot {
         let mut body = Body::new(&state, stats, self.air_jumps, wall_beside(arena, &state));
         body.water = arena.ambience(pos, stats.radius, 0.0).water;
         let threats = threats(arena, me, pos);
-        let doomed = self.steer(arena, &body, &threats, stats, &skill);
+        let doomed = self.steer(arena, me, &body, &threats, stats, &skill);
         let t = self.plan_age(arena.tick);
-        let jump = self.plan.jumps(t, DT, &body) && !self.jump_held;
+        let wants_jump = self.plan.jumps(t, DT, &body);
+        // Jumping takes a new press, so let go of the glider for a tick first.
+        let release = wants_jump && self.gliding;
+        let jump = (wants_jump || self.jump_next) && !self.jump_held && !self.gliding;
+        self.jump_next = release;
         if jump && !body.grounded && body.wall.is_none() {
             self.air_jumps = self.air_jumps.saturating_sub(1);
         }
@@ -264,13 +290,11 @@ impl Bot {
         buttons.set(Buttons::DOWN, self.plan.down && t < 0.3);
         buttons.set(Buttons::PULSE, self.pulse(arena, &state, stats, &skill, doomed));
 
-        if stats.glide && !body.grounded && body.vel.y > 1.0 {
-            buttons |= Buttons::JUMP;
-            self.jump_held = true;
-        }
-        if stats.slam_damage > 0.0 && !body.grounded && self.above_target(arena, pos) {
-            buttons |= Buttons::DOWN;
-        }
+        let slam = stats.slam_damage > 0.0 && !body.grounded && self.above_target(arena, pos);
+        buttons.set(Buttons::DOWN, slam || buttons.contains(Buttons::DOWN));
+        let falling = !body.grounded && body.vel.y > 1.0;
+        self.gliding = stats.glide && falling && !slam && !release && !jump;
+        buttons.set(Buttons::JUMP, jump || self.gliding);
 
         let aim = pos + Vec2::from_angle(self.aim) * 8.0;
         InputFrame::new(self.seq, self.plan.axis_at(t), aim, buttons)
@@ -292,6 +316,7 @@ impl Bot {
         self.plan = Plan::STAY;
         self.replan_at = 0;
         self.jump_held = false;
+        (self.gliding, self.jump_next) = (false, false);
         self.judged.clear();
     }
 
@@ -304,12 +329,24 @@ impl Bot {
         }
         self.retarget_at = arena.tick + self.rng.random_range(40..100);
         let pos = state.pos.get();
+        let brief = &arena.brief;
+        let carrying = brief.bomb == Some(state.id);
         let mut best: Option<(f32, PlayerId)> = None;
-        for p in arena.players.iter().filter(|p| p.alive() && p.id != state.id) {
+        let others = arena.players.iter().filter(|p| p.alive() && p.id != state.id);
+        for p in others.filter(|p| !brief.allies(p.id, state.id)) {
             let at = p.pos.get();
             let mut cost = pos.distance(at);
             cost += if arena.clear(pos, at, 0.1) { 0.0 } else { 7.0 };
+            if carrying {
+                // Whoever is easiest to catch.
+                if best.is_none_or(|(c, _)| cost < c) {
+                    best = Some((cost, p.id));
+                }
+                continue;
+            }
             cost += 4.0 * p.hp as f32 / p.max_hp.max(1) as f32;
+            cost -= if brief.bomb == Some(p.id) { 12.0 } else { 0.0 };
+            cost -= if brief.hill.is_some_and(|h| h.contains(at)) { 6.0 } else { 0.0 };
             cost += if p.flags.contains(PlayerFlags::SPAWN_SHIELD) { 8.0 } else { 0.0 };
             cost -= if self.target == Some(p.id) { 2.0 } else { 0.0 };
             cost += self.rng.random_range(0.0..4.0);
@@ -402,6 +439,10 @@ impl Bot {
         if self.clear.is_none() && self.trick.is_none() {
             return false;
         }
+        // With the bomb in hand, pushing people away is the last thing to do.
+        if arena.brief.bomb == Some(state.id) || self.ally_in_line(arena, state, target) {
+            return false;
+        }
 
         // Shoot when roughly on target; wide guns and near targets are forgiving.
         let distance = pos.distance(target).max(0.5);
@@ -428,6 +469,20 @@ impl Bot {
             }
         }
         true
+    }
+
+    /// Whether the bullet would be wasted on a team-mate, or worse.
+    fn ally_in_line(&self, arena: &Arena, state: &PlayerState, target: Vec2) -> bool {
+        let from = state.pos.get();
+        let dir = Vec2::from_angle(self.aim);
+        let reach = from.distance(target);
+        let mates = arena.players.iter().filter(|p| p.alive());
+        mates.filter(|p| arena.brief.allies(p.id, state.id)).any(|p| {
+            let d = p.pos.get() - from;
+            let along = d.dot(dir);
+            let aside = (d - dir * along).length();
+            along > 0.0 && along < reach && aside < p.radius.get() + 0.2
+        })
     }
 
     fn turn_to(&mut self, angle: f32, speed: f32) {
@@ -481,7 +536,9 @@ impl Bot {
             return true;
         }
         let (pos, vel) = (state.pos.get(), state.vel.get());
-        for b in arena.bullets.iter().filter(|b| b.owner != state.id) {
+        let brief = &arena.brief;
+        for b in arena.bullets.iter().filter(|b| b.owner != state.id && !brief.trusts(b, state.id))
+        {
             let (d, v) = (b.pos.get() - pos, b.vel.get() - vel);
             let eta = -d.dot(v) / v.dot(v).max(1.0);
             let miss = (d + v * eta).length() - stats.radius - b.radius.get();
@@ -511,16 +568,25 @@ impl Bot {
         if stats.pulse_crate && self.clear.is_some() && self.rng.random_bool(0.3) {
             return true; // a crate in the face
         }
-        let near = arena.players.iter().filter(|p| p.alive() && p.id != state.id).find(|p| {
+        let foes = arena.players.iter().filter(|p| p.alive() && p.id != state.id);
+        let near = foes.filter(|p| !brief.allies(p.id, state.id)).find(|p| {
             p.pos.get().distance(pos) < stats.pulse_radius * 0.75 + p.radius.get()
                 && arena.clear(pos, p.pos.get(), 0.05)
         });
         let Some(victim) = near else { return false };
+        if brief.bomb == Some(state.id) {
+            return stats.pulse_pull; // come here!
+        }
+        if brief.bomb == Some(victim.id) && !stats.pulse_pull {
+            return self.rng.random_bool(skill.deflect.max(0.2) as f64);
+        }
         let away = (victim.pos.get() - pos).normalize_or(vec2(0.0, -1.0))
             * if stats.pulse_pull { -1.0 } else { 1.0 };
         let lands = victim.pos.get() + away * (stats.pulse_strength * 0.3);
         let deadly = arena.map.def.is_out(lands) || arena.floor_below(lands, 0.4).is_none();
-        let chance = self.persona.shove * if deadly { 1.0 } else { 0.35 };
+        let on_hill = brief.hill.is_some_and(|h| h.contains(victim.pos.get()));
+        let chance = self.persona.shove * if deadly || on_hill { 1.0 } else { 0.35 };
+        let chance = chance * skill.shove;
         self.rng.random_bool(chance.clamp(0.0, 1.0) as f64)
     }
 
@@ -530,6 +596,7 @@ impl Bot {
     fn steer(
         &mut self,
         arena: &Arena,
+        me: PlayerId,
         body: &Body,
         threats: &[Threat],
         stats: &Stats,
@@ -542,14 +609,21 @@ impl Bot {
         self.choose_goal(arena, body.pos);
         let fight = self.believed_target().filter(|_| arena.tick >= self.wander.1);
         let range = preferred_range(stats) * self.persona.range;
-        let range = range.clamp(2.0, 13.0);
+        // Where `shoot` does not hold back because of our own explosions.
+        let blast = if stats.explosive_radius > 0.0 {
+            stats.explosive_radius + stats.radius + 0.7
+        } else {
+            2.0
+        };
+        let range = range.clamp(blast, 13.0);
+        let aims = Aims::new(arena, me, fight, range);
 
         let start = play_out(arena, *body, &self.plan, self.plan_age(arena.tick), threats, 1.0);
-        let mut best = (self.judge(arena, &start, body, fight, range, &self.plan) - 1.5, None);
+        let mut best = (self.judge(arena, &start, body, &aims, &self.plan) - 1.5, None);
         let mut doomed = start.doomed;
         for plan in Plan::candidates() {
             let outcome = play_out(arena, *body, &plan, 0.0, threats, skill.dodge);
-            let mut score = self.judge(arena, &outcome, body, fight, range, &plan);
+            let mut score = self.judge(arena, &outcome, body, &aims, &plan);
             score += self.rng.random_range(0.0..1.5);
             if score < best.0 {
                 best = (score, Some(plan));
@@ -569,23 +643,39 @@ impl Bot {
         arena: &Arena,
         outcome: &Outcome,
         start: &Body,
-        fight: Option<(Vec2, Vec2)>,
-        range: f32,
+        aims: &Aims,
         plan: &Plan,
     ) -> f32 {
         let end = outcome.end.pos;
         let mut score = outcome.cost;
-        let engaged =
-            fight.filter(|&(at, _)| self.clear.is_some() && start.pos.distance(at) < range * 1.6);
-        if let Some((target, _)) = engaged {
+        let way = |p: Vec2| {
+            let way = self.nav.as_ref().and_then(|n| n.distance(p));
+            way.unwrap_or(40.0 + p.distance(self.goal))
+        };
+        let range = aims.range;
+        let engaged = aims
+            .fight
+            .filter(|&(at, _)| self.clear.is_some() && start.pos.distance(at) < range * 1.6);
+        // Fighting is a means to an end when there is a hill to hold.
+        let weight = if aims.hill.is_some() { 0.3 } else { 1.0 };
+        if let Some(prey) = aims.chase {
+            score += way(end) + end.distance(prey) * 0.5;
+        } else if let Some((target, _)) = engaged {
             // Hold the distance, keep the line of fire, and keep moving about.
-            score += (end.distance(target) - range).abs() * 0.7;
-            score += if arena.clear(end, target, 0.1) { 0.0 } else { 3.0 };
-            score += (end.x - self.wander.0.x).abs() * 0.15;
-            score -= end.distance(start.pos).min(4.0) * 0.5;
-        } else {
-            let way = self.nav.as_ref().and_then(|n| n.distance(end));
-            score += way.unwrap_or(40.0 + end.distance(self.goal));
+            score += (end.distance(target) - range).abs() * 0.7 * weight;
+            score += if arena.clear(end, target, 0.1) { 0.0 } else { 3.0 * weight };
+            score += (end.x - self.wander.0.x).abs() * 0.15 * weight;
+            score -= end.distance(start.pos).min(4.0) * 0.5 * weight;
+        } else if aims.hill.is_none() {
+            score += way(end);
+        }
+        if let Some(hill) = aims.hill
+            && !hill.contains(end)
+        {
+            score += way(end) + 2.0;
+        }
+        if let Some(bomb) = aims.flee {
+            score += (9.0 - end.distance(bomb)).max(0.0) * 1.6;
         }
         let edge = arena.map.def.half_size.x - 1.5;
         score += (end.x.abs() - edge).max(0.0) * 2.0;
@@ -603,6 +693,8 @@ impl Bot {
         }
         let stuck = self.progress.1 + ticks(2.5) < tick && self.clear.is_none();
         let target = self.believed_target().map(|(p, _)| p);
+        let settled = arena.brief.hill.is_some_and(|h| h.contains(pos));
+        let stuck = stuck && !settled;
         let idle = target.is_none();
         if tick >= self.wander.1 && (idle || stuck) || self.wander.1 == 0 {
             let safe = arena.map.def.safe_half_size(arena.closing);
@@ -625,12 +717,46 @@ impl Bot {
         } else if target.is_some() && self.rng.random_bool(0.06) {
             self.wander.0 = vec2(self.rng.random_range(-1.0..1.0) * 12.0, 0.0);
         }
-        let goal = if tick < self.wander.1 { self.wander.0 } else { target.unwrap_or(pos) };
+        let hill = arena.brief.hill.map(|h| h.feet());
+        let goal = match (hill, target) {
+            _ if stuck || tick < self.wander.1 && hill.is_none() => self.wander.0,
+            (Some(hill), _) => hill,
+            (None, Some(target)) => target,
+            (None, None) => pos,
+        };
         if let Some(nav) = &mut self.nav
             && (goal.distance(self.goal) > 0.7 || nav.distance(pos).is_none())
         {
             nav.set_goal(goal);
             self.goal = goal;
+        }
+    }
+}
+
+/// What a bot wants to achieve by moving.
+struct Aims {
+    /// Position and velocity of whoever it is fighting.
+    fight: Option<(Vec2, Vec2)>,
+    /// Preferred distance to them.
+    range: f32,
+    hill: Option<HillZone>,
+    /// Somebody to hand the bomb to.
+    chase: Option<Vec2>,
+    /// The bomb.
+    flee: Option<Vec2>,
+}
+
+impl Aims {
+    fn new(arena: &Arena, me: PlayerId, fight: Option<(Vec2, Vec2)>, range: f32) -> Self {
+        let brief = &arena.brief;
+        let carrying = brief.bomb == Some(me);
+        let carrier = brief.bomb.filter(|_| !carrying).and_then(|id| arena.player(id));
+        Self {
+            fight,
+            range,
+            hill: brief.hill,
+            chase: fight.filter(|_| carrying).map(|(at, _)| at),
+            flee: carrier.map(|p| p.pos.get()),
         }
     }
 }
@@ -688,7 +814,10 @@ fn threats(arena: &Arena, me: PlayerId, pos: Vec2) -> Vec<Threat> {
         |b: &BulletState| b.kind.contains(BulletFlags::STICKY) && b.vel.get().length() < 1.0;
     let relevant = arena.bullets.iter().filter(|b| {
         let to_me = pos - b.pos.get();
-        let coming = b.owner != me && to_me.dot(b.vel.get()) > 0.0 && to_me.length() < 14.0;
+        let coming = b.owner != me
+            && !arena.brief.trusts(b, me)
+            && to_me.dot(b.vel.get()) > 0.0
+            && to_me.length() < 14.0;
         // A bomb with a burning fuse is nobody's friend.
         coming || (armed(b) && to_me.length() < 5.0)
     });

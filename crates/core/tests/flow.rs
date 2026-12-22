@@ -54,7 +54,7 @@ fn a_whole_match_in_order() {
     g.until(Phase::MatchEnd);
     g.tick();
     let standings = g.log[&b].iter().find_map(|e| match e {
-        GameEvent::MatchEnded { standings } => Some(standings.clone()),
+        GameEvent::MatchEnded { standings, .. } => Some(standings.clone()),
         _ => None,
     });
     let order: Vec<_> = standings.unwrap().iter().map(|s| (s.id, s.score, s.deaths)).collect();
@@ -356,7 +356,7 @@ fn joining_after_the_match() {
     let id = g.join();
     g.collect();
     assert!(g.state(id).alive());
-    let names_winner = |e: &GameEvent| matches!(e, GameEvent::MatchEnded { standings } if standings[0].id == winner);
+    let names_winner = |e: &GameEvent| matches!(e, GameEvent::MatchEnded { standings, .. } if standings[0].id == winner);
     assert_eq!(g.seen(id, names_winner), 1);
     assert!(g.last_offer(id).is_none());
     g.until(Phase::Playing);
@@ -383,8 +383,11 @@ fn leaving_ends_the_round_or_the_match() {
     g.room.leave(c);
     g.tick();
     assert_eq!(g.phase(), Phase::Warmup);
-    assert_eq!(g.entry(a).score, 0);
     assert!(g.state(a).alive() && !g.state(a).flags.contains(PlayerFlags::FROZEN));
+    // The match is lost only when nobody can come back.
+    assert_eq!(g.entry(a).score, 1);
+    g.run(timing().rejoin_grace);
+    assert_eq!((g.entry(a).score, g.room.phase().round), (0, 0));
 }
 
 #[test]
@@ -477,7 +480,7 @@ fn only_the_host_sets_the_bots() {
     g.room.handle_msg(a, ClientMsg::SetBotFill(5));
     assert_eq!(g.room.roster().count(), 5);
     g.room.handle_msg(a, ClientMsg::SetBotFill(200));
-    assert_eq!(g.room.config().bot_fill, 7);
+    assert_eq!(g.room.settings().bot_fill, 7);
     g.tick();
     assert_eq!(g.seen(b, |e| *e == GameEvent::BotFillChanged(7)), 1);
     // The next in line takes over.
@@ -495,7 +498,7 @@ fn bots_play_whole_matches() {
         room.tick();
         for event in room.last_events() {
             match event {
-                GameEvent::MatchEnded { standings } => {
+                GameEvent::MatchEnded { standings, .. } => {
                     matches += 1;
                     assert_eq!(standings[0].score, 3);
                     assert!(standings[1..].iter().all(|s| s.score < 3));

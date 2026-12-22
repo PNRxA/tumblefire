@@ -111,7 +111,11 @@ fn draw(sim: &Sim) -> String {
         shape(&mut svg, &s.shape, pos, rot, &format!("fill='{fill}' {edge}"));
     }
     for s in map.statics.iter().filter(|s| s.belt != 0.0) {
-        let (_, top) = s.shape.extent();
+        let top = match &s.shape {
+            Shape::Ball { radius } => *radius,
+            Shape::Box { half } => half.length(),
+            Shape::Poly { points } => points.iter().map(|p| p.length()).fold(0.0, f32::max),
+        };
         let at = s.pos - Vec2 { x: 0.0, y: top.min(0.8) };
         path(&mut svg, at, at + Vec2 { x: s.belt * 0.5, y: 0.0 }, "#fc3");
     }

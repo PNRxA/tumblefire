@@ -4,10 +4,21 @@
 //! `cargo run -p tumblefire-core --example map_preview -- out_dir` draws them all.
 
 mod build;
+mod share;
+mod validate;
+
+pub use share::{ShareError, decode_share, encode_share};
+pub use validate::{MapError, MapPart, limits, validate, validate_fully};
 
 use crate::math::vec2;
 use crate::protocol::*;
 use build::*;
+
+/// Stable name of a map for settings: "Hot Crossing" is `hot-crossing`.
+pub fn slug(name: &str) -> String {
+    let words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    words.map(str::to_lowercase).collect::<Vec<_>>().join("-")
+}
 
 /// Maps in rotation order.
 pub fn all() -> Vec<MapDef> {
@@ -429,7 +440,7 @@ mod tests {
         assert_eq!(maps.len(), 14);
         for map in maps {
             let name = &map.name;
-            assert_eq!(map.validate(), Ok(()), "{name}");
+            assert_eq!(validate_fully(&map), Ok(()), "{name}");
             assert!(map.spawns.len() >= crate::MAX_PLAYERS, "{name}");
             assert!(map.spawns.iter().all(|&p| !map.is_out(p)), "{name}");
             for (i, a) in map.spawns.iter().enumerate() {

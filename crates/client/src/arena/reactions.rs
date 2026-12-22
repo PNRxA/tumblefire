@@ -327,7 +327,18 @@ impl Arena {
             | GameEvent::MatchReset
             | GameEvent::DryFire { .. }
             | GameEvent::ReloadStarted { .. }
-            | GameEvent::ReloadFinished { .. } => {}
+            | GameEvent::ReloadFinished { .. }
+            | GameEvent::SettingsChanged(_)
+            | GameEvent::RoundSetup(_)
+            | GameEvent::CardsDealt { .. }
+            | GameEvent::HillTaken { .. }
+            | GameEvent::BombPassed { .. }
+            | GameEvent::BombGone { .. }
+            | GameEvent::Chat { .. }
+            | GameEvent::VoteStarted { .. }
+            | GameEvent::VoteProgress { .. }
+            | GameEvent::VoteEnded { .. }
+            | GameEvent::HostChanged { .. } => {}
         }
     }
 

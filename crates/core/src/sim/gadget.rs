@@ -150,6 +150,7 @@ impl Sim {
                 let near = |(&who, b): (&PlayerId, &Blob)| {
                     let pos = self.blob_pos(who).filter(|_| b.alive() && b.shield_ticks == 0);
                     who != g.owner
+                        && !self.truce.allies(who, g.owner)
                         && pos.is_some_and(|p| p.distance(g.pos) < b.stats.radius + MINE_REACH)
                 };
                 if g.kind == GadgetKind::Mine

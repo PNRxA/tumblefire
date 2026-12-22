@@ -10,4 +10,5 @@ bitflags.workspace = true
 serde.workspace = true
 postcard.workspace = true
 rapier2d.workspace = true
+miniz_oxide.workspace = true
 rand.workspace = true

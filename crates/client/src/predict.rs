@@ -67,6 +67,7 @@ pub struct Predictor {
     sim: Sim,
     /// As of the newest message, not the shown moment.
     cards: BTreeMap<PlayerId, Vec<CardId>>,
+    mutators: Mutators,
     newest: Option<Snapshot>,
 
     /// The sim follows the blob; not while it is dead.
@@ -141,6 +142,7 @@ impl Predictor {
             me: w.you,
             sim: Sim::for_prediction(w.map.clone()),
             cards: w.roster.iter().map(|r| (r.id, r.cards.clone())).collect(),
+            mutators: w.setup.mutators,
             newest: None,
             active: false,
             sent: VecDeque::new(),
@@ -173,14 +175,14 @@ impl Predictor {
     /// Puts everybody into a new sim.
     fn fill(&mut self) {
         for (&id, cards) in &self.cards {
-            self.sim.add_blob(id, Stats::from_cards(cards));
+            self.sim.add_blob(id, Stats::for_player(cards, self.mutators));
         }
     }
 
     fn deal(&mut self, id: PlayerId, change: impl FnOnce(&mut Vec<CardId>)) {
         let cards = self.cards.entry(id).or_default();
         change(cards);
-        let stats = Stats::from_cards(cards);
+        let stats = Stats::for_player(cards, self.mutators);
         if self.sim.blobs().contains_key(&id) {
             self.sim.set_stats(id, stats);
         } else {
@@ -368,6 +370,12 @@ impl Predictor {
                 GameEvent::MatchReset => {
                     let ids: Vec<PlayerId> = self.cards.keys().copied().collect();
                     ids.into_iter().for_each(|id| self.deal(id, Vec::clear));
+                }
+                // Comes right after a new map.
+                GameEvent::RoundSetup(setup) if setup.mutators != self.mutators => {
+                    self.mutators = setup.mutators;
+                    let ids: Vec<PlayerId> = self.cards.keys().copied().collect();
+                    ids.into_iter().for_each(|id| self.deal(id, |_| {}));
                 }
                 GameEvent::MapChanged(map) => {
                     self.sim = Sim::for_prediction((**map).clone());

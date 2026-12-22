@@ -23,8 +23,8 @@ const ALIKE: f32 = 4.0;
 const PATIENCE: Tick = 14;
 /// Fading of differences, per second.
 const FADE: f32 = 18.0;
-/// For bullets without a number of their own yet. Bullet ids start at 0, so these are far away.
-const FIRST_ID: BulletId = 0xe000;
+/// For bullets without a number of their own yet.
+const FIRST_ID: BulletId = FIRST_CLIENT_BULLET;
 
 #[derive(Default)]
 pub struct Shots {

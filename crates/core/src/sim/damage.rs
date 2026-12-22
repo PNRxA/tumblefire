@@ -153,7 +153,8 @@ impl Sim {
         let Some(pos) = self.blob_pos(id) else { return };
         let tick = self.tick;
         let Some(blob) = self.blobs.get_mut(&id) else { return };
-        let immune = self.predicting || blob.shield_ticks > 0;
+        let immune =
+            self.predicting || blob.shield_ticks > 0 || self.truce.spares(id, source, kind);
         if blob.body.is_none() || immune || amount.is_nan() || amount <= 0.0 {
             return;
         }
@@ -248,8 +249,9 @@ impl Sim {
 
     /// Applies status effects, if the blob is still alive and vulnerable.
     pub(super) fn afflict(&mut self, id: PlayerId, a: Afflictions, by: Option<PlayerId>) {
+        let spared = self.truce.spares(id, by, DamageKind::Poison);
         let Some(blob) = self.blobs.get_mut(&id) else { return };
-        if !blob.alive() || blob.shield_ticks > 0 || by == Some(id) {
+        if !blob.alive() || blob.shield_ticks > 0 || by == Some(id) || spared {
             return;
         }
         let e = &mut blob.effects;
@@ -399,7 +401,7 @@ impl Sim {
                 },
             );
         }
-        if let Some(killer) = killer {
+        if let Some(killer) = killer.filter(|&k| !self.truce.allies(k, id)) {
             self.reward_kill(killer);
         }
     }
@@ -453,6 +455,20 @@ impl Sim {
                 },
             );
         }
+    }
+
+    /// An explosion on nobody's account, at the end of the next step.
+    pub fn blast(&mut self, pos: Vec2, radius: f32, damage: f32, force: f32) {
+        let explosion = Explosion {
+            pos,
+            radius,
+            damage,
+            force,
+            owner: None,
+            spare: None,
+            afflictions: Afflictions::default(),
+        };
+        self.queue_explosion(0, explosion);
     }
 
     /// Schedules an explosion; 0 ticks means at the end of the current step.

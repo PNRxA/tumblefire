@@ -12,7 +12,14 @@
 //!   becomes a catch-up offer, and so do the picks missed in the meantime.
 //! * A new match clears ghosts like it clears members.
 //!
-//! Without a (known) token one is somebody new, with nothing but catch-up cards.
+//! Without a (known) token one is somebody new, with nothing but catch-up cards. Lest that be a way
+//! to get new lives, only one such person can drop into a round after somebody has left it.
+//!
+//! With teams, one returns to the same team. In [`Mode::KingOfTheHill`], where death is not the
+//! end anyway, one may return to the same round.
+//!
+//! When only one player is left, the round ends as usual, but the match is put on hold rather than
+//! dropped: it goes on as soon as there are two again.
 //!
 //! Ghosts are not members: nobody waits for them, and they do not take up a place. If all the
 //! others have gone, too, the match stands still until somebody comes or the last ghost fades.
@@ -31,14 +38,16 @@ pub(super) struct Ghost {
 }
 
 impl Ghost {
+    pub fn member(&self) -> &Member {
+        &self.member
+    }
     pub fn color(&self) -> u8 {
         self.member.entry.look.color
     }
 
     /// The picks of this match are over.
     pub fn forgo_cards(&mut self) {
-        self.member.offer = None;
-        self.member.owed = 0;
+        self.member.forgo_cards();
         self.missed = 0;
     }
 
@@ -50,10 +59,12 @@ impl Ghost {
         m.entry.cards.clear();
     }
 
-    /// Everybody but the winner of the round gets to pick a card.
-    pub fn miss_pick(&mut self, winner: Option<PlayerId>) {
-        self.member.picked = false;
-        self.missed += (winner != Some(self.member.entry.id) && self.missed < 30) as u8;
+    /// Everybody but the winner of the round gets to pick cards.
+    pub fn miss_pick(&mut self, winner: Option<Side>, picks: u8) {
+        self.member.picks = 0;
+        if winner != Some(self.member.entry.side()) && !self.member.entry.spectator {
+            self.missed = (self.missed + picks).min(30);
+        }
     }
 
     fn has_something_to_lose(&self) -> bool {
@@ -67,11 +78,26 @@ impl Room {
         !self.ghosts.is_empty()
     }
 
+    /// Whether any of them has something to come back to.
+    pub fn missed(&self) -> bool {
+        let e = |g: &Ghost| g.member.entry.score > 0 || !g.member.entry.cards.is_empty();
+        self.ghosts.iter().any(e)
+    }
+
     /// Whether joining with this token means carrying on.
     pub fn knows(&self, token: RejoinToken) -> bool {
         let known = self.ghosts.iter().any(|g| g.member.token == token)
             || self.member_with(token).is_some();
         known && self.config.timing.rejoin_grace > 0.0
+    }
+
+    /// Whether somebody new may drop into the current round.
+    pub(super) fn may_drop_in(&mut self) -> bool {
+        let left = self.ghosts.iter().any(|g| g.member.spent == Some(self.rounds));
+        if self.phase != Phase::Playing || self.endless() || !left {
+            return true;
+        }
+        self.stand_in.replace(self.rounds) != Some(self.rounds)
     }
 
     pub(super) fn member_with(&self, token: RejoinToken) -> Option<PlayerId> {
@@ -115,6 +141,7 @@ impl Room {
         token: RejoinToken,
         name: String,
         look: PlayerLook,
+        spectate: bool,
     ) -> Option<(PlayerId, u8)> {
         let i = self.ghosts.iter().position(|g| g.member.token == token)?;
         let Ghost { mut member, missed, .. } = self.ghosts.remove(i);
@@ -128,16 +155,33 @@ impl Room {
         member.entry.look.color = self.free_color(member.entry.look.color, id);
         member.inputs = InputQueue::default();
         member.waiting = true;
+        member.wants = None;
+        member.entry.spectator = spectate;
+        // The same team as before, if that still exists.
+        let team = member.entry.team.filter(|&t| t < self.setup.teams);
+        member.entry.team = team.or_else(|| self.neediest_team()).filter(|_| !spectate);
+        if let Some(&score) = member.entry.team.and_then(|t| self.team_scores.get(t as usize)) {
+            member.entry.score = score;
+        }
         self.emit(GameEvent::PlayerJoined(member.entry.clone()));
-        self.sim.add_blob(id, Stats::from_cards(&member.entry.cards));
+        if spectate {
+            member.forgo_cards();
+        } else {
+            let stats = Stats::for_player(&member.entry.cards, self.setup.mutators);
+            self.sim.add_blob(id, stats);
+        }
         self.members.insert(id, member);
+        self.sync_truce();
         Some((id, missed))
     }
 
     /// Finds a place in the current phase for somebody who is back.
     pub(super) fn place_returned(&mut self, id: PlayerId, missed: u8) {
         let out = self.members[&id].spent == Some(self.rounds);
-        self.enter_arena(id, !out);
+        self.enter_arena(id, !out || self.endless());
+        if self.members[&id].entry.spectator {
+            return;
+        }
 
         let fresh = self.sim.tick() + ticks(self.config.timing.catch_up_pick);
         let deadline = self.time_to_pick();
@@ -151,7 +195,9 @@ impl Room {
                 self.announce_pickers();
             }
             Some(offer) => {
-                member.owed = member.owed.saturating_add(!offer.catch_up as u8);
+                if !offer.catch_up {
+                    member.owed += 1 + std::mem::take(&mut member.more_picks);
+                }
                 offer.catch_up = true;
                 offer.deadline = fresh;
             }

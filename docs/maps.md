@@ -35,4 +35,4 @@ A `MapDef` says everything there is to know about a map; nothing is special-case
 | **Water** | carries what is light, slows bullets, is swum in |
 | **Portals** | two ends; whoever goes into one comes out of the other, just as fast, and so do bullets and crates |
 
-`MapDef::validate` lists everything wrong with a map; the limits are in `protocol::limits`.
+`maps::validate` says what is wrong with a map; the limits are in `maps::limits`.

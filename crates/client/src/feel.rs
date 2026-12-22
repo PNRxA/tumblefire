@@ -98,6 +98,8 @@ impl Backend for Server {
                 GameEvent::BulletHit { target: HitTarget::Player(id), .. } => id == w.me,
                 GameEvent::Explosion { pos, .. } => near(pos, 5.0),
                 GameEvent::PulseUsed { id, pos, .. } => id != w.me && near(pos, 4.0),
+                // Nobody can know in advance where that will be.
+                GameEvent::Spawned { id, .. } => id == w.me,
                 GameEvent::Yanked { id, .. } => id == w.me,
                 GameEvent::Swapped { a, b, .. } => a == w.me || b == w.me,
                 _ => false,
@@ -846,6 +848,7 @@ fn offline_there_is_no_delay() {
         look: PlayerLook::default(),
         room: RoomSelector::Quick,
         rejoin: None,
+        spectate: false,
     };
     let config = RoomConfig { bot_fill: 0, maps: vec![flat()], ..Default::default() };
     let mut session = Session::new(Box::new(crate::net::Local::new(hello, config)), false);

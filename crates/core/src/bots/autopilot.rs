@@ -1,4 +1,4 @@
-use super::{Arena, Bot, BotLevel};
+use super::{Arena, Bot, BotLevel, Brief, choose_card};
 use crate::protocol::*;
 use crate::stats::Stats;
 use crate::ticks;
@@ -15,6 +15,7 @@ pub struct Autopilot {
     roster: BTreeMap<PlayerId, RosterEntry>,
     snapshot: Snapshot,
     phase: PhaseInfo,
+    setup: RoundSetup,
     /// The current offer and when to answer it.
     offer: Option<(CardOffer, Tick)>,
     seq: u32,
@@ -31,6 +32,7 @@ impl Autopilot {
             roster: welcome.roster.iter().map(|r| (r.id, r.clone())).collect(),
             snapshot: Snapshot { tick: welcome.tick, ..Default::default() },
             phase: welcome.phase,
+            setup: welcome.setup.clone(),
             offer: None,
             seq: 0,
         };
@@ -72,6 +74,7 @@ impl Autopilot {
                 self.roster.remove(id);
             }
             GameEvent::PhaseChanged(phase) => self.phase = *phase,
+            GameEvent::RoundSetup(setup) => self.setup = (**setup).clone(),
             GameEvent::MapChanged(map) => {
                 self.map = (**map).clone();
                 self.index_props();
@@ -102,17 +105,35 @@ impl Autopilot {
         }
     }
 
+    fn brief(&self) -> Brief {
+        let fighting = matches!(self.phase.phase, Phase::Countdown | Phase::Playing);
+        Brief {
+            teams: self.roster.values().filter_map(|r| Some((r.id, r.team?))).collect(),
+            friendly_fire: self.setup.friendly_fire,
+            harmless: self.setup.mode == Mode::HotPotato && fighting,
+            hill: self.setup.hill.filter(|_| fighting),
+            bomb: match self.snapshot.objective {
+                Objective::Bomb { carrier, .. } => carrier,
+                _ => None,
+            },
+        }
+    }
+
     /// What to send now. Call it [`crate::TICK_RATE`] times per second.
     pub fn act(&mut self) -> Vec<ClientMsg> {
         let mut out = vec![];
         if let Some((offer, _)) = self.offer.take_if(|(_, at)| self.snapshot.tick >= *at) {
-            let index = self.rng.random_range(0..offer.cards.len().max(1)) as u8;
+            let owned = self.roster.get(&self.you).map_or(&[][..], |r| &r.cards);
+            let card = choose_card(self.bot.level(), owned, &offer.cards, &mut self.rng);
+            let index = offer.cards.iter().position(|&c| c == card).unwrap_or(0) as u8;
             out.push(ClientMsg::PickCard { offer_id: offer.offer_id, index });
         }
-        let stats = Stats::from_cards(self.roster.get(&self.you).map_or(&[], |r| &r.cards));
+        let cards = self.roster.get(&self.you).map_or(&[][..], |r| &r.cards);
+        let stats = Stats::for_player(cards, self.setup.mutators);
         let s = &self.snapshot;
         let props = s.props.iter().filter_map(|p| Some((*p, self.props.get(&p.id)?)));
         let arena = Arena::new(&self.map, s.tick, s.closing.get(), &s.players, &s.bullets, props)
+            .with_brief(self.brief())
             .without_crumbled(&s.crumbles);
         let input = self.bot.think(&arena, self.you, &stats);
         self.seq += 1;
