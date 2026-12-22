@@ -264,6 +264,13 @@ impl Pen {
     /// Filled polygon with smooth edges.
     pub fn poly(&mut self, points: &[V2], color: Color) {
         let c = self.a(color);
+        // The engine does not fill outlines that come back to the first point by themselves.
+        let points = match points {
+            [first, rest @ .., last] if !rest.is_empty() && first.distance_to(*last) < 0.01 => {
+                &points[..=rest.len()]
+            }
+            _ => points,
+        };
         let mut points: PackedVector2Array = points.iter().copied().collect();
         self.canvas.draw_colored_polygon(&points, c);
         if c.a > 0.99 {
