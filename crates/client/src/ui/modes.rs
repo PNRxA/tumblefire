@@ -219,7 +219,7 @@ pub fn alarm(pen: &mut Pen, hud: &HudState) {
     pen.at(v2(W / 2.0, H - 118.0), 0.0, v2(k, k), |pen| {
         let who = if hud.couch() { hud.who(id).name + " has" } else { "You have".into() };
         let text = format!("{who} the bomb! Touch somebody!").to_uppercase();
-        let style = stencil(46.0, rgb(PAPER_WHITE)).left();
+        let style = stencil(41.0, rgb(PAPER_WHITE)).left();
         let w = pen.width(&text, style) + 210.0;
         let r = rect(-w / 2.0, -40.0, w, 80.0);
         pen.round(r.grow(10.0), 0.0, rgb(INK));

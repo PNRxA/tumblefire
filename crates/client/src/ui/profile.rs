@@ -485,7 +485,9 @@ pub fn summaries(pen: &mut Pen, s: &Shared, area: Rect2, age: f32) {
                 }
             }
             if !m.ranked {
-                news.push(("Just for fun: counted separately".into(), QUIET));
+                let text =
+                    if w < 260.0 { "Just for fun" } else { "Just for fun: counted separately" };
+                news.push((text.into(), QUIET));
             }
             let (text, color) = &news[(age / 2.6) as usize % news.len()];
             let line = rect(p.x + 14.0, r.end().y - 46.0, w - 28.0, 34.0);

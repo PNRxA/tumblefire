@@ -134,23 +134,20 @@ impl Pen {
                 stripes(b, &corners(foot), 13.0, ink);
             }
         });
-        if focused || hover > 0.5 {
-            self.underline(size.x * 0.94, at.y + size.y / 2.0 + 9.0, focused);
+        if focused {
+            self.focus_ring(shifted(r, at));
+        } else if hover > 0.5 {
+            self.underline(size.x * 0.94, at.y + size.y / 2.0 + 9.0);
         }
         at
     }
 
-    /// A swipe of yellow around `x` = 0: this one is chosen. Thicker, and moving, for those who
-    /// cannot point at it.
-    pub fn underline(&mut self, width: f32, y: f32, strong: bool) {
-        let k = if strong { 1.0 + 0.03 * (time() * 6.0).sin() } else { 1.0 };
-        let thick = if strong { 11.0 } else { 7.0 };
-        self.at(v2(0.0, y), 0.0, v2(k, 1.0), |pen| {
-            pen.cached(&("underline", width, thick), V2::ZERO, |b| {
-                let (a, z) = (v2(-width / 2.0, 0.0), v2(width / 2.0, -5.0));
-                b.taper(a, z, thick + 5.0, thick * 0.55 + 5.0, rgb(INK));
-                b.taper(a, z, thick, thick * 0.55, rgb(YELLOW));
-            });
+    /// A swipe of yellow around `x` = 0: the mouse is on this one.
+    pub fn underline(&mut self, width: f32, y: f32) {
+        self.cached(&("underline", width), v2(0.0, y), |b| {
+            let (a, z) = (v2(-width / 2.0, 0.0), v2(width / 2.0, -5.0));
+            b.taper(a, z, 12.0, 8.85, rgb(INK));
+            b.taper(a, z, 7.0, 3.85, rgb(YELLOW));
         });
     }
 

@@ -477,7 +477,7 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         label(ctx, &root, v2(x, y), name, text);
         let c = ctx.clone();
         let initial = *get(&mut s.clone());
-        toggle(ctx, &root, rect(field, y - 22.0, 104.0, 44.0), initial, move |v| {
+        toggle(ctx, &root, rect(field + 20.0, y - 22.0, 104.0, 44.0), initial, move |v| {
             *get(&mut c.shared.borrow_mut().settings) = v;
             c.act(Action::SettingsChanged);
         });

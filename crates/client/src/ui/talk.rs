@@ -119,8 +119,17 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let Some(v) = &hud.social.vote else { return };
     let voters: Vec<_> =
         hud.locals.iter().filter(|l| hud.roster.get(&l.id).is_some_and(|r| !r.spectator)).collect();
-    let per_seat = if hud.couch() { 34.0 * voters.len() as f32 } else { 0.0 };
-    let r = rect(20.0, 424.0, 412.0, 168.0 + per_seat);
+    let per_seat =
+        if hud.couch() && v.verdict.is_none() { 34.0 * voters.len() as f32 } else { 0.0 };
+    // Out of the way of the cards. All panels of a couch leave only a line for it, until they
+    // are done.
+    let picking = hud.phase.phase == Phase::CardPick;
+    let slim = picking && hud.couch();
+    let r = match (picking, slim) {
+        (_, true) => rect(1290.0, 120.0, 612.0, 92.0),
+        (true, _) => rect(1488.0, 128.0, 412.0, 168.0),
+        _ => rect(20.0, 424.0, 412.0, 168.0 + per_seat),
+    };
     let (x, y) = (r.position.x, r.position.y);
     pen.glass_rim(r, rgb(ORANGE), 5.0);
     // A wanted poster, nearly.
@@ -133,11 +142,17 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     }
     let title = format!("REMOVE {}?", v.target.name);
     pen.text_fit(&title, v2(x + 92.0, y + 34.0), 306.0, stencil(33.0, rgb(PAPER)).left());
-    let by = format!("{} has called a vote", v.by.name);
-    pen.text_fit(&by, v2(x + 92.0, y + 65.0), 306.0, body(21.0, rgb(PAPER_EDGE)).left());
+    if !slim {
+        let by = format!("{} has called a vote", v.by.name);
+        pen.text_fit(&by, v2(x + 92.0, y + 65.0), 306.0, body(21.0, rgb(PAPER_EDGE)).left());
+    }
 
     // One box per vote it takes.
-    let bar = rect(x + 20.0, y + 88.0, r.size.x - 40.0, 14.0);
+    let bar = if slim {
+        rect(x + 92.0, y + 60.0, 306.0, 14.0)
+    } else {
+        rect(x + 20.0, y + 88.0, r.size.x - 40.0, 14.0)
+    };
     let need = v.needed.max(1);
     let step = bar.size.x / need as f32;
     for i in 0..need {
@@ -152,7 +167,13 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
             VoteResult::Failed | VoteResult::TimedOut => ("MAY STAY", GOOD),
             _ => ("CALLED OFF", QUIET),
         };
-        pen.stamped(text, v2(r.center().x, mid + 6.0), 34.0, rgb(color), -0.05);
+        let at = if slim { v2(x + 508.0, y + 46.0) } else { v2(r.center().x, mid + 6.0) };
+        pen.stamped(text, at, if slim { 26.0 } else { 34.0 }, rgb(color), -0.05);
+        return;
+    }
+    let left = format!("{:.0} s", v.left.ceil());
+    if slim {
+        pen.text(&left, v2(r.end().x - 20.0, y + 46.0), stencil(26.0, rgb(PAPER)).right());
         return;
     }
     let mut answer = |kind, at: V2, said: Option<bool>| {
@@ -188,7 +209,6 @@ pub fn vote(pen: &mut Pen, s: &Shared, hud: &HudState) {
     } else if let Some(l) = voters.first() {
         answer(s.kind_of(l.slot), v2(x + 64.0, mid), v.said.get(&l.slot).copied());
     }
-    let left = format!("{:.0} s", v.left.ceil());
     pen.text(&left, v2(r.end().x - 20.0, mid), stencil(23.0, rgb(PAPER)).right());
     if v.no > 0 {
         let no = format!("{} against", v.no);
