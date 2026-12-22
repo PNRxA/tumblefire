@@ -69,7 +69,8 @@ fn unpack(text: &str, limit: usize) -> Result<MapDef, ShareError> {
     decode(&bytes).map_err(|_| ShareError::Damaged)
 }
 
-fn to_base64(bytes: &[u8]) -> String {
+/// Unpadded base64url.
+pub fn to_base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 4 / 3 + 3);
     for chunk in bytes.chunks(3) {
         let n = chunk.iter().fold(0u32, |n, &b| n << 8 | b as u32) << (8 * (3 - chunk.len()));
@@ -80,7 +81,7 @@ fn to_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     for chunk in text.as_bytes().chunks(4) {
         if chunk.len() == 1 {
@@ -88,7 +89,15 @@ fn from_base64(text: &str) -> Option<Vec<u8>> {
         }
         let mut n = 0u32;
         for c in chunk {
-            n = n << 6 | ALPHABET.iter().position(|a| a == c)? as u32;
+            let digit = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'-' => 62,
+                b'_' => 63,
+                _ => return None,
+            };
+            n = n << 6 | digit as u32;
         }
         n <<= 6 * (4 - chunk.len());
         out.extend(&n.to_be_bytes()[1..chunk.len()]);

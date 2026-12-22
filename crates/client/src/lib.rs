@@ -17,6 +17,8 @@ mod arena;
 mod args;
 mod audio;
 mod cues;
+#[allow(dead_code)]
+mod editor;
 #[cfg(test)]
 mod feel;
 mod fx;
