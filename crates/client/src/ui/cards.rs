@@ -259,22 +259,27 @@ pub fn tile(pen: &mut Pen, id: CardId, r: Rect2, owned: usize, hot: bool) {
     }
 
     let (top, bottom) = (y + icon + 10.0, r.end().y - 12.0);
-    let width = r.size.x - 66.0;
+    // Many effects share lines, so that they need not be tiny.
+    let columns = if def.lines.len() > 4 { 2 } else { 1 };
+    let across = (r.size.x - 34.0) / columns as f32;
+    let width = across - 32.0;
     let mut size = 25.0;
     let rows = loop {
         let style = body(size, Color::WHITE);
         let rows: Vec<_> =
             def.lines.iter().map(|&(t, good)| (pen.wrap(t, width, style), good)).collect();
-        let count: usize = rows.iter().map(|(l, _)| l.len()).sum();
-        if size <= 14.0 || count as f32 * size * 1.16 <= bottom - top {
+        let count = rows.iter().map(|(l, _)| l.len()).sum::<usize>().div_ceil(columns);
+        let whole = columns == 1 || rows.iter().all(|(l, _)| l.len() == 1);
+        if size <= 14.0 || whole && count as f32 * size * 1.16 <= bottom - top {
             break rows;
         }
         size -= 1.0;
     };
     let step = size * 1.16;
-    let count: usize = rows.iter().map(|(l, _)| l.len()).sum();
+    let count = rows.iter().map(|(l, _)| l.len()).sum::<usize>().div_ceil(columns);
     let mut at = (top + bottom - (count as f32 - 1.0) * step) / 2.0;
-    for (lines, good) in rows {
+    for (i, (lines, good)) in rows.into_iter().enumerate() {
+        let x = x + (i % columns) as f32 * across;
         let color = rgb(if good { 0x8fe57f } else { 0xff8f8f });
         let d = if good { -1.0 } else { 1.0 };
         let m = v2(x + 12.0, at);
@@ -282,6 +287,9 @@ pub fn tile(pen: &mut Pen, id: CardId, r: Rect2, owned: usize, hot: bool) {
         for line in lines {
             pen.text(&line, v2(x + 32.0, at), body(size, color).left());
             at += step;
+        }
+        if columns == 2 && i % 2 == 0 {
+            at -= step;
         }
     }
 }

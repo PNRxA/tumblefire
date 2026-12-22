@@ -427,9 +427,12 @@ fn column(pen: &mut Pen, s: &Shared, hud: &HudState, l: &Local, layout: &Layout,
         }
         return;
     }
-    let mid = area.center() + v2(0.0, 10.0);
     let Some((card, auto, age)) = picked else { return };
-    let k = ((area.size.x - 60.0) / cards::CARD.x).min(1.0);
+    // Between the name and the badge.
+    let (top, bottom) = (area.position.y + 80.0, area.end().y - 84.0);
+    let mid = v2(area.center().x, (top + bottom) / 2.0);
+    let size = v2(area.size.x - 60.0, bottom - top) / cards::CARD;
+    let k = size.x.min(size.y).min(1.0);
     pen.at(mid, 0.0, v2(k, k), |pen| {
         cards::flipping(pen, card, 1.0, 0.0, owned(card).saturating_sub(1));
     });
