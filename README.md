@@ -4,6 +4,8 @@
 jump and shoot each other off seesaws, rope bridges and windmills. Whoever loses a round picks an
 upgrade card, so the losers get steadily more ridiculous until somebody has won five rounds.
 
+- **Post no bills.** The world is concrete and everything that talks is a poster: torn paper, wet
+  paint, barrier tape, and hits so hard that the picture tears.
 - **Everything is physical.** Crates, barrels, boulders and bridges can be shot, shoved, dropped on
   people and blown up. Recoil moves you. So does everyone else.
 - **[100 cards](docs/cards.md)** that stack and combine: homing chewing gum, boomerang shotguns, a
@@ -29,6 +31,17 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
 |---|---|
 | ![A fight on Hot Crossing](docs/screenshots/hot-crossing.jpg) | ![Choosing a card](docs/screenshots/card-pick.jpg) |
 | ![Six blobs, many explosions](docs/screenshots/chaos.jpg) | ![The podium](docs/screenshots/match-end.jpg) |
+
+<details>
+<summary>More pictures</summary>
+
+| | |
+|---|---|
+| ![Four on one couch](docs/screenshots/couch.jpg) | ![A fight on the Proving Ground](docs/screenshots/proving-ground.jpg) |
+| ![The rules of a match](docs/screenshots/setup.jpg) | ![Dressing up](docs/screenshots/customise.jpg) |
+| ![The map workshop](docs/screenshots/workshop.jpg) | ![The codex](docs/screenshots/codex.jpg) |
+
+</details>
 
 ## Get it
 

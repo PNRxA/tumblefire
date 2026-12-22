@@ -5,19 +5,24 @@ use super::blob::{self, Pose, blob};
 use super::couch::badge;
 use super::extra::Extra;
 use super::grid::{Grid, Look, Spec};
+use super::icons::glyph;
 use super::kit::*;
-use super::pages::{PageNode, name_field, page, pedestal, sync_name, window};
+use super::pages::{PageNode, name_field, page, sync_name, window};
 use super::tabs::tabs;
 use super::{Action, Ctx, Shared};
-use crate::arena::brush::Brush;
+use crate::arena::brush::{Brush, clip, darker, dir};
 use crate::arena::flair;
 use crate::couch::SEATS;
 use crate::fx::particles::Particles;
 use crate::progress::goals::{Goal, Item, Slot};
+use crate::style::ink::{corners, dots, overspray, stripes};
+use crate::style::paper::scrap;
+use godot::builtin::ColorChannelOrder;
 use godot::classes::Control;
 use godot::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 use tumblefire_core::protocol::PlayerLook;
 
 const TITLES: [&str; 7] = {
@@ -52,9 +57,33 @@ pub fn shuffle(s: &mut Shared, seat: usize) {
 }
 
 pub fn lock(pen: &mut Pen, at: V2, s: f32, color: Color) {
-    pen.arc(at - v2(0.0, s * 0.2), s * 0.45, -3.2, 0.06, s * 0.2, color);
-    pen.round(rect(at.x - s * 0.7, at.y - s * 0.15, s * 1.4, s * 1.05), s * 0.25, color);
-    pen.circle(at + v2(0.0, s * 0.35), s * 0.2, rgb(INK));
+    glyph(pen, "lock", at + v2(0.0, s * 0.1), s, color, rgb(INK));
+}
+
+/// A blot of paint from the can, `r` in radius.
+fn blot(pen: &mut Pen, r: f32, color: Color, seed: u32) {
+    pen.cached(&("blot", color.to_u32(ColorChannelOrder::RGBA), r as i32), V2::ZERO, |b| {
+        overspray(b, V2::ZERO, r * 0.92, color, seed);
+        let edge = |grow: f32| -> Vec<V2> {
+            (0..40)
+                .map(|i| i as f32 * TAU / 40.0)
+                .map(|a| dir(a) * (r * (0.8 + 0.035 * (a * 3.0 + seed as f32).sin()) + grow))
+                .collect()
+        };
+        let runs = [(-0.42, 0.34), (0.08, 0.6), (0.46, 0.22)].map(|(x, long)| {
+            let long = long * (0.7 + 0.6 * hash(seed + (x * 100.0 + 50.0) as u32));
+            (v2(x * r, r * 0.5), v2(x * r, r * (0.72 + long)))
+        });
+        for (grow, c) in [(r * 0.1, rgb(INK)), (0.0, color)] {
+            b.star(V2::ZERO, &edge(grow), c, c);
+            runs.iter().for_each(|&(from, to)| b.line(from, to, r * 0.17 + grow * 2.0, c));
+        }
+        let half = r * 0.72;
+        dots(b, rect(-half, -half, half * 2.0, half * 2.0), r * 0.2, darker(color, 0.4), |x, y| {
+            let inside = v2(x - 0.5, y - 0.5).length() < 0.47;
+            if inside { x * 0.5 + y * 0.6 - 0.45 } else { 0.0 }
+        });
+    });
 }
 
 fn progress_bar(pen: &mut Pen, r: Rect2, share: f32, color: Color) {
@@ -82,9 +111,9 @@ pub fn sample(
     let bare = PlayerLook { hat: 0, ..look };
     match slot {
         Slot::Color => {
-            let color = blob::player_color(look);
-            pen.circle(V2::ZERO, r * 0.9, color.darkened(0.5));
-            pen.circle(V2::ZERO, r * 0.8, color);
+            pen.at(v2(0.0, -r * 0.2), 0.0, V2::ONE, |pen| {
+                blot(pen, r * 0.92, blob::player_color(look), n as u32 * 7 + 3);
+            });
         }
         Slot::Hat => blob(pen, v2(0.0, r * 0.42), r * 0.62, look, Pose::default()),
         Slot::Face => {
@@ -159,6 +188,7 @@ impl Stage {
             };
         let zoom = k * pen.scale();
         let (mut solid, mut glow) = (Brush::zoomed(zoom), Brush::zoomed(zoom));
+        self.particles.draw_behind(&mut solid);
         self.particles.draw(&mut solid, &mut glow);
         pen.at(V2::ZERO, 0.0, v2(k, k), |pen| {
             pen.mesh(&glow);
@@ -174,6 +204,41 @@ impl Stage {
     }
 }
 
+/// Where one stands in the mirror.
+const LEDGE: f32 = 462.0;
+
+/// The mirror is a poster of whoever looks into it.
+fn bill(pen: &mut Pen, all: Rect2, color: Color) {
+    let key = ("mirror", color.to_u32(ColorChannelOrder::RGBA));
+    pen.cached(&key, V2::ZERO, |b| {
+        scrap(b, all, 7.0, 21, rgb(PAPER));
+        let pic = all.grow(-16.0);
+        let low = mix(rgb(INK), color, 0.2);
+        scrap(b, pic, 6.0, 22, low);
+        let mid = v2(all.center().x, LEDGE - 150.0);
+        let frame = corners(pic.grow(-6.0));
+        for i in 0..18 {
+            let a = (i as f32 + 0.5) * TAU / 18.0;
+            let ray = [mid, mid + dir(a - 0.09) * 900.0, mid + dir(a + 0.09) * 900.0];
+            b.poly(&clip(&ray, &frame), mix(rgb(INK), color, 0.34));
+        }
+        dots(b, pic.grow(-10.0), 17.0, rgb(INK), |x, y| (x * 0.35 + y * 0.9 - 0.55).max(0.0) * 1.3);
+        // A crate to stand on
+        let (top, foot) = (LEDGE, pic.end().y - 4.0);
+        let crate_ = rect(56.0, top, all.size.x - 112.0, foot - top);
+        b.poly(&corners(crate_.grow(5.0)), rgb(INK));
+        b.poly(&corners(crate_), rgb(0x8a6238));
+        for i in 0..3 {
+            let y = top + (foot - top) * i as f32 / 3.0;
+            b.line(v2(56.0, y), v2(all.size.x - 56.0, y), 3.0, rgb(0x4a3019));
+        }
+        let lid = rect(44.0, top - 7.0, all.size.x - 88.0, 17.0);
+        b.poly(&corners(lid.grow(4.0)), rgb(INK));
+        b.poly(&corners(lid), rgb(YELLOW));
+        stripes(b, &corners(lid), 15.0, rgb(INK));
+    });
+}
+
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(90.0, 110.0, 1740.0, 880.0);
@@ -187,11 +252,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         let look = s.mirror();
         let all = Rect2::new(V2::ZERO, glass.size);
-        // A poster of whoever it is.
-        pen.fill(all, rgb(PAPER));
-        let photo = all.grow(-14.0);
-        let own = blob::player_color(look);
-        pen.portrait_plate(photo, mix(own, rgb(PANEL_HI), 0.55));
+        bill(pen, all, blob::player_color(look));
         let slot = open(&s);
         match slot {
             Slot::Trail | Slot::Pop => {
@@ -200,19 +261,27 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 pen.at(all.size / 2.0, 0.0, V2::ONE, |pen| stage.show(pen, look, slot, 95.0, true));
             }
             Slot::Pose => {
-                let ground = v2(235.0, 410.0);
-                pen.ellipse(ground + v2(0.0, 26.0), v2(180.0, 40.0), rgb(INK));
                 let pose = Pose { cheer: Some(time()), ..Default::default() };
-                blob(pen, ground - v2(0.0, 84.0), 84.0, look, pose);
+                blob(pen, v2(235.0, LEDGE - 100.0), 84.0, look, pose);
             }
-            _ => pedestal(pen, v2(235.0, 420.0), 125.0, look),
+            _ => {
+                let t = time() * 1.3;
+                let r = 125.0;
+                let pose = Pose {
+                    look: v2(t.sin() * 0.55, 0.1),
+                    squash: 1.0 + 0.03 * (t * 2.0).sin(),
+                    blink: (t * 0.24).fract() < 0.03,
+                    ..Default::default()
+                };
+                blob(pen, v2(235.0, LEDGE - r * 1.22), r, look, pose);
+            }
         }
         if let Some(item) = s.extra.trying {
             let text = format!("Trying on: {}", item.name());
             let style = stencil(26.0, rgb(INK));
             let w = pen.width(&text, style).min(400.0) + 40.0;
-            pen.note(rect(235.0 - w / 2.0, 488.0, w, 46.0), rgb(YELLOW));
-            pen.text_fit(&text, v2(235.0, 511.0), 400.0, style);
+            pen.note(rect(235.0 - w / 2.0, 488.0, w, 42.0), rgb(YELLOW));
+            pen.text_fit(&text, v2(235.0, 509.0), 400.0, style);
         }
         drop(s);
         stages.retain(|i, _| i.0 == slot);

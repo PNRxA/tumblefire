@@ -20,7 +20,7 @@
   <Category>GameServers:</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/PNRxA/tumblefire/main/unraid/tumblefire-server.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/PNRxA/tumblefire/main/godot/assets/brand/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/PNRxA/tumblefire/main/unraid/icon.png</Icon>
   <Config Name="Game port" Target="7777" Default="7777" Mode="tcp" Description="The port that players connect to. Change only this side; inside the container it is always 7777." Type="Port" Display="always" Required="true" Mask="false">7777</Config>
   <Config Name="Bots" Target="TUMBLEFIRE_BOT_FILL" Default="3" Mode="" Description="Bots top new rooms up to this many players: 0 (no bots) to 7." Type="Variable" Display="always" Required="true" Mask="false">3</Config>
   <Config Name="Points to win" Target="TUMBLEFIRE_POINTS_TO_WIN" Default="5" Mode="" Description="Round wins that win a match: 1 to 15. The host of a room can change it there." Type="Variable" Display="always" Required="true" Mask="false">5</Config>

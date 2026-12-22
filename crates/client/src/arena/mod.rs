@@ -10,6 +10,7 @@
 //! * [`theme`], [`backdrop`], [`terrain`], [`props`], [`blob`], [`bullets`], [`tags`], [`zone`] -
 //!   how each kind of thing looks.
 //! * [`elements`] - zones, portals, belts, crumbling platforms, and what cards leave about.
+//! * [`stencil`] - pictures written down as text, for the following and for icons.
 //! * [`hats`], [`faces`], [`flair`] - what people can choose from for their blobs.
 //! * [`hill`] - what the modes add: the hill, the bomb, lives, team colours.
 //! * [`picture`] - small pictures of maps, for menus.
@@ -33,6 +34,7 @@ mod props;
 mod reactions;
 mod signs;
 mod slab;
+pub mod stencil;
 pub mod tags;
 pub mod terrain;
 pub mod theme;

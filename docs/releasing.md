@@ -142,8 +142,9 @@ Good to know:
 - The Windows build links the C runtime statically; players need no Visual C++ runtime.
 - The Linux build runs on Ubuntu 22.04 for the sake of its older glibc.
 - Taking a run's archives from the command line: `gh run download <run id> --name <archive>`.
-- The icons and the splash come from `tools/brand/`: `node tools/brand/render.cjs` (needs
-  Playwright).
+- The icons, the splash and the picture of the Unraid template are painted by the game itself, in
+  `crates/client/src/ui/brand.rs`. `scripts/brand.sh` makes the files again (needs Python with
+  Pillow).
 
 ## Signing
 
