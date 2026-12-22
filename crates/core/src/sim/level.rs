@@ -1,5 +1,6 @@
 use super::*;
 use crate::protocol::Shape; // not rapier's trait of the same name
+use rand::RngExt;
 use std::sync::Arc;
 
 pub struct Prop {
@@ -7,13 +8,62 @@ pub struct Prop {
     pub def: Arc<PropDef>,
     /// `None` = indestructible.
     pub hp: Option<f32>,
+    /// Who last shot, pushed or blew it up, and when.
+    pub(super) touched_by: Option<(PlayerId, Tick)>,
+    /// Held by a joint, so it does not hurt what it bumps into (boulders and spinners do).
+    pub(super) jointed: bool,
+    /// Velocity (linear, angular) before the current physics step.
+    pub(super) vel: (Vec2, f32),
+    /// Tick from which the next impact may be reported.
+    pub(super) quiet_until: Tick,
+}
+
+/// Runtime-spawned props alive at once; the oldest makes room for the next.
+const MAX_EXTRA_PROPS: usize = 24;
+const RESUPPLY_TICKS: u32 = crate::ticks(4.0);
+/// How deep something may already be inside a one-way platform and still land on it.
+const ONE_WAY_SLOP: f32 = 0.12;
+
+/// (friction, restitution, extra damage taken per m/s of impact, impact speed it withstands)
+pub(super) fn material(m: Material) -> (f32, f32, f32, f32) {
+    match m {
+        Material::Wood => (0.6, 0.1, 2.0, 13.0),
+        Material::Metal => (0.45, 0.15, 1.0, 14.0),
+        Material::Stone => (0.7, 0.05, 1.0, 20.0),
+        Material::Glass => (0.3, 0.05, 20.0, 6.0),
+        Material::Ice => (0.02, 0.05, 6.0, 12.0),
+        Material::Rubber => (0.8, 0.8, 0.0, 99.0),
+    }
+}
+
+/// Lets blobs and props collide with one-way platforms only while they are above them.
+pub(super) struct OneWayHook;
+
+impl PhysicsHooks for OneWayHook {
+    fn filter_contact_pair(&self, ctx: &PairFilterContext) -> Option<SolverFlags> {
+        let is_platform = |c: ColliderHandle| {
+            ctx.colliders[c].collision_groups().memberships.contains(layer::ONE_WAY)
+        };
+        let (platform, other, other_body) = if is_platform(ctx.collider1) {
+            (ctx.collider1, ctx.collider2, ctx.rigid_body2)
+        } else {
+            (ctx.collider2, ctx.collider1, ctx.rigid_body1)
+        };
+        let body = &ctx.bodies[other_body?];
+        if !body.is_dynamic() || body.user_data & Tag::DROPPING != 0 {
+            return None;
+        }
+        let top = ctx.colliders[platform].compute_aabb().mins.y;
+        let bottom = ctx.colliders[other].compute_aabb().maxs.y;
+        (bottom <= top + ONE_WAY_SLOP).then_some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
 }
 
 impl Prop {
     pub(super) fn state(&self, id: PropId, world: &PhysicsWorld) -> PropState {
         let body = &world.bodies[self.body];
         let hp = match (self.hp, self.def.hp) {
-            (Some(hp), Some(max)) => hp / max,
+            (Some(hp), Some(max)) => (hp / max).clamp(0.0, 1.0),
             _ => 1.0,
         };
         PropState {
@@ -42,6 +92,8 @@ impl Sim {
         self.movers.clear();
         self.props.clear();
         self.bullets.clear();
+        self.explosions.clear();
+        self.closing = 0.0;
         for blob in self.blobs.values_mut() {
             blob.body = None;
         }
@@ -50,7 +102,6 @@ impl Sim {
 
         for (i, s) in def.statics.iter().enumerate() {
             let Some(shape) = collider(&s.shape) else { continue };
-            // TODO(sim): one_way needs a PhysicsHooks implementation.
             let (friction, restitution) = match s.surface {
                 Surface::Normal => (0.9, 0.0),
                 Surface::Ice => (0.02, 0.0),
@@ -63,7 +114,16 @@ impl Sim {
             let (pos, rot) = s.motion.map_or((s.pos, s.rot), |m| m.pose(s.pos, s.rot, 0.0));
             let (handle, _) = self.world.insert(
                 body.translation(pos.into()).rotation(rot).user_data(Tag::Static(i as u16).pack()),
-                shape.friction(friction).restitution(restitution).collision_groups(layer::solid()),
+                if s.one_way {
+                    shape
+                        .collision_groups(layer::one_way())
+                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
+                } else {
+                    shape.collision_groups(layer::solid())
+                }
+                .friction(friction)
+                .restitution(restitution)
+                .restitution_combine_rule(CoefficientCombineRule::Max),
             );
             if s.motion.is_some() {
                 self.movers.push((i, handle));
@@ -83,10 +143,23 @@ impl Sim {
                 BodyRef::Prop(i) => self.props.get(&i).map(|p| p.body),
             };
             let (Some(a), Some(b)) = (resolve(j.a), resolve(j.b)) else { continue };
+            for body in [j.a, j.b] {
+                if let BodyRef::Prop(i) = body
+                    && let Some(prop) = self.props.get_mut(&i)
+                {
+                    prop.jointed = true;
+                    if prop.def.kind != PropKind::Spinner {
+                        // Swings and bridges calm down again.
+                        let body = &mut self.world.bodies[prop.body];
+                        body.set_linear_damping(0.35);
+                        body.set_angular_damping(0.8);
+                    }
+                }
+            }
             let joint = self.make_joint(j, a, b);
             self.world.insert_impulse_joint(a, b, joint);
         }
-        // TODO(sim): bounce_pads and hazards.
+        self.hazards = def.hazards.iter().map(HazardRuntime::new).collect();
     }
 
     fn make_joint(&self, j: &JointDef, a: RigidBodyHandle, b: RigidBodyHandle) -> GenericJoint {
@@ -98,7 +171,7 @@ impl Sim {
                     hinge = hinge.limits([lo, hi]);
                 }
                 if let Some(m) = motor {
-                    hinge = hinge.motor_velocity(m.speed, 1.0).motor_max_force(m.max_torque);
+                    hinge = hinge.motor_velocity(m.speed, 12.0).motor_max_force(m.max_torque);
                 }
                 hinge.into()
             }
@@ -130,8 +203,17 @@ impl Sim {
         }
     }
 
-    /// Adds a prop while the level is running.
+    /// Adds a prop while the level is running, replacing the oldest such prop if there are many.
     pub fn spawn_prop(&mut self, def: PropDef) -> PropId {
+        let map_props = self.map.def.props.len();
+        let mut extra = self.props.keys().filter(|&&id| id as usize >= map_props);
+        if extra.clone().count() >= MAX_EXTRA_PROPS
+            && let Some(&oldest) = extra.next()
+        {
+            let pos = self.prop_pos(oldest).unwrap_or_default().into();
+            self.remove_prop(oldest);
+            self.events.push(GameEvent::PropDestroyed { id: oldest, pos, by: None });
+        }
         let id = self.next_prop;
         self.next_prop += 1;
         self.insert_prop(id, def.clone());
@@ -141,20 +223,65 @@ impl Sim {
 
     fn insert_prop(&mut self, id: PropId, def: PropDef) {
         let Some(shape) = collider(&def.shape) else { return };
+        let (friction, restitution, ..) = material(def.material);
         let (body, _) = self.world.insert(
             RigidBodyBuilder::dynamic()
                 .translation(def.pos.into())
                 .rotation(def.rot)
+                // Motors would have to fight it.
+                .angular_damping(if def.kind == PropKind::Spinner { 0.0 } else { 0.4 })
                 .user_data(Tag::Prop(id).pack()),
-            shape.density(def.density).friction(0.7).collision_groups(layer::solid()),
+            shape
+                .density(def.density)
+                .friction(friction)
+                .restitution(restitution)
+                .collision_groups(layer::solid())
+                .active_events(ActiveEvents::COLLISION_EVENTS),
         );
-        self.props.insert(id, Prop { body, hp: def.hp, def: Arc::new(def) });
+        let prop = Prop {
+            body,
+            hp: def.hp,
+            def: Arc::new(def),
+            touched_by: None,
+            jointed: false,
+            vel: (Vec2::ZERO, 0.0),
+            quiet_until: 0,
+        };
+        self.props.insert(id, prop);
+    }
+
+    pub fn prop_pos(&self, id: PropId) -> Option<Vec2> {
+        Some(self.world.bodies[self.props.get(&id)?.body].translation().into())
     }
 
     pub(super) fn remove_prop(&mut self, id: PropId) {
         if let Some(prop) = self.props.remove(&id) {
             self.world.remove_body(prop.body);
         }
+    }
+
+    /// Drops something from the sky now and then once much of what the map came with is gone, so
+    /// that long rounds do not run out of things to throw.
+    pub(super) fn resupply(&mut self) {
+        if !self.tick.is_multiple_of(RESUPPLY_TICKS) || self.map.def.spawns.is_empty() {
+            return;
+        }
+        let loose = |p: &&PropDef| p.hp.is_some() && p.kind != PropKind::Plank;
+        let wanted = self.map.def.props.iter().filter(loose).count() * 6 / 10;
+        let present = self.props.values().filter(|p| loose(&&*p.def)).count();
+        if present >= wanted {
+            return;
+        }
+        let i = self.rng.random_range(0..self.map.def.spawns.len());
+        let x = self.map.def.spawns[i].x + self.rng.random_range(-0.4..=0.4);
+        let at = Vec2 { x, y: -self.map.def.half_size.y - 1.5 };
+        let (kind, shape, hp) = match self.rng.random_range(0..10) {
+            0..6 => (PropKind::Crate, Shape::rect(1.0, 1.0), 110.0),
+            6..8 => (PropKind::Barrel, Shape::rect(0.8, 1.05), 140.0),
+            _ => (PropKind::ExplosiveBarrel, Shape::rect(0.8, 1.05), 40.0),
+        };
+        let tilt = self.rng.random_range(-0.5..=0.5);
+        self.spawn_prop(PropDef::new(kind, shape, at).density(0.7).hp(hp).rotated(tilt));
     }
 
     /// Props that fell out of the world are gone for good.

@@ -69,18 +69,21 @@ impl From<f32> for QAngle {
     }
 }
 
-/// Small length: centimetres, 0..=2.55 m.
+/// Small length in one byte: centimetres up to 1.5 m, decimetres from there to 12 m.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QLen(u8);
 
 impl QLen {
+    const FINE: u8 = 150;
     pub fn get(self) -> f32 {
-        self.0 as f32 / 100.0
+        let coarse = self.0.saturating_sub(Self::FINE) as f32 / 10.0;
+        self.0.min(Self::FINE) as f32 / 100.0 + coarse
     }
 }
 impl From<f32> for QLen {
     fn from(metres: f32) -> Self {
-        Self((metres * 100.0).round() as u8)
+        let steps = if metres <= 1.5 { metres * 100.0 } else { 150.0 + (metres - 1.5) * 10.0 };
+        Self(steps.round() as u8)
     }
 }
 
@@ -124,6 +127,11 @@ mod tests {
         assert_eq!(QVec::from(vec2(1e9, f32::NAN)).get().y, 0.0);
         assert!(QVec::from(vec2(1e9, 0.0)).get().x > 127.0);
         assert_eq!(QLen::from(-1.0).get(), 0.0);
+        assert_eq!(QLen::from(1e9).get(), 12.0);
+        for (len, error) in [(0.13, 0.001), (0.5, 0.001), (1.5, 0.001), (2.5, 0.001), (4.44, 0.051)]
+        {
+            assert!((QLen::from(len).get() - len).abs() < error);
+        }
         assert!(!QFrac::from(0.0001).is_zero());
         assert_eq!(QFrac::from(1.0).get(), 1.0);
         assert_eq!(QAngle::from(-1e-9).get(), 0.0);

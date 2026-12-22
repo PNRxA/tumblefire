@@ -167,6 +167,18 @@ pub enum GameEvent {
         pad: u8,
         id: Option<PlayerId>,
     },
+    /// A card-granted shield ([`StatusFlags::SHIELDED`]) absorbed a hit completely. When it only
+    /// absorbed part, this comes with a `Damaged` for the rest.
+    ShieldHit {
+        id: PlayerId,
+        pos: QVec,
+        broken: bool,
+    },
+    /// Survived a lethal hit thanks to a card.
+    Revived {
+        id: PlayerId,
+        pos: QVec,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

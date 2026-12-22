@@ -1,0 +1,878 @@
+//! One test per mechanic, plus the numbers that make up the feel of the base blob.
+
+use tumblefire_core::cards::{self, CardId};
+use tumblefire_core::math::vec2;
+use tumblefire_core::protocol::*;
+use tumblefire_core::sim::Sim;
+use tumblefire_core::stats::Stats;
+use tumblefire_core::{TICK_RATE, Vec2, ticks};
+
+/// Flat floor with its surface at y = 5 and nothing else.
+fn arena() -> MapDef {
+    MapDef {
+        name: "Test".into(),
+        half_size: vec2(16.0, 9.0),
+        kill_margin: 1.5,
+        statics: vec![StaticDef::block(0.0, 6.0, 32.0, 2.0)],
+        spawns: vec![vec2(0.0, 0.0)],
+        ..Default::default()
+    }
+}
+const FLOOR: f32 = 5.0;
+const STAND: f32 = FLOOR - 0.5;
+
+struct Test {
+    sim: Sim,
+    seq: u32,
+    events: Vec<GameEvent>,
+}
+
+impl Test {
+    fn new(map: MapDef, blobs: &[(Vec2, Stats)]) -> Self {
+        let mut sim = Sim::new(map, 3);
+        for (id, (pos, stats)) in blobs.iter().enumerate() {
+            sim.add_blob(id as u8, stats.clone());
+            sim.spawn_blob(id as u8, *pos, 0, SpawnKind::RoundStart);
+        }
+        let mut t = Self { sim, seq: 0, events: vec![] };
+        t.run(2);
+        t.events.clear();
+        t
+    }
+    fn plain(map: MapDef, blobs: &[Vec2]) -> Self {
+        let blobs: Vec<_> = blobs.iter().map(|&p| (p, Stats::default())).collect();
+        Self::new(map, &blobs)
+    }
+    fn run(&mut self, n: u32) {
+        for _ in 0..n {
+            self.sim.step();
+            self.events.extend(self.sim.drain_events());
+        }
+    }
+    fn input(&mut self, id: u8, axis: f32, aim: Vec2, buttons: Buttons) {
+        self.seq += 1;
+        self.sim.set_input(id, InputFrame::new(self.seq, axis, aim, buttons));
+    }
+    /// One press of a button, released right after.
+    fn tap(&mut self, id: u8, aim: Vec2, button: Buttons) {
+        self.input(id, 0.0, aim, button);
+        self.run(1);
+        self.input(id, 0.0, aim, Buttons::empty());
+    }
+    fn state(&self, id: u8) -> PlayerState {
+        self.sim.player_states().into_iter().find(|p| p.id == id).unwrap()
+    }
+    fn pos(&self, id: u8) -> Vec2 {
+        self.state(id).pos.get()
+    }
+    fn hp(&self, id: u8) -> f32 {
+        self.sim.blobs()[&id].hp()
+    }
+    fn count(&self, f: impl Fn(&GameEvent) -> bool) -> usize {
+        self.events.iter().filter(|e| f(e)).count()
+    }
+    fn damage(&self, id: u8, kind: DamageKind) -> u32 {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::Damaged { id: i, kind: k, amount, .. } if (*i, *k) == (id, kind) => {
+                    Some(*amount as u32)
+                }
+                _ => None,
+            })
+            .sum()
+    }
+}
+
+fn card(name: &str) -> CardId {
+    cards::CARDS.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no card {name}")).id
+}
+fn with(names: &[&str]) -> Stats {
+    Stats::from_cards(&names.iter().map(|n| card(n)).collect::<Vec<_>>())
+}
+fn edit(f: fn(&mut Stats)) -> Stats {
+    let mut s = Stats::default();
+    f(&mut s);
+    s.sanitize();
+    s
+}
+
+// ---------------------------------------------------------------- feel
+
+#[test]
+fn jump_height_and_air_time() {
+    let mut t = Test::plain(arena(), &[vec2(0.0, STAND)]);
+    t.tap(0, vec2(5.0, 0.0), Buttons::JUMP);
+    let (mut top, mut air) = (STAND, 0);
+    while !t.state(0).flags.contains(PlayerFlags::GROUNDED) || air < 5 {
+        top = top.min(t.pos(0).y);
+        air += 1;
+        t.run(1);
+    }
+    let height = STAND - top;
+    assert!((3.1..3.7).contains(&height), "jumped {height} m");
+    assert!((52..66).contains(&air), "{air} ticks in the air");
+}
+
+#[test]
+fn running_is_snappy() {
+    let mut t = Test::plain(arena(), &[vec2(-10.0, STAND)]);
+    t.input(0, 1.0, vec2(10.0, 0.0), Buttons::empty());
+    t.run(9);
+    assert!(t.state(0).vel.get().x > 8.0, "{:?}", t.state(0).vel.get());
+    t.run(30);
+    assert!((9.0..10.0).contains(&t.state(0).vel.get().x), "{:?}", t.state(0).vel.get());
+    t.input(0, 0.0, vec2(10.0, 0.0), Buttons::empty());
+    let x = t.pos(0).x;
+    t.run(20);
+    assert!(t.state(0).vel.get().x.abs() < 0.5 && t.pos(0).x - x < 1.2);
+}
+
+#[test]
+fn wall_jumps_climb_and_walls_slow_the_fall() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(4.0, 0.0, 1.0, 12.0));
+    let mut t = Test::plain(map, &[vec2(3.0, 0.0)]);
+    t.input(0, 1.0, vec2(5.0, 0.0), Buttons::empty());
+    t.run(25);
+    assert!(t.state(0).flags.contains(PlayerFlags::ON_WALL));
+    assert!(t.state(0).vel.get().y < 4.5, "slides slowly: {:?}", t.state(0).vel.get());
+    t.input(0, 1.0, vec2(5.0, 0.0), Buttons::JUMP);
+    t.run(2);
+    let vel = t.state(0).vel.get();
+    assert!(vel.x < -7.0 && vel.y < -11.0, "{vel:?}");
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Jumped { kind: JumpKind::Wall, .. })), 1);
+}
+
+#[test]
+fn bullets_cross_the_arena_in_about_a_second() {
+    let mut t = Test::plain(arena(), &[vec2(-14.0, STAND), vec2(14.0, STAND)]);
+    t.tap(0, vec2(14.0, STAND - 1.1), Buttons::FIRE);
+    let mut n = 0;
+    while t.damage(1, DamageKind::Bullet) == 0 {
+        t.run(1);
+        n += 1;
+        assert!(n < 100, "never arrived");
+    }
+    assert!((45..70).contains(&n), "{n} ticks");
+}
+
+#[test]
+fn four_hits_kill() {
+    let mut t = Test::plain(arena(), &[vec2(-3.0, STAND), vec2(0.0, STAND)]);
+    t.input(0, 0.0, vec2(0.0, STAND), Buttons::FIRE);
+    let mut n = 0;
+    while t.sim.blobs()[&1].alive() {
+        // Stand still, both of you.
+        let aim = t.pos(1);
+        t.input(0, 0.0, aim, Buttons::FIRE);
+        t.run(1);
+        n += 1;
+        assert!(n < 180);
+    }
+    assert_eq!(
+        t.count(|e| matches!(e, GameEvent::BulletHit { target: HitTarget::Player(1), .. })),
+        4
+    );
+    assert!(n < 100, "{n} ticks to kill");
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Died { id: 1, killer: Some(0), .. })), 1);
+}
+
+// ---------------------------------------------------------------- arena
+
+#[test]
+fn one_way_platforms() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(0.0, 2.5, 6.0, 0.3).one_way());
+    let mut t = Test::plain(map, &[vec2(0.0, STAND)]);
+    t.tap(0, vec2(5.0, 0.0), Buttons::JUMP);
+    t.run(70);
+    assert!((t.pos(0).y - 1.85).abs() < 0.1, "landed on it: {:?}", t.pos(0));
+    assert!(t.state(0).flags.contains(PlayerFlags::GROUNDED));
+    t.tap(0, vec2(5.0, 0.0), Buttons::DOWN);
+    t.run(50);
+    assert!((t.pos(0).y - STAND).abs() < 0.1, "dropped through: {:?}", t.pos(0));
+    // Bullets do not care about them.
+    t.tap(0, vec2(0.0, -5.0), Buttons::FIRE);
+    t.run(30);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::BulletHit { .. })), 0);
+}
+
+#[test]
+fn fast_landing_on_one_way_platform() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(0.0, 2.5, 6.0, 0.3).one_way());
+    let mut t = Test::plain(map, &[vec2(0.0, -20.0)]);
+    t.run(180);
+    assert!((t.pos(0).y - 1.85).abs() < 0.1, "{:?}", t.pos(0));
+}
+
+#[test]
+fn moving_platforms_carry() {
+    let mut map = arena();
+    let motion = MotionDef { offset: vec2(8.0, 0.0), period: 6.0, phase: 0.0, spin: 0.0 };
+    map.statics.push(StaticDef::block(-4.0, 2.0, 3.0, 0.4).one_way().moving(motion));
+    let mut t = Test::plain(map, &[vec2(-4.0, 1.2)]);
+    t.run(ticks(3.0));
+    let pos = t.pos(0);
+    assert!((pos.x - 4.0).abs() < 0.6 && pos.y < 1.5, "{pos:?}");
+}
+
+#[test]
+fn bounce_pads_launch() {
+    let mut map = arena();
+    map.bounce_pads.push(BouncePadDef {
+        pos: vec2(0.0, FLOOR - 0.14),
+        half: vec2(1.0, 0.14),
+        rot: 0.0,
+        launch: vec2(0.0, -20.0),
+    });
+    map.props.push(PropDef::new(PropKind::Crate, Shape::rect(0.8, 0.8), vec2(0.6, 0.0)));
+    let mut t = Test::plain(map, &[vec2(-0.5, 2.0)]);
+    let mut top = 9.0_f32;
+    for _ in 0..90 {
+        t.run(1);
+        top = top.min(t.pos(0).y);
+    }
+    assert!(top < -1.5, "{top}");
+    assert!(t.count(|e| matches!(e, GameEvent::BouncePadUsed { pad: 0, id: Some(0) })) >= 1);
+    assert!(t.count(|e| matches!(e, GameEvent::BouncePadUsed { pad: 0, id: None })) >= 1);
+    assert!(t.count(|e| matches!(e, GameEvent::BouncePadUsed { .. })) < 8);
+}
+
+fn hazard(kind: HazardKind, shape: Shape, pos: Vec2) -> HazardDef {
+    let (damage_per_second, knockback) = (60.0, 16.0);
+    HazardDef { kind, shape, pos, rot: 0.0, damage_per_second, knockback, motion: None }
+}
+
+#[test]
+fn lava_burns_and_throws_out() {
+    let mut map = arena();
+    map.hazards.push(hazard(HazardKind::Lava, Shape::rect(4.0, 1.0), vec2(0.0, 4.6)));
+    map.props.push(
+        PropDef::new(PropKind::Crate, Shape::rect(0.8, 0.8), vec2(1.2, 3.0)).density(0.7).hp(40.0),
+    );
+    let mut t = Test::plain(map, &[vec2(-1.0, 2.0)]);
+    t.run(20);
+    assert!(t.state(0).vel.get().y < -8.0, "{:?}", t.state(0));
+    assert!(t.state(0).status.contains(StatusFlags::BURNING));
+    t.run(200);
+    assert!(t.damage(0, DamageKind::Lava) >= 12 && t.damage(0, DamageKind::Fire) > 0);
+    assert!(t.sim.props().is_empty(), "the crate burnt up");
+}
+
+#[test]
+fn saws_and_spikes_hit_hard() {
+    for (kind, cause) in
+        [(HazardKind::Saw, DamageKind::Saw), (HazardKind::Spikes, DamageKind::Spikes)]
+    {
+        let mut map = arena();
+        map.hazards.push(hazard(kind, Shape::Ball { radius: 1.0 }, vec2(3.0, 4.2)));
+        let mut t = Test::plain(map, &[vec2(0.0, STAND)]);
+        t.input(0, 1.0, vec2(9.0, 0.0), Buttons::empty());
+        t.run(20);
+        assert_eq!(t.damage(0, cause), 30);
+        assert!(t.state(0).vel.get().x < 0.0, "thrown back");
+    }
+}
+
+#[test]
+fn barrels_explode_in_chains() {
+    let mut map = arena();
+    for i in 0..4 {
+        map.props.push(
+            PropDef::new(
+                PropKind::ExplosiveBarrel,
+                Shape::rect(0.8, 1.0),
+                vec2(i as f32 * 2.4, FLOOR - 0.51),
+            )
+            .hp(20.0),
+        );
+    }
+    let mut t = Test::plain(map, &[vec2(-6.0, STAND), vec2(8.6, STAND)]);
+    t.tap(0, vec2(0.0, STAND), Buttons::FIRE);
+    t.run(60);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Explosion { owner: Some(0), .. })), 4);
+    assert!(t.sim.props().is_empty());
+    assert!(t.damage(1, DamageKind::Explosion) > 20, "credited to the shooter");
+    let ticks: Vec<_> =
+        t.events.iter().filter(|e| matches!(e, GameEvent::Explosion { .. })).collect();
+    assert_eq!(ticks.len(), 4);
+}
+
+#[test]
+fn falling_props_crush() {
+    let mut map = arena();
+    map.props.push(
+        PropDef::new(PropKind::Boulder, Shape::Ball { radius: 0.8 }, vec2(0.0, -4.0)).density(1.5),
+    );
+    let mut t = Test::plain(map, &[vec2(0.1, STAND)]);
+    t.run(60);
+    let damage = t.damage(0, DamageKind::Crush);
+    assert!((30..=75).contains(&damage), "{damage}");
+    assert!(t.count(|e| matches!(e, GameEvent::PropImpact { .. })) >= 1);
+}
+
+#[test]
+fn pulsed_crates_hurt_and_credit() {
+    let mut map = arena();
+    map.props.push(
+        PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), vec2(-1.3, FLOOR - 0.51)).density(0.7),
+    );
+    let mut t = Test::plain(map, &[vec2(-2.5, STAND), vec2(1.2, STAND)]);
+    t.tap(0, vec2(5.0, STAND), Buttons::PULSE);
+    t.run(40);
+    assert!(t.damage(1, DamageKind::Crush) > 5, "{:?}", t.events);
+    let credited = |e: &GameEvent| {
+        matches!(e, GameEvent::Damaged { kind: DamageKind::Crush, source: Some(0), id: 1, .. })
+    };
+    assert!(t.count(credited) >= 1);
+}
+
+#[test]
+fn standing_next_to_props_is_harmless() {
+    let mut map = arena();
+    for i in 0..3 {
+        map.props.push(
+            PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), vec2(3.0, 4.4 - i as f32 * 1.02))
+                .density(0.7)
+                .hp(70.0),
+        );
+    }
+    let mut t = Test::plain(map, &[vec2(0.0, STAND)]);
+    t.input(0, 1.0, vec2(9.0, 0.0), Buttons::empty());
+    t.run(120);
+    assert_eq!(t.damage(0, DamageKind::Crush), 0);
+    assert!(t.pos(0).x > 3.5, "pushed the stack along: {:?}", t.pos(0));
+}
+
+#[test]
+fn glass_shatters_wood_does_not() {
+    let mut map = arena();
+    for (x, material) in [(-3.0, Material::Glass), (3.0, Material::Wood)] {
+        map.props.push(
+            PropDef::new(PropKind::Crate, Shape::rect(0.8, 0.8), vec2(x, 0.0))
+                .material(material)
+                .hp(30.0),
+        );
+    }
+    let mut t = Test::plain(map, &[]);
+    t.run(90);
+    assert_eq!(t.sim.props().keys().copied().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn seesaw_catapults() {
+    let mut map = arena();
+    map.props = vec![
+        PropDef::new(PropKind::Plank, Shape::rect(7.0, 0.35), vec2(0.0, 4.0)).density(0.8),
+        PropDef::new(PropKind::Boulder, Shape::Ball { radius: 0.75 }, vec2(2.6, -4.0)).density(2.2),
+    ];
+    map.joints = vec![JointDef {
+        a: BodyRef::World,
+        b: BodyRef::Prop(0),
+        anchor_a: vec2(0.0, 4.0),
+        anchor_b: vec2(0.0, 0.0),
+        kind: JointKind::Hinge { limits: Some((-0.32, 0.32)), motor: None },
+        collide: false,
+    }];
+    let mut t = Test::plain(map, &[vec2(-3.0, 3.0)]);
+    let mut top = 9.0_f32;
+    for _ in 0..150 {
+        t.run(1);
+        top = top.min(t.pos(0).y);
+    }
+    println!("catapulted to {top}");
+    assert!((-12.0..-2.0).contains(&top), "{top}");
+    assert_eq!(t.damage(0, DamageKind::Crush), 0, "a catapult is a ride, not a weapon");
+}
+
+#[test]
+fn joints_hold() {
+    let hinge = JointKind::Hinge { limits: None, motor: None };
+    let motor =
+        JointKind::Hinge { limits: None, motor: Some(MotorDef { speed: 2.0, max_torque: 500.0 }) };
+    let bar =
+        |x, y, rot| PropDef::new(PropKind::Spinner, Shape::rect(4.0, 0.4), vec2(x, y)).rotated(rot);
+    let joint = |a, b, anchor_a, anchor_b, kind| JointDef {
+        a,
+        b: BodyRef::Prop(b),
+        anchor_a,
+        anchor_b,
+        kind,
+        collide: false,
+    };
+    let mut map = arena();
+    map.props = vec![
+        bar(-6.0, 0.0, 0.0),
+        bar(-6.0, 0.0, 1.5),
+        PropDef::new(PropKind::Boulder, Shape::Ball { radius: 0.6 }, vec2(5.0, -4.0)),
+        bar(9.0, 0.0, 0.0),
+    ];
+    map.joints = vec![
+        joint(BodyRef::World, 0, vec2(-6.0, 0.0), Vec2::ZERO, motor),
+        joint(BodyRef::Prop(0), 1, Vec2::ZERO, Vec2::ZERO, JointKind::Weld),
+        joint(BodyRef::World, 2, vec2(2.0, -4.0), Vec2::ZERO, JointKind::Rope { length: 3.0 }),
+        joint(BodyRef::World, 3, vec2(9.0, -0.15), vec2(0.0, -0.15), hinge),
+    ];
+    let mut t = Test::plain(map, &[]);
+    t.run(118);
+    let s = t.sim.prop_states();
+    let turned = s[0].rot.get();
+    assert!((turned - 4.0).abs() < 0.4, "2 rad/s for 2 s: {turned}");
+    let between = (s[1].rot.get() - s[0].rot.get()).rem_euclid(std::f32::consts::TAU);
+    assert!((between - 1.5).abs() < 0.05, "weld keeps its angle: {between}");
+    assert!(s[0].pos.get().distance(vec2(-6.0, 0.0)) < 0.05);
+    assert!(s[2].pos.get().distance(vec2(2.0, -4.0)) < 3.1);
+    assert!(s[3].pos.get().distance(vec2(9.0, 0.0)) < 0.1);
+}
+
+#[test]
+fn sudden_death_ends_it() {
+    let mut t = Test::plain(arena(), &[vec2(-12.0, STAND), vec2(0.0, STAND)]);
+    t.sim.set_closing(0.4);
+    t.run(60);
+    let first = t.damage(0, DamageKind::SuddenDeath);
+    t.run(60);
+    let second = t.damage(0, DamageKind::SuddenDeath) - first;
+    assert!(first > 5 && second > first * 2, "{first} then {second}");
+    assert_eq!(t.damage(1, DamageKind::SuddenDeath), 0);
+    t.sim.set_closing(1.0);
+    t.run(ticks(12.0));
+    assert!(t.sim.blobs().values().all(|b| !b.alive()));
+    t.sim.set_closing(0.0);
+    assert_eq!(t.sim.closing(), 0.0);
+}
+
+#[test]
+fn ring_out_credits_the_last_attacker() {
+    let mut map = arena();
+    map.statics = vec![StaticDef::block(0.0, 6.0, 8.0, 2.0)];
+    let mut t = Test::plain(map, &[vec2(2.2, STAND), vec2(3.4, STAND)]);
+    t.tap(0, vec2(9.0, STAND), Buttons::PULSE);
+    t.run(120);
+    let died = |e: &GameEvent| {
+        matches!(e, GameEvent::Died { id: 1, killer: Some(0), cause: DamageKind::RingOut, .. })
+    };
+    assert_eq!(t.count(died), 1);
+}
+
+#[test]
+fn lost_props_are_replaced() {
+    let mut map = tumblefire_core::maps::all().remove(0);
+    map.hazards.clear();
+    let mut t = Test::plain(map, &[]);
+    let had = t.sim.props().len();
+    for id in 1..had as u16 {
+        t.sim.damage_prop(id, 1e6, None);
+    }
+    t.run(ticks(40.0));
+    assert!(t.sim.props().len() > had / 2 && t.sim.props().len() <= had);
+    assert!(t.count(|e| matches!(e, GameEvent::PropSpawned { .. })) >= 3);
+}
+
+// ---------------------------------------------------------------- pulse
+
+#[test]
+fn pulse_turns_bullets_around() {
+    let mut t = Test::plain(arena(), &[vec2(-5.0, STAND), vec2(3.0, STAND)]);
+    t.tap(0, vec2(3.0, STAND - 0.1), Buttons::FIRE);
+    t.run(11);
+    t.tap(1, vec2(-5.0, STAND), Buttons::PULSE);
+    t.run(60);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::BulletDeflected { by: 1, .. })), 1);
+    assert_eq!(t.damage(1, DamageKind::Bullet), 0);
+    assert_eq!(t.damage(0, DamageKind::Bullet), 25);
+}
+
+#[test]
+fn pulse_cards() {
+    let at = [vec2(0.0, STAND), vec2(1.8, STAND)];
+    let pulse = |names: &[&str]| {
+        let mut t = Test::new(arena(), &[(at[0], with(names)), (at[1], Stats::default())]);
+        t.tap(0, vec2(9.0, STAND), Buttons::PULSE);
+        t.run(3);
+        t
+    };
+    assert!(pulse(&[]).state(1).vel.get().x > 5.0);
+    let pull = pulse(&["Undertow"]);
+    assert!(pull.state(1).vel.get().x < -5.0);
+    assert_eq!(pull.damage(1, DamageKind::Pulse), 25);
+    assert_eq!(pulse(&["Backhand"]).damage(1, DamageKind::Pulse), 20);
+    assert!(pulse(&["Exhaust Pipe"]).state(0).vel.get().x > 10.0);
+    let crated = pulse(&["Special Delivery"]);
+    assert_eq!(crated.count(|e| matches!(e, GameEvent::PropSpawned { .. })), 1);
+}
+
+#[test]
+fn spawned_crates_are_limited() {
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), Stats::default())]);
+    for i in 0..60 {
+        let at = vec2(i as f32 * 0.4 - 12.0, 0.0);
+        t.sim.spawn_prop(PropDef::new(PropKind::Crate, Shape::rect(0.3, 0.3), at));
+        t.run(1);
+    }
+    assert!(t.sim.props().len() <= 24);
+}
+
+// ---------------------------------------------------------------- bullets
+
+/// Fires once at a target 5 m away and lets everything play out.
+fn duel(shooter: Stats, victim: Stats) -> Test {
+    let mut t = Test::new(arena(), &[(vec2(-2.5, STAND), shooter), (vec2(2.5, STAND), victim)]);
+    t.tap(0, vec2(2.5, STAND - 0.05), Buttons::FIRE);
+    t.run(25);
+    t
+}
+
+#[test]
+fn recoil_moves_the_shooter() {
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Kickback", "Kickback"]))]);
+    t.tap(0, vec2(0.0, 9.0), Buttons::FIRE);
+    t.run(12);
+    assert!(STAND - t.pos(0).y > 1.0, "{:?}", t.pos(0));
+}
+
+#[test]
+fn bounces_and_cranky_ricochet() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(6.0, 0.0, 1.0, 12.0));
+    let shooter = with(&["Cranky Ricochet"]);
+    let base = shooter.damage;
+    let mut t = Test::new(map, &[(vec2(0.0, 0.0), shooter), (vec2(-4.0, STAND), Stats::default())]);
+    t.sim.set_frozen(1, true);
+    t.tap(0, vec2(9.0, 0.0), Buttons::FIRE);
+    t.run(60);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::BulletBounced { .. })), 1);
+    // Back at the shooter, who falls below its path, or into the far void.
+    assert!(base < 25.0);
+
+    // Straight down from above: bounces off the floor and up into the victim hovering there.
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Rubber Rounds"]))]);
+    t.tap(0, vec2(4.0, FLOOR), Buttons::FIRE);
+    t.run(20);
+    let bounce = t.events.iter().find_map(|e| match e {
+        GameEvent::BulletBounced { normal, .. } => Some(normal.dir()),
+        _ => None,
+    });
+    assert!(bounce.unwrap().y < -0.99, "floor normal points up: {bounce:?}");
+    assert!(t.sim.bullets().values().all(|b| b.vel.y < 0.0));
+}
+
+#[test]
+fn piercing_hits_everyone_in_line() {
+    for (names, hit) in [(&["Skewer"][..], true), (&[], false)] {
+        let stats = with(names);
+        let plain = Stats::default;
+        let at = |x| vec2(x, STAND);
+        let mut t =
+            Test::new(arena(), &[(at(-4.0), stats), (at(0.0), plain()), (at(1.5), plain())]);
+        t.tap(0, vec2(1.0, STAND), Buttons::FIRE);
+        t.run(30);
+        assert!(t.damage(1, DamageKind::Bullet) > 0);
+        assert_eq!(t.damage(2, DamageKind::Bullet) > 0, hit);
+    }
+}
+
+#[test]
+fn status_effects() {
+    let d = duel(with(&["Swamp Water"]), Stats::default());
+    assert!(d.state(1).status.contains(StatusFlags::POISONED));
+    let mut d = d;
+    d.run(300);
+    let (direct, poison) = (d.damage(1, DamageKind::Bullet), d.damage(1, DamageKind::Poison));
+    // Poison arrives in rounded-up chunks.
+    assert!(direct == 20 && (14..=26).contains(&poison), "{direct} + {poison}");
+    assert!((d.hp(1) - 66.0).abs() < 1.0, "{}", d.hp(1));
+
+    let d = duel(with(&["Hot Sauce"]), Stats::default());
+    assert!(d.state(1).status.contains(StatusFlags::BURNING));
+
+    let mut d = duel(with(&["Brain Freeze"]), Stats::default());
+    assert!(d.state(1).status.contains(StatusFlags::SLOWED));
+    d.input(1, 1.0, vec2(9.0, 0.0), Buttons::empty());
+    d.run(35);
+    assert!(d.state(1).vel.get().x < 7.0);
+
+    let mut t = Test::new(
+        arena(),
+        &[(vec2(-1.5, STAND), with(&["Doorknob Zap"])), (vec2(1.5, STAND), Stats::default())],
+    );
+    t.tap(0, vec2(1.5, STAND), Buttons::FIRE);
+    t.run(6);
+    assert!(t.state(1).status.contains(StatusFlags::STUNNED));
+    t.tap(1, vec2(0.0, 0.0), Buttons::JUMP);
+    t.run(3);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Jumped { .. })), 0);
+    t.run(60);
+    assert!(!t.state(1).status.contains(StatusFlags::STUNNED));
+}
+
+#[test]
+fn explosive_bullets_splash_and_rocket_jump() {
+    let mut t = Test::new(
+        arena(),
+        &[(vec2(-3.0, STAND), with(&["Popcorn"])), (vec2(2.5, STAND), Stats::default())],
+    );
+    // At the floor just before the target.
+    t.tap(0, vec2(3.0, FLOOR), Buttons::FIRE);
+    t.run(30);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Explosion { .. })), 1);
+    assert!(t.damage(1, DamageKind::Explosion) > 5);
+
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Popcorn", "Shove Off"]))]);
+    t.tap(0, vec2(0.0, 9.0), Buttons::FIRE);
+    t.run(12);
+    assert!(STAND - t.pos(0).y > 1.0, "{:?}", t.pos(0));
+    assert!(t.hp(0) > 80.0, "own blasts hurt less: {}", t.hp(0));
+}
+
+#[test]
+fn gum_sticks_then_explodes() {
+    let mut t = Test::new(
+        arena(),
+        &[(vec2(-2.5, STAND), with(&["Chewed Gum"])), (vec2(2.5, STAND), Stats::default())],
+    );
+    t.tap(0, vec2(2.5, STAND), Buttons::FIRE);
+    t.run(20);
+    assert_eq!(t.sim.bullets().len(), 1);
+    assert_eq!(t.hp(1), 100.0);
+    // It rides along.
+    t.input(1, 1.0, vec2(9.0, 0.0), Buttons::empty());
+    t.run(20);
+    let bullet = t.sim.bullets().values().next().unwrap().pos;
+    assert!(bullet.distance(t.pos(1)) < 0.8);
+    t.run(40);
+    assert!(t.sim.bullets().is_empty());
+    assert!(t.damage(1, DamageKind::Explosion) > 20);
+}
+
+#[test]
+fn splitting_homing_boomerang() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(6.0, 0.0, 1.0, 12.0));
+    let mut t = Test::new(map, &[(vec2(-4.0, STAND), with(&["Mitosis"]))]);
+    t.tap(0, vec2(6.0, 2.0), Buttons::FIRE);
+    t.run(24);
+    assert_eq!(t.sim.bullets().len(), 3);
+    assert!(t.sim.bullets().values().all(|b| b.vel.x < 5.0));
+
+    // Aimed well above the target.
+    for (names, hits) in [(&[][..], false), (&["Nosy Bullets", "Nosy Bullets"], true)] {
+        let blobs = [(vec2(-7.0, STAND), with(names)), (vec2(7.0, STAND), Stats::default())];
+        let mut t = Test::new(arena(), &blobs);
+        t.tap(0, vec2(7.0, -1.0), Buttons::FIRE);
+        t.run(90);
+        assert_eq!(t.damage(1, DamageKind::Bullet) > 0, hits);
+    }
+
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Homesick"]))]);
+    t.tap(0, vec2(9.0, 0.0), Buttons::FIRE);
+    t.run(30);
+    let out = t.sim.bullets().values().next().unwrap().pos;
+    assert!(out.distance(t.pos(0)) > 8.0);
+    t.run(80);
+    assert!(t.sim.bullets().is_empty(), "caught");
+    assert_eq!(t.hp(0), 100.0);
+}
+
+#[test]
+fn distance_last_shot_and_burst() {
+    let near = duel(with(&["Long Haul"]), Stats::default()).damage(1, DamageKind::Bullet);
+    let mut t = Test::new(
+        arena(),
+        &[(vec2(-13.0, STAND), with(&["Long Haul"])), (vec2(9.0, STAND), Stats::default())],
+    );
+    t.tap(0, vec2(9.0, STAND - 0.7), Buttons::FIRE);
+    t.run(80);
+    let far = t.damage(1, DamageKind::Bullet);
+    assert!(near >= 20 && far > near * 3 / 2, "{near} near, {far} far");
+
+    let last = duel(edit(|s| (s.magazine, s.last_shot) = (1, 2.5)), Stats::default());
+    assert_eq!(last.damage(1, DamageKind::Bullet), 63);
+
+    let burst = duel(with(&["Hiccups"]), Stats::default());
+    assert_eq!(burst.count(|e| matches!(e, GameEvent::ShotFired { .. })), 3);
+    assert_eq!(burst.state(0).ammo, 5);
+}
+
+#[test]
+fn bullets_do_not_reach_through_walls() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(0.7, 0.0, 0.3, 12.0));
+    let mut t = Test::plain(map, &[vec2(0.0, STAND), vec2(1.5, STAND)]);
+    t.tap(0, vec2(5.0, STAND), Buttons::FIRE);
+    t.run(20);
+    assert_eq!(t.damage(1, DamageKind::Bullet), 0);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::BulletHit { target: HitTarget::World, .. })), 1);
+}
+
+// ---------------------------------------------------------------- body cards
+
+#[test]
+fn lifesteal_thorns_armor_shield() {
+    let mut t = Test::new(
+        arena(),
+        &[
+            (vec2(-2.5, STAND), with(&["Mosquito Mode"])),
+            (vec2(2.5, STAND), with(&["Hedgehog Hug"])),
+        ],
+    );
+    t.sim.damage_blob(0, 50.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    let before = t.hp(0);
+    t.tap(0, vec2(2.5, STAND), Buttons::FIRE);
+    t.run(40);
+    // 30% of 25 back, 35% of 25 reflected.
+    assert!((t.hp(0) - (before + 7.5 - 8.75)).abs() < 0.1, "{} -> {}", before, t.hp(0));
+    assert!(t.count(|e| matches!(e, GameEvent::Healed { id: 0, .. })) >= 1);
+
+    assert_eq!(duel(Stats::default(), with(&["Bubble Wrap"])).damage(1, DamageKind::Bullet), 20);
+
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Do Not Disturb"]))]);
+    t.tap(0, vec2(0.0, -9.0), Buttons::FIRE);
+    t.tap(0, vec2(0.0, -9.0), Buttons::RELOAD);
+    assert!(t.state(0).status.contains(StatusFlags::SHIELDED));
+    t.sim.damage_blob(0, 45.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    t.run(1);
+    assert_eq!(t.hp(0), 90.0);
+    assert!(!t.state(0).status.contains(StatusFlags::SHIELDED));
+    assert_eq!(t.count(|e| matches!(e, GameEvent::ShieldHit { broken: true, .. })), 1);
+}
+
+#[test]
+fn regeneration_waits_for_peace() {
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Scab Factory"]))]);
+    t.sim.damage_blob(0, 50.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    t.run(ticks(2.9));
+    assert_eq!(t.hp(0), 50.0);
+    t.run(ticks(4.0));
+    assert!((70.0..80.0).contains(&t.hp(0)), "{}", t.hp(0));
+}
+
+#[test]
+fn dying_well() {
+    // Spare Self.
+    let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Spare Self"]))]);
+    t.sim.damage_blob(0, 500.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    t.run(ticks(1.1));
+    assert!(t.sim.blobs()[&0].alive() && t.hp(0) < 40.0);
+    assert_eq!(t.count(|e| matches!(e, GameEvent::Revived { id: 0, .. })), 1);
+    t.sim.damage_blob(0, 500.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    assert!(!t.sim.blobs()[&0].alive());
+
+    // Parting Gift, taking the killer along; kills reward the killer first.
+    let mut t = Test::new(
+        arena(),
+        &[
+            (vec2(0.0, STAND), with(&["Snack Break", "Victory Lap"])),
+            (vec2(1.5, STAND), with(&["Parting Gift"])),
+        ],
+    );
+    t.sim.damage_blob(0, 80.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
+    t.sim.damage_blob(1, 500.0, Some(0), DamageKind::Bullet, vec2(1.0, 0.0));
+    assert!((t.hp(0) - 60.0).abs() < 0.1);
+    t.run(5);
+    assert!(t.state(0).status.contains(StatusFlags::ENRAGED));
+    t.run(20);
+    let blast = |e: &GameEvent| {
+        matches!(e, GameEvent::Damaged { id: 0, source: Some(1), kind: DamageKind::Explosion, .. })
+    };
+    assert_eq!(t.count(blast), 1);
+}
+
+#[test]
+fn slam_and_glide() {
+    let mut t = Test::new(
+        arena(),
+        &[(vec2(0.0, -2.0), with(&["Meteor Habit"])), (vec2(1.8, STAND), Stats::default())],
+    );
+    t.input(0, 0.0, vec2(5.0, 0.0), Buttons::DOWN);
+    t.run(60);
+    assert!(t.damage(1, DamageKind::Explosion) > 15);
+    assert_eq!(t.damage(0, DamageKind::Explosion), 0);
+
+    let mut t = Test::new(arena(), &[(vec2(0.0, -6.0), with(&["Dandelion"]))]);
+    t.input(0, 0.0, vec2(5.0, 0.0), Buttons::JUMP);
+    t.run(80);
+    assert!(t.state(0).vel.get().y < 4.0);
+    assert!(t.state(0).status.contains(StatusFlags::LOW_GRAVITY));
+}
+
+#[test]
+fn weight_matters() {
+    let light = duel(Stats::default(), Stats::default()).pos(1).x;
+    let heavy = duel(Stats::default(), with(&["Anvil Genes", "Anvil Genes"])).pos(1).x;
+    assert!(light - 2.5 > 0.2 && heavy - 2.5 < (light - 2.5) * 0.6, "{light} {heavy}");
+}
+
+// ---------------------------------------------------------------- robustness
+
+#[test]
+fn same_seed_same_game() {
+    let play = || {
+        let map = tumblefire_core::maps::all().remove(4);
+        let spawns = map.spawns.clone();
+        let mut sim = Sim::new(map, 11);
+        for id in 0..4_u8 {
+            sim.add_blob(id, with(&["Gravel Mouth", "Mitosis", "Popcorn"]));
+            sim.spawn_blob(id, spawns[id as usize], 0, SpawnKind::RoundStart);
+        }
+        let mut log = vec![];
+        for tick in 1..400_u32 {
+            for id in 0..4_u8 {
+                let aim = Vec2::from_angle(tick as f32 * 0.1 + id as f32) * 8.0;
+                sim.set_input(id, InputFrame::new(tick, 0.5, aim, Buttons::FIRE));
+            }
+            sim.step();
+            log.extend(sim.drain_events());
+        }
+        (log, sim.player_states(), sim.prop_states())
+    };
+    assert!(play() == play());
+}
+
+/// Everybody with one maxed-out copy of a different quarter of the catalogue, then with all of
+/// it: nothing panics, and every state still encodes to something sane.
+#[test]
+fn absurd_builds_survive() {
+    let all: Vec<CardId> =
+        cards::CARDS.iter().flat_map(|c| vec![c.id; c.max_stacks as usize]).collect();
+    for everything in [false, true] {
+        let maps = tumblefire_core::maps::all();
+        for map in maps.into_iter().step_by(3) {
+            let spawns = map.spawns.clone();
+            let mut sim = Sim::new(map, 5);
+            for id in 0..8_u8 {
+                let own = all.iter().skip(id as usize).step_by(8).copied().collect::<Vec<_>>();
+                let owned = if everything { &all } else { &own };
+                sim.add_blob(id, Stats::from_cards(owned));
+                sim.spawn_blob(id, spawns[id as usize], 0, SpawnKind::RoundStart);
+            }
+            for tick in 1..=8 * TICK_RATE {
+                for id in 0..8_u8 {
+                    let buttons = Buttons::from_bits_truncate((tick / 7 + id as u32 * 3) as u8)
+                        | Buttons::FIRE;
+                    let target = sim.blob_pos((id + 1) % 8).unwrap();
+                    let axis = (target.x - sim.blob_pos(id).unwrap().x).clamp(-1.0, 1.0);
+                    sim.set_input(id, InputFrame::new(tick, axis, target, buttons));
+                    if !sim.blobs()[&id].alive() {
+                        sim.spawn_blob(id, spawns[id as usize], 0, SpawnKind::Respawn);
+                    }
+                }
+                sim.step();
+                assert!(sim.bullets().len() <= 120);
+                for p in sim.player_states() {
+                    assert!(p.pos.get().length() < 60.0 && p.vel.get().length() < 60.0, "{p:?}");
+                    assert!(!p.alive() || (p.hp > 0 && p.hp <= p.max_hp), "{p:?}");
+                }
+                for b in sim.bullets().values() {
+                    assert!(b.pos.x.is_finite() && b.vel.length() < 200.0);
+                }
+                for e in sim.drain_events() {
+                    let bytes = encode(&e);
+                    assert!(decode::<GameEvent>(&bytes).unwrap() == e);
+                }
+            }
+        }
+    }
+}
