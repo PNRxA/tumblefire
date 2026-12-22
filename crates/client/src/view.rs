@@ -123,6 +123,9 @@ pub struct Frame {
     pub players: Vec<PlayerView>,
     pub bullets: Vec<BulletView>,
     pub props: Vec<PropView>,
+    pub gadgets: Vec<GadgetState>,
+    /// Platforms that are about to fall, or gone.
+    pub crumbles: Vec<CrumbleState>,
 }
 
 #[derive(Clone)]
@@ -204,18 +207,24 @@ impl View {
     pub fn push_events(&mut self, batch: EventBatch) {
         let tick = batch.tick;
         for event in &batch.events {
-            let (bullet, pos, last) = match *event {
+            let mut add = |bullet, pos: QVec, last| {
+                self.waypoints.push_back(Waypoint { bullet, tick, pos: pos.get(), last });
+            };
+            match *event {
                 GameEvent::ShotFired { id, .. } => {
                     self.shots.push_back((id, tick));
-                    continue;
                 }
                 GameEvent::BulletBounced { bullet, pos, .. }
-                | GameEvent::BulletDeflected { bullet, pos, .. } => (bullet, pos, false),
-                GameEvent::BulletHit { bullet, pos, consumed, .. } => (bullet, pos, consumed),
-                GameEvent::BulletExpired { bullet, pos } => (bullet, pos, true),
-                _ => continue,
-            };
-            self.waypoints.push_back(Waypoint { bullet, tick, pos: pos.get(), last });
+                | GameEvent::BulletDeflected { bullet, pos, .. } => add(bullet, pos, false),
+                GameEvent::BulletHit { bullet, pos, consumed, .. } => add(bullet, pos, consumed),
+                GameEvent::BulletExpired { bullet, pos } => add(bullet, pos, true),
+                // Glides up to the one point and carries on from the other.
+                GameEvent::BulletTeleported { bullet, from, to } => {
+                    add(bullet, from, false);
+                    add(bullet, to, false);
+                }
+                _ => {}
+            }
         }
         self.upcoming.push_back(batch);
     }
@@ -409,6 +418,8 @@ impl View {
             players: players.collect(),
             bullets: self.bullets(a, b),
             props: props.collect(),
+            gadgets: a.gadgets.clone(),
+            crumbles: a.crumbles.clone(),
         }
     }
 

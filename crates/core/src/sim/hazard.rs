@@ -329,6 +329,7 @@ impl Sim {
                 if launch(&mut self.world, body) {
                     blob.launched();
                     self.events.push(GameEvent::BouncePadUsed { pad, id: Some(*id) });
+                    self.treat(*id);
                 }
             }
             for prop in self.props.values().filter(|p| !p.jointed) {

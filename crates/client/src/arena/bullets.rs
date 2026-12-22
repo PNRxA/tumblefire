@@ -15,6 +15,9 @@ const TRAIL_SECONDS: f32 = 0.13;
 pub fn kind_color(kind: BulletFlags, owner: Color) -> Color {
     let special = [
         (BulletFlags::STICKY, 0xff8fd0),
+        (BulletFlags::WELL, 0xa36bff),
+        (BulletFlags::SWAP, 0x35e0c8),
+        (BulletFlags::TETHER, 0xff7f9f),
         (BulletFlags::SHOCK, 0xfff04a),
         (BulletFlags::EXPLOSIVE, 0xff7a2e),
         (BulletFlags::FIRE, FIRE),
@@ -22,6 +25,9 @@ pub fn kind_color(kind: BulletFlags, owner: Color) -> Color {
         (BulletFlags::ICE, ICE),
         (BulletFlags::LEECH, 0xff4568),
         (BulletFlags::HOMING, 0xff7bf0),
+        (BulletFlags::GHOST, 0xdfe6ff),
+        (BulletFlags::FUSE, 0xffb03a),
+        (BulletFlags::SWELLING, 0xff8a8a),
         (BulletFlags::SPLITTING, 0xffe25e),
         (BulletFlags::PIERCING, 0xb9f3ff),
     ];
@@ -80,8 +86,9 @@ impl Bullets {
                 width: 0.0,
                 seen: now,
             });
-            // Ids are reused eventually.
-            if trail.points.back().is_some_and(|p| p.0.distance_to(pos) > 300.0) {
+            // Ids are reused eventually. No trail through portals, either.
+            let far = (px(b.vel).length() * dt * 2.5).max(120.0);
+            if trail.points.back().is_some_and(|p| p.0.distance_to(pos) > far) {
                 trail.points.clear();
             }
             trail.points.push_back((pos, now));
@@ -181,6 +188,56 @@ fn body(
         b.line(xf.p(v2(-r, 0.0)), fuse, 3.5, rgb(0xe8d9b0));
         glow.glow(fuse, r * 2.2, fade(rgb(0xffe27a), 0.5 + 0.5 * blink));
         b.circle(fuse, 3.0, Color::WHITE);
+    } else if has(BulletFlags::WELL) {
+        // a hole with a rim
+        b.circle(at, r * 1.3 + 3.0, darker(color, 0.5));
+        b.circle(at, r * 1.3, lighter(color, 0.35));
+        b.circle(at, r * 0.95, rgb(0x120a1f));
+        for i in 0..2 {
+            let a = -t * 13.0 + i as f32 * PI;
+            b.arc(at, r * 2.0, 3.0, a, a + 1.9, fade(color, 0.9));
+        }
+    } else if has(BulletFlags::SWAP) {
+        // two halves chasing each other
+        let a = t * 12.0;
+        b.circle(at, r * 1.2 + 3.0, darker(color, 0.6));
+        b.circle(at, r * 1.2, color);
+        b.arc(at, r * 0.6, r * 1.2, a, a + PI, owner);
+        for s in [0.0, PI] {
+            let tip = at + dir(a + s) * r * 1.9;
+            let side = dir(a + s + PI / 2.0);
+            b.poly(
+                &[
+                    tip + side * r,
+                    tip - side * r * 0.3 + dir(a + s) * r * 0.6,
+                    tip - side * r * 0.3 - dir(a + s) * r * 0.6,
+                ],
+                Color::WHITE,
+            );
+        }
+    } else if has(BulletFlags::TETHER) {
+        // the sticky end of a tongue
+        b.circle(at, r * 1.5 + 3.0, rgb(0x8a2748));
+        b.circle(at, r * 1.5, color);
+        b.circle(xf.p(v2(r * 0.3, -r * 0.4)), r * 0.45, lighter(color, 0.7));
+    } else if has(BulletFlags::GHOST) {
+        // sheet with eyes, flapping behind
+        let sheet = |grow: f32| -> Vec<Vector2> {
+            let (r, tail) = (r * 1.35 + grow, -r * 2.6 - grow);
+            let mut pts: Vec<_> =
+                (0..=8).map(|i| dir(-PI / 2.0 + i as f32 * PI / 8.0) * r).collect();
+            for i in 0..5 {
+                let y = r - i as f32 * r / 2.0;
+                let flap = if i % 2 == 0 { 0.0 } else { r * 0.7 };
+                pts.push(v2(tail + flap + (t * 20.0 + i as f32).sin() * 2.0, y));
+            }
+            pts.iter().map(|&p| xf.p(p)).collect()
+        };
+        b.star(at, &sheet(3.0), fade(darker(color, 0.6), 0.8), fade(darker(color, 0.6), 0.3));
+        b.star(at, &sheet(0.0), fade(Color::WHITE, 0.9), fade(mix(color, owner, 0.4), 0.55));
+        for y in [-0.45, 0.45] {
+            b.circle(xf.p(v2(r * 0.35, y * r)), r * 0.28, ink);
+        }
     } else if has(BulletFlags::PIERCING) {
         // dart
         let dart =
@@ -220,6 +277,27 @@ fn body(
     }
 
     // Traits that combine with any of the above.
+    if has(BulletFlags::SEEKING) {
+        // cue ball stripe and a sight
+        let a = -t * 5.0;
+        b.ring(at, r * 1.9, 2.2, fade(Color::WHITE, 0.55));
+        for i in 0..3 {
+            let d = dir(a + i as f32 * TAU / 3.0);
+            b.line(at + d * r * 1.6, at + d * r * 2.4, 3.0, Color::WHITE);
+        }
+    }
+    if has(BulletFlags::FUSE) {
+        let tip = xf.p(v2(-r * 2.1, r * 0.5 * (t * 30.0).sin()));
+        b.line(xf.p(v2(-r * 0.8, 0.0)), tip, 3.0, rgb(0xe8d9b0));
+        let spark = star_points(tip, 8.0, 3.0, 4, t * 25.0);
+        b.star(tip, &spark, Color::WHITE, rgb(0xffb03a));
+        glow.glow(tip, 34.0, fade(rgb(0xffb03a), 0.8));
+    }
+    if has(BulletFlags::SWELLING) {
+        // a balloon's shine and knot
+        b.circle(xf.p(v2(-r * 1.05, 0.0)), r * 0.22 + 1.0, darker(color, 0.35));
+        b.arc(at, r * 0.7, r * 0.2, -PI * 0.9, -PI * 0.5, fade(Color::WHITE, 0.85));
+    }
     if has(BulletFlags::SPLITTING) {
         for i in 0..3 {
             b.circle(at + dir(t * 14.0 + i as f32 * TAU / 3.0) * r * 1.3, r * 0.45, rgb(0xfff2a8));

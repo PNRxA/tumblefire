@@ -1,3 +1,4 @@
+use crate::DT;
 use crate::cards::{self, CardId};
 use crate::protocol::BulletFlags;
 
@@ -43,6 +44,18 @@ pub struct Stats {
     pub kill_reload: bool,
     /// Seconds of extra speed, damage and fire rate per kill.
     pub kill_frenzy: f32,
+    /// Does not slide down walls while pressing against them.
+    pub wall_cling: bool,
+    /// Share of all pushes by others, wind and wells that has no effect.
+    pub sturdy: f32,
+    /// Damage of running into somebody at 18 m/s.
+    pub ram: f32,
+    /// Damage of falling onto somebody at 16 m/s.
+    pub stomp: f32,
+    /// Moons that circle the body and swallow bullets.
+    pub moons: u8,
+    /// Health gained from using a bounce pad or portal, at most once per second.
+    pub travel_heal: f32,
 
     // ---- gun ----
     pub damage: f32,
@@ -59,6 +72,12 @@ pub struct Stats {
     pub recoil: f32,
     /// Damage multiplier of the last bullet in the magazine.
     pub last_shot: f32,
+    /// Extra damage share of the first shot after a pause.
+    pub rested_shot: f32,
+    /// Extra damage share at a running speed of 15 m/s.
+    pub momentum: f32,
+    /// Damage of the mine left behind by reloading; 0 = none.
+    pub mine: f32,
 
     // ---- bullet ----
     pub bullet_speed: f32,
@@ -103,6 +122,20 @@ pub struct Stats {
     pub stun: f32,
     /// Share of hit damage gained as health.
     pub lifesteal: f32,
+    /// Flies at the nearest enemy after each bounce.
+    pub seeking: bool,
+    /// Growth per metre travelled, share.
+    pub swell: f32,
+    /// Seconds that the gravity well at the point of impact lasts; 0 = none.
+    pub well: f32,
+    /// Trades places with whoever is hit.
+    pub swap: bool,
+    /// Flies through walls.
+    pub ghost: bool,
+    /// Speed at which impacts pull the shooter towards them, m/s. Victims are pulled as well.
+    pub tether: f32,
+    /// Damage of the explosion of props that were shot; 0 = they do not explode.
+    pub prop_fuse: f32,
     /// Purely descriptive; behaviour comes from the other fields. See [`Stats::sanitize`].
     pub bullet_kind: BulletFlags,
 
@@ -120,6 +153,12 @@ pub struct Stats {
     pub pulse_dash: f32,
     /// The pulse also launches a crate towards the crosshair.
     pub pulse_crate: bool,
+    /// A second pulse can be used while the first recharges. It takes twice as long.
+    pub spare_pulse: bool,
+    /// Seconds for which a pulse leaves something behind that slows others and their bullets.
+    pub molasses: f32,
+    /// Damage of the explosion of the decoy left behind by a pulse; 0 = none.
+    pub decoy: f32,
 }
 
 impl Default for Stats {
@@ -144,6 +183,12 @@ impl Default for Stats {
             kill_heal: 0.0,
             kill_reload: false,
             kill_frenzy: 0.0,
+            wall_cling: false,
+            sturdy: 0.0,
+            ram: 0.0,
+            stomp: 0.0,
+            moons: 0,
+            travel_heal: 0.0,
 
             damage: 28.0,
             fire_interval: 0.28,
@@ -154,6 +199,9 @@ impl Default for Stats {
             spread: 0.02,
             recoil: 1.6,
             last_shot: 1.0,
+            rested_shot: 0.0,
+            momentum: 0.0,
+            mine: 0.0,
 
             bullet_speed: 31.0,
             bullet_radius: 0.14,
@@ -178,6 +226,13 @@ impl Default for Stats {
             slow: 0.0,
             stun: 0.0,
             lifesteal: 0.0,
+            seeking: false,
+            swell: 0.0,
+            well: 0.0,
+            swap: false,
+            ghost: false,
+            tether: 0.0,
+            prop_fuse: 0.0,
             bullet_kind: BulletFlags::empty(),
 
             pulse_radius: 2.5,
@@ -188,6 +243,9 @@ impl Default for Stats {
             pulse_pull: false,
             pulse_dash: 0.0,
             pulse_crate: false,
+            spare_pulse: false,
+            molasses: 0.0,
+            decoy: 0.0,
         }
     }
 }
@@ -211,10 +269,10 @@ impl Stats {
             *v = v.max(lo).min(hi);
         }
         fix(&mut self.max_hp, 15.0, 800.0);
-        fix(&mut self.radius, 0.24, 1.0);
+        fix(&mut self.radius, 0.21, 1.0);
         fix(&mut self.density, 0.4, 5.0);
-        fix(&mut self.speed, 4.0, 18.0);
-        fix(&mut self.jump_speed, 9.0, 21.0);
+        fix(&mut self.speed, 4.0, 19.0);
+        fix(&mut self.jump_speed, 9.0, 21.5);
         self.air_jumps = self.air_jumps.min(5);
         fix(&mut self.gravity_scale, 0.3, 2.0);
         fix(&mut self.damage_taken, 0.35, 3.0);
@@ -227,6 +285,11 @@ impl Stats {
         fix(&mut self.death_blast, 0.0, 200.0);
         fix(&mut self.kill_heal, 0.0, 1.0);
         fix(&mut self.kill_frenzy, 0.0, 10.0);
+        fix(&mut self.sturdy, 0.0, 0.85);
+        fix(&mut self.ram, 0.0, 120.0);
+        fix(&mut self.stomp, 0.0, 120.0);
+        self.moons = self.moons.min(6);
+        fix(&mut self.travel_heal, 0.0, 60.0);
 
         fix(&mut self.damage, 1.0, 250.0);
         fix(&mut self.fire_interval, 0.05, 2.5);
@@ -234,9 +297,14 @@ impl Stats {
         fix(&mut self.reload_time, 0.25, 4.0);
         self.pellets = self.pellets.clamp(1, 12);
         self.burst = self.burst.min(4);
+        // Room for the follow-up shots.
+        self.fire_interval = self.fire_interval.max((self.burst + 1) as f32 * DT + 0.002);
         fix(&mut self.spread, 0.0, 0.6);
         fix(&mut self.recoil, 0.0, 14.0);
         fix(&mut self.last_shot, 1.0, 6.0);
+        fix(&mut self.rested_shot, 0.0, 4.0);
+        fix(&mut self.momentum, 0.0, 2.0);
+        fix(&mut self.mine, 0.0, 120.0);
 
         fix(&mut self.bullet_speed, 9.0, 70.0);
         fix(&mut self.bullet_radius, 0.07, 0.6);
@@ -251,8 +319,8 @@ impl Stats {
         fix(&mut self.homing, 0.0, 9.0);
         fix(&mut self.sticky_time, 0.0, 2.0);
         fix(&mut self.explosive_radius, 0.0, 4.5);
-        fix(&mut self.explosive_damage, 0.0, 2.0);
-        fix(&mut self.knockback, 0.0, 25.0);
+        fix(&mut self.explosive_damage, 0.0, 3.5);
+        fix(&mut self.knockback, 0.0, 28.0);
         fix(&mut self.prop_force, 0.2, 8.0);
         fix(&mut self.crush, 0.2, 5.0);
         fix(&mut self.poison, 0.0, 2.5);
@@ -260,13 +328,19 @@ impl Stats {
         fix(&mut self.slow, 0.0, 0.7);
         fix(&mut self.stun, 0.0, 0.8);
         fix(&mut self.lifesteal, 0.0, 1.0);
+        fix(&mut self.swell, 0.0, 0.5);
+        fix(&mut self.well, 0.0, 3.0);
+        fix(&mut self.tether, 0.0, 22.0);
+        fix(&mut self.prop_fuse, 0.0, 120.0);
 
-        fix(&mut self.pulse_radius, 1.0, 6.0);
-        fix(&mut self.pulse_strength, 4.0, 32.0);
+        fix(&mut self.pulse_radius, 1.0, 6.2);
+        fix(&mut self.pulse_strength, 4.0, 35.0);
         fix(&mut self.pulse_cooldown, 0.8, 8.0);
         fix(&mut self.pulse_damage, 0.0, 100.0);
         fix(&mut self.pulse_reflect, 0.0, 4.0);
         fix(&mut self.pulse_dash, 0.0, 32.0);
+        fix(&mut self.molasses, 0.0, 6.0);
+        fix(&mut self.decoy, 0.0, 120.0);
 
         let looks = [
             (BulletFlags::EXPLOSIVE, self.explosive_radius > 0.0),
@@ -282,6 +356,13 @@ impl Stats {
             (BulletFlags::STICKY, self.sticky_time > 0.0),
             (BulletFlags::SHOCK, self.stun > 0.0),
             (BulletFlags::BOOMERANG, self.boomerang),
+            (BulletFlags::SEEKING, self.seeking),
+            (BulletFlags::SWELLING, self.swell > 0.0),
+            (BulletFlags::WELL, self.well > 0.0),
+            (BulletFlags::SWAP, self.swap),
+            (BulletFlags::GHOST, self.ghost),
+            (BulletFlags::TETHER, self.tether > 0.0),
+            (BulletFlags::FUSE, self.prop_fuse > 0.0),
         ];
         for (flag, on) in looks {
             self.bullet_kind.set(flag, on);

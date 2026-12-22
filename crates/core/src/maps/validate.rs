@@ -28,6 +28,22 @@ pub mod limits {
     pub const MAX_SPAWNS: usize = 24;
     /// Between two spawn points, m.
     pub const SPAWN_GAP: f32 = 1.05;
+    pub const ZONES: usize = 12;
+    pub const PORTALS: usize = 4;
+    /// Speed of a conveyor belt in either direction, m/s.
+    pub const BELT: f32 = 12.0;
+    /// Seconds until a crumbling platform gives way, and until it is back.
+    pub const CRUMBLE_DELAY: std::ops::RangeInclusive<f32> = 0.1..=5.0;
+    pub const CRUMBLE_GONE: std::ops::RangeInclusive<f32> = 0.5..=20.0;
+    /// Acceleration by wind, m/s^2. Gravity is 28.
+    pub const WIND: f32 = 90.0;
+    /// Seconds of a cycle of gusts, unless it is 0.
+    pub const GUST: std::ops::RangeInclusive<f32> = 1.0..=20.0;
+    /// Factor on gravity.
+    pub const GRAVITY: std::ops::RangeInclusive<f32> = -1.5..=2.0;
+    /// Half the width of a portal, m, and the least distance between its ends.
+    pub const PORTAL_HALF: std::ops::RangeInclusive<f32> = 0.7..=3.0;
+    pub const PORTAL_GAP: f32 = 2.0;
     pub const POLY_POINTS: usize = 12;
     /// Postcard, uncompressed.
     pub const ENCODED_BYTES: usize = 8 * 1024;
@@ -54,6 +70,8 @@ pub enum MapPart {
     BouncePad(usize),
     Hazard(usize),
     Spawn(usize),
+    Zone(usize),
+    Portal(usize),
 }
 
 /// Displays as e.g. "prop 3: the density must be between 0.1 and 10". Counts from 1 there.
@@ -73,6 +91,8 @@ impl fmt::Display for MapError {
             MapPart::BouncePad(i) => ("bounce pad", i),
             MapPart::Hazard(i) => ("hazard", i),
             MapPart::Spawn(i) => ("spawn point", i),
+            MapPart::Zone(i) => ("zone", i),
+            MapPart::Portal(i) => ("portal", i),
         };
         write!(f, "{what} {}: {}", i + 1, self.problem)
     }
@@ -193,6 +213,8 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
         ("bounce pads", def.bounce_pads.len(), BOUNCE_PADS),
         ("hazards", def.hazards.len(), HAZARDS),
         ("spawn points", def.spawns.len(), MAX_SPAWNS),
+        ("zones", def.zones.len(), ZONES),
+        ("portals", def.portals.len(), PORTALS),
     ] {
         at_most(what, n, max).map_err(map)?;
     }
@@ -207,6 +229,11 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
             shape(&s.shape, 0.05, widest)?;
             place(def, s.pos)?;
             angle(s.rot)?;
+            within("speed of the belt", s.belt, -BELT..=BELT)?;
+            if let Some(c) = s.crumble {
+                within("time until it crumbles", c.delay, CRUMBLE_DELAY)?;
+                within("time until it is back", c.gone, CRUMBLE_GONE)?;
+            }
             s.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
         };
         check().map_err(on(MapPart::Static(i)))?;
@@ -246,6 +273,23 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
         };
         check().map_err(on(MapPart::Hazard(i)))?;
     }
+    for (i, z) in def.zones.iter().enumerate() {
+        zone(def, z).map_err(on(MapPart::Zone(i)))?;
+    }
+    for (i, p) in def.portals.iter().enumerate() {
+        let check = || {
+            within("half width", p.half, PORTAL_HALF)?;
+            for end in &p.ends {
+                place(def, end.pos)?;
+                angle(end.facing)?;
+            }
+            if p.ends[0].pos.distance(p.ends[1].pos) < PORTAL_GAP {
+                return Err("its ends are too close together".into());
+            }
+            Ok(())
+        };
+        check().map_err(on(MapPart::Portal(i)))?;
+    }
     spawns(def)?;
     let size = encode(def).len();
     if size > ENCODED_BYTES {
@@ -256,6 +300,21 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
 
 fn doubled(r: RangeInclusive<f32>) -> RangeInclusive<f32> {
     r.start() * 2.0..=r.end() * 2.0
+}
+
+fn zone(def: &MapDef, z: &ZoneDef) -> Check {
+    place(def, z.pos)?;
+    let widest = (def.half_size.x.max(def.half_size.y) + OVERHANG) * 2.0;
+    within("width", z.half.x * 2.0, 0.1..=widest)?;
+    within("height", z.half.y * 2.0, 0.1..=widest)?;
+    match z.kind {
+        ZoneKind::Wind { push, gust } => {
+            within("strength of the wind", push.length(), 0.0..=WIND)?;
+            if gust == 0.0 { Ok(()) } else { within("time between gusts", gust, GUST) }
+        }
+        ZoneKind::Gravity { scale } => within("gravity", scale, GRAVITY),
+        ZoneKind::Water => Ok(()),
+    }
 }
 
 fn joint(def: &MapDef, j: &JointDef) -> Check {

@@ -18,6 +18,45 @@ pub struct Snapshot {
     /// About the recipient's blob, while it is alive.
     pub own: Option<OwnState>,
     pub objective: Objective,
+    /// Things that cards have left lying around.
+    pub gadgets: Vec<GadgetState>,
+    /// Crumbling platforms that are not in their normal state.
+    pub crumbles: Vec<CrumbleState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GadgetState {
+    pub id: u16,
+    pub kind: GadgetKind,
+    pub owner: PlayerId,
+    pub pos: QVec,
+    /// Of its effect; for mines and decoys, of the thing itself.
+    pub radius: QLen,
+    /// Ticks until it is gone.
+    pub ticks: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GadgetKind {
+    /// Blows up when somebody else comes near.
+    Mine,
+    /// Looks like its owner and catches bullets.
+    Decoy,
+    /// Pulls in everybody but its owner, and props.
+    Well,
+    /// Slows down others and their bullets.
+    Molasses,
+}
+
+/// See [`StaticDef::crumble`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrumbleState {
+    /// Into [`MapDef::statics`].
+    pub index: u16,
+    /// Not there at the moment; otherwise it is about to give way.
+    pub gone: bool,
+    /// Ticks until that changes.
+    pub ticks: u16,
 }
 
 /// What nobody else needs to know about a blob, but its owner does in order to carry on
@@ -47,6 +86,8 @@ pub struct OwnState {
     pub slow_ticks: u8,
     /// Share of speed lost while `slow_ticks` last.
     pub slow: QFrac,
+    /// Ticks until the spare pulse is ready.
+    pub spare_pulse: u16,
 }
 
 bitflags::bitflags! {
@@ -128,7 +169,7 @@ pub struct BulletState {
 bitflags::bitflags! {
     /// What a bullet should look and sound like. Combinable.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    pub struct BulletFlags: u16 {
+    pub struct BulletFlags: u32 {
         const EXPLOSIVE = 1;
         const HOMING = 1 << 1;
         const POISON = 1 << 2;
@@ -149,6 +190,20 @@ bitflags::bitflags! {
         const SHOCK = 1 << 12;
         /// Turns around and returns to its owner.
         const BOOMERANG = 1 << 13;
+        /// Turns towards somebody when it bounces.
+        const SEEKING = 1 << 14;
+        /// Leaves a gravity well.
+        const WELL = 1 << 15;
+        /// Swaps its owner with whoever it hits.
+        const SWAP = 1 << 16;
+        /// Passes through walls.
+        const GHOST = 1 << 17;
+        /// Yanks its owner along.
+        const TETHER = 1 << 18;
+        /// Turns props into bombs.
+        const FUSE = 1 << 19;
+        /// Grows on the way.
+        const SWELLING = 1 << 20;
     }
 }
 

@@ -37,6 +37,8 @@ struct Sprite {
     /// 1 right after being hit.
     flash: f32,
     hp: f32,
+    /// Seconds until it blows up.
+    fuse: Option<f32>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,13 @@ impl Props {
         }
     }
 
+    /// It will blow up in `seconds`.
+    pub fn prime(&mut self, id: PropId, seconds: f32) {
+        if let Some(s) = self.sprites.get_mut(&id) {
+            s.fuse = Some(seconds);
+        }
+    }
+
     pub fn update(&mut self, view: &View, props: &[PropView], line: Color, dt: f32) {
         for p in props {
             let Some(def) = view.prop_defs.get(&p.state.id) else { continue };
@@ -67,12 +76,14 @@ impl Props {
                     outline: soft_outline(&def.shape, 5.0),
                     flash: old.map_or(0.0, |s| s.flash),
                     hp,
+                    fuse: old.and_then(|s| s.fuse),
                 };
                 self.sprites.insert(p.state.id, sprite);
             }
             let s = self.sprites.get_mut(&p.state.id).expect("just added");
             s.hp = hp;
             s.flash = (s.flash - dt * 7.0).max(0.0);
+            s.fuse = s.fuse.map(|f| f - dt).filter(|&f| f > -0.5);
         }
     }
 
@@ -98,7 +109,19 @@ impl Props {
                 tint = (rgb(0xffe9a0), (beat * 0.7).max(tint.1));
                 glow.glow(xf.origin(), 95.0, fade(rgb(FIRE), 0.25 + 0.45 * beat));
             }
+            if let Some(fuse) = s.fuse {
+                let beat = (t * (16.0 + 30.0 * (1.0 - fuse).max(0.0))).sin() * 0.5 + 0.5;
+                tint = (rgb(DANGER), (0.25 + 0.6 * beat).max(tint.1));
+                glow.glow(xf.origin(), 110.0, fade(rgb(FIRE), 0.35 + 0.5 * beat));
+            }
             b.append_tinted(&s.mesh, xf, tint.0, tint.1);
+            if s.fuse.is_some() {
+                let top = s.outline.iter().map(|&q| xf.p(q).y).fold(f32::MAX, f32::min);
+                let (foot, tip) = (v2(xf.origin().x, top), v2(xf.origin().x + 7.0, top - 17.0));
+                b.line(foot, tip, 7.0, rgb(INK));
+                b.line(foot, tip, 3.5, rgb(0xe8d9b0));
+                b.star(tip, &star_points(tip, 13.0, 5.0, 5, t * 20.0), Color::WHITE, rgb(0xffb03a));
+            }
         }
         joints(view, frame, b);
     }

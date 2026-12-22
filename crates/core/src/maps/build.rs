@@ -82,6 +82,7 @@ impl Builder {
             pos: flip(s.pos),
             rot: -s.rot,
             motion: s.motion.map(flip_motion),
+            belt: -s.belt,
             ..s.clone()
         };
         self.map.statics.extend([s, twin]);
@@ -132,6 +133,25 @@ impl Builder {
     pub fn pad_pair(&mut self, x: f32, floor: f32, w: f32, rot: f32, launch: Vec2) {
         self.pad(x, floor, w, rot, launch);
         self.pad(-x, floor, w, -rot, flip(launch));
+    }
+
+    /// From the left, top, right and bottom edges.
+    pub fn zone(&mut self, kind: ZoneKind, x: (f32, f32), y: (f32, f32)) {
+        let pos = vec2((x.0 + x.1) / 2.0, (y.0 + y.1) / 2.0);
+        let half = vec2((x.1 - x.0) / 2.0, (y.1 - y.0) / 2.0);
+        self.map.zones.push(ZoneDef { kind, pos, half });
+    }
+    pub fn zone_pair(&mut self, kind: ZoneKind, x: (f32, f32), y: (f32, f32)) {
+        self.zone(kind, x, y);
+        let twin = match kind {
+            ZoneKind::Wind { push, gust } => ZoneKind::Wind { push: flip(push), gust },
+            other => other,
+        };
+        self.zone(twin, (-x.1, -x.0), y);
+    }
+    pub fn portal(&mut self, half: f32, a: (f32, f32, f32), b: (f32, f32, f32)) {
+        let end = |(x, y, facing)| PortalEnd { pos: vec2(x, y), facing };
+        self.map.portals.push(PortalDef { ends: [end(a), end(b)], half });
     }
 
     pub fn joint(&mut self, a: BodyRef, anchor_a: Vec2, b: u16, anchor_b: Vec2, kind: JointKind) {

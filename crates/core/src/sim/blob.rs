@@ -6,9 +6,27 @@ use std::sync::Arc;
 /// Force per kg while steering, on the ground and in the air.
 const GROUND_ACCEL: f32 = 80.0;
 const AIR_ACCEL: f32 = 46.0;
+/// Speed at which somebody standing still is blown along, per unit of acceleration by the wind.
+const DRIFT: f32 = 0.12;
 /// Fall speed while pressing against a wall, m/s.
 const WALL_SLIDE_SPEED: f32 = 3.5;
+/// The same for those who hold on to walls.
+const CLING_SPEED: f32 = 0.0;
 const GLIDE_SPEED: f32 = 3.0;
+/// Share under water from which one can swim, i.e. jump again and again, and how that works.
+const SWIM_DEPTH: f32 = 0.35;
+const SWIM_SPEED: f32 = 0.8;
+const SWIM_LOCKOUT_TICKS: u32 = 16;
+/// Pause after which the next shot counts as rested.
+const REST_TICKS: u32 = crate::ticks(1.2);
+/// Own speed for the full bonus on bullet damage, m/s.
+const MOMENTUM_SPEED: f32 = 15.0;
+/// Speeds at which ramming starts to hurt and does full damage, m/s.
+const RAM_SPEED: (f32, f32) = (6.0, 18.0);
+const RAM_INTERVAL: u32 = 24;
+/// The same for landing on somebody, and the speed of the bounce after that.
+const STOMP_SPEED: (f32, f32) = (5.0, 16.0);
+const STOMP_BOUNCE: f32 = 13.0;
 /// Extra downward acceleration while holding DOWN in the air.
 const FAST_FALL_ACCEL: f32 = 55.0;
 const FAST_FALL_SPEED: f32 = 26.0;
@@ -30,6 +48,8 @@ const COYOTE_TICKS: u32 = 6;
 const JUMP_BUFFER_TICKS: u32 = 7;
 /// Minimum time between jumps, so one press cannot count twice while still touching.
 const JUMP_LOCKOUT_TICKS: u32 = 8;
+
+const DECOY_SECONDS: f32 = 3.0;
 
 #[derive(Clone)]
 pub struct Blob {
@@ -65,6 +85,14 @@ pub struct Blob {
     pub(super) reload: f32,
     pub(super) fire_cooldown: f32,
     pub(super) pulse_cooldown: f32,
+    /// Ticks until the spare pulse is ready, for those who have one.
+    pub(super) spare_pulse: u32,
+    /// Since the last shot.
+    rested: u32,
+    /// When it may ram, be treated, and swap places again.
+    ram_from: Tick,
+    pub(super) treat_from: Tick,
+    pub(super) swap_from: Tick,
     /// Volleys still to come from the last trigger pull, and ticks until the next.
     pub(super) burst_left: u8,
     pub(super) burst_wait: u32,
@@ -112,6 +140,11 @@ impl Blob {
             reload: 0.0,
             fire_cooldown: 0.0,
             pulse_cooldown: 0.0,
+            spare_pulse: 0,
+            rested: 0,
+            ram_from: 0,
+            treat_from: 0,
+            swap_from: 0,
             burst_left: 0,
             burst_wait: 0,
             burst_power: 1.0,
@@ -170,8 +203,14 @@ impl Blob {
     }
 
     fn raging(&self) -> bool {
-        // Rounded like on the wire, or clients would disagree near the limit.
+        // Rounded like on the wire, so that clients agree.
         self.stats.rage > 0.0 && self.hp.ceil() < self.stats.max_hp * RAGE_HEALTH
+    }
+    /// Ticks between volleys of a burst: all of them before the next trigger pull.
+    fn burst_interval(&self) -> u32 {
+        let shots = self.stats.burst as f32 + 1.0;
+        let interval = self.stats.fire_interval / self.fury() / DT / shots;
+        (interval as u32).clamp(1, BURST_INTERVAL)
     }
     /// Multiplier on damage and fire rate from temporary effects.
     fn fury(&self) -> f32 {
@@ -294,6 +333,10 @@ impl Sim {
 
     /// Before the physics step: timers, steering, jumping, shooting, pulsing.
     pub(super) fn control_blob(&mut self, id: PlayerId) {
+        let around = self.surroundings(id);
+        if around.water > 0.3 {
+            self.douse(id);
+        }
         let blob = self.blobs.get_mut(&id).expect("id from keys");
         let pressed = std::mem::take(&mut blob.pressed);
         let Some(handle) = blob.body else {
@@ -302,7 +345,9 @@ impl Sim {
         };
         let body = &mut self.world.bodies[handle];
         let pos = Vec2::from(body.translation());
-        let vel = Vec2::from(body.linvel());
+        let push = around.accel * DT;
+        let vel = Vec2::from(body.linvel()) * Self::water_drag(around.water) + push;
+        body.set_linvel(vel.into(), true);
         if blob.frozen {
             // Settle, but do not roll away.
             body.set_linvel(Vector::new(vel.x * 0.8, vel.y), true);
@@ -314,6 +359,8 @@ impl Sim {
         blob.jump_lockout = blob.jump_lockout.saturating_sub(1);
         blob.fire_cooldown = (blob.fire_cooldown - DT).max(-DT);
         blob.pulse_cooldown = (blob.pulse_cooldown - DT).max(0.0);
+        blob.spare_pulse = blob.spare_pulse.saturating_sub(1);
+        blob.rested = blob.rested.saturating_add(1);
         blob.aim = (blob.input.aim.get() - pos).normalize_or(Vec2::from_angle(blob.aim)).angle();
         if blob.reload > 0.0 {
             blob.reload -= DT;
@@ -333,9 +380,12 @@ impl Sim {
 
         // Steering: push towards the wanted speed (relative to the ground), but never brake a
         // blob that is being launched in the direction it is already steering.
-        let speed = blob.stats.speed * blob.effects.speed_factor();
-        let (accel, carried) =
-            if blob.grounded { (GROUND_ACCEL, blob.ground_vel.x) } else { (AIR_ACCEL, 0.0) };
+        let speed = blob.stats.speed * blob.effects.speed_factor() * around.pace;
+        let (accel, carried) = if blob.grounded {
+            (GROUND_ACCEL, blob.ground_vel.x + around.accel.x * DRIFT)
+        } else {
+            (AIR_ACCEL, 0.0)
+        };
         let accel = if blob.stagger > 0 { accel * STAGGER_CONTROL } else { accel };
         blob.stagger = blob.stagger.saturating_sub(1);
         let rel = vel.x - carried;
@@ -347,23 +397,24 @@ impl Sim {
             body.apply_impulse(Vector::new(ax * body.mass() * DT, 0.0), true);
         }
 
-        // Falling: faster on request, slower along walls and when gliding.
+        // Falling (which is up in some places): faster on request, slower along walls and when gliding.
         let down = held.contains(Buttons::DOWN);
         if !blob.grounded {
             let into_wall = blob.wall.is_some_and(|away| axis * away < -0.3);
             let limit = if blob.gliding() && !stunned {
                 Some(GLIDE_SPEED)
             } else if into_wall && !down {
-                Some(WALL_SLIDE_SPEED)
+                Some(if blob.stats.wall_cling { CLING_SPEED } else { WALL_SLIDE_SPEED })
             } else {
                 None
             };
             if let Some(limit) = limit {
-                if vel.y > limit {
-                    body.set_linvel(Vector::new(body.linvel().x, limit), true);
+                if vel.y * around.down > limit {
+                    let vy = limit * around.down;
+                    body.set_linvel(Vector::new(body.linvel().x, vy), true);
                 }
-            } else if down && vel.y < FAST_FALL_SPEED {
-                let push = FAST_FALL_ACCEL * body.mass() * DT;
+            } else if down && vel.y * around.down < FAST_FALL_SPEED {
+                let push = around.down * FAST_FALL_ACCEL * body.mass() * DT;
                 body.apply_impulse(Vector::new(0.0, push), true);
             }
             blob.slamming = down;
@@ -380,8 +431,13 @@ impl Sim {
             blob.jump_buffer = JUMP_BUFFER_TICKS;
         }
         if blob.jump_buffer > 0 && blob.jump_lockout == 0 && !stunned {
+            let mut lockout = JUMP_LOCKOUT_TICKS;
+            let mut power = 1.0;
             let kind = if blob.airborne <= COYOTE_TICKS {
                 Some(JumpKind::Ground)
+            } else if around.water > SWIM_DEPTH {
+                (lockout, power) = (SWIM_LOCKOUT_TICKS, SWIM_SPEED);
+                Some(JumpKind::Air)
             } else if blob.wall.is_some() {
                 Some(JumpKind::Wall)
             } else if blob.air_jumps > 0 {
@@ -396,10 +452,11 @@ impl Sim {
                     (JumpKind::Wall, Some(away)) => away * speed,
                     _ => now.x,
                 };
-                let vy = now.y.min(0.0).min(-blob.stats.jump_speed);
-                body.set_linvel(Vector::new(vx, vy), true);
+                let up = -around.down;
+                let vy = (now.y * up).max(blob.stats.jump_speed * power);
+                body.set_linvel(Vector::new(vx, vy * up), true);
                 blob.jump_buffer = 0;
-                blob.jump_lockout = JUMP_LOCKOUT_TICKS;
+                blob.jump_lockout = lockout;
                 blob.airborne = COYOTE_TICKS + 1;
                 self.events.push(GameEvent::Jumped { id, pos: pos.into(), kind });
             }
@@ -412,6 +469,7 @@ impl Sim {
         let mut fire = false;
         let mut recoil = Vec2::ZERO;
         let mut size = 1.0;
+        let mut mine = 0.0;
         if wants_fire && blob.fire_cooldown <= 0.0 && blob.reload == 0.0 && blob.ammo > 0 {
             fire = true;
             blob.ammo -= 1;
@@ -419,7 +477,7 @@ impl Sim {
             blob.fire_cooldown += blob.stats.fire_interval / blob.fury();
             blob.shield_ticks = 0;
             blob.burst_left = blob.stats.burst;
-            blob.burst_wait = BURST_INTERVAL;
+            blob.burst_wait = blob.burst_interval();
             let last = blob.ammo == 0 && blob.stats.last_shot > 1.0;
             blob.burst_power = if last { blob.stats.last_shot } else { 1.0 };
         } else if blob.burst_left > 0 && !stunned {
@@ -427,7 +485,7 @@ impl Sim {
             if blob.burst_wait == 0 {
                 fire = true;
                 blob.burst_left -= 1;
-                blob.burst_wait = BURST_INTERVAL;
+                blob.burst_wait = blob.burst_interval();
             }
         }
         if pressed.contains(Buttons::FIRE) && blob.reload > 0.0 {
@@ -435,6 +493,13 @@ impl Sim {
         }
         if blob.burst_power > 1.0 {
             size = 1.5;
+        }
+        let mut bonus = 1.0;
+        if fire {
+            if std::mem::take(&mut blob.rested) >= REST_TICKS {
+                bonus += blob.stats.rested_shot;
+            }
+            bonus += blob.stats.momentum * (vel.length() / MOMENTUM_SPEED).min(1.0);
         }
         if fire {
             recoil = Vec2::from_angle(blob.aim) * -blob.stats.recoil;
@@ -444,21 +509,30 @@ impl Sim {
             blob.effects.raise_shield(blob.stats.reload_shield, blob.stats.reload_time);
             let ticks = crate::ticks(blob.reload) as u16;
             self.events.push(GameEvent::ReloadStarted { id, ticks });
+            mine = blob.stats.mine;
         }
 
-        let pulse = pressed.contains(Buttons::PULSE) && blob.pulse_cooldown == 0.0;
+        let wants_pulse = pressed.contains(Buttons::PULSE);
+        let mut pulse = wants_pulse && blob.pulse_cooldown == 0.0;
         if pulse {
             blob.pulse_cooldown = blob.stats.pulse_cooldown;
-            if blob.stats.pulse_dash > 0.0 {
-                let dash = Vec2::from_angle(blob.aim) * blob.stats.pulse_dash;
-                body.set_linvel(dash.into(), true);
-            }
+        } else if wants_pulse && blob.stats.spare_pulse && blob.spare_pulse == 0 {
+            // Takes twice as long to come back.
+            pulse = true;
+            blob.spare_pulse = crate::ticks(blob.stats.pulse_cooldown * 2.0);
         }
-        if !fire && !pulse {
+        if pulse && blob.stats.pulse_dash > 0.0 {
+            let dash = Vec2::from_angle(blob.aim) * blob.stats.pulse_dash;
+            body.set_linvel(dash.into(), true);
+        }
+        if !fire && !pulse && mine == 0.0 {
             return;
         }
-        let (aim, power) = (blob.aim, blob.fury() * blob.burst_power);
+        let (aim, power) = (blob.aim, blob.fury() * blob.burst_power * bonus);
         let stats = Arc::new(blob.stats.clone());
+        if mine > 0.0 {
+            self.drop_mine(id, pos, mine);
+        }
         if fire {
             self.shove(id, recoil);
             self.shoot(id, pos, aim, &Shot { stats: stats.clone(), damage: power, size });
@@ -466,6 +540,12 @@ impl Sim {
         if pulse {
             self.pulse(id, pos, aim, &stats);
         }
+    }
+
+    /// Pushes a blob against its will.
+    pub(super) fn push(&mut self, id: PlayerId, impulse: Vec2) {
+        let sturdy = self.blobs.get(&id).map_or(0.0, |b| b.stats.sturdy);
+        self.shove(id, impulse * (1.0 - sturdy));
     }
 
     /// Pushes a blob. Hard pushes take away its control for a moment, or its own grip on the
@@ -511,7 +591,7 @@ impl Sim {
                     let incoming = vel.dot(dir).min(0.0);
                     body.set_linvel((vel - dir * incoming).into(), true);
                     let impulse = push * BASE_MASS.max(body.mass() * 0.5);
-                    self.shove(other, impulse);
+                    self.push(other, impulse);
                     let last_hit = Some((id, self.tick));
                     if let Some(blob) = self.blobs.get_mut(&other) {
                         blob.last_hit = last_hit;
@@ -549,6 +629,14 @@ impl Sim {
             self.deflect_bullet(bullet, id, away, reflect);
         }
 
+        if stats.molasses > 0.0 {
+            let life = crate::ticks(stats.molasses);
+            self.place_gadget(GadgetKind::Molasses, id, pos, stats.pulse_radius * 1.2, life, 0.0);
+        }
+        if stats.decoy > 0.0 {
+            let life = crate::ticks(DECOY_SECONDS);
+            self.place_gadget(GadgetKind::Decoy, id, pos, stats.radius, life, stats.decoy);
+        }
         if stats.pulse_crate {
             self.launch_crate(id, pos, Vec2::from_angle(aim), stats);
         }
@@ -577,10 +665,15 @@ impl Sim {
 
     /// After the physics step: what is the blob touching?
     pub(super) fn sense_blob(&mut self, id: PlayerId) {
+        let Some(pos) = self.blob_pos(id) else { return };
+        let gravity = self.ambience(pos, self.blobs[&id].stats.radius).gravity;
+        let down = if gravity < 0.0 { -1.0 } else { 1.0 };
+        let statics = &self.map.def.statics;
         let blob = self.blobs.get_mut(&id).expect("id from keys");
         let Some(handle) = blob.body else { return };
         let body = &self.world.bodies[handle];
         let collider = body.colliders()[0];
+        let (mut touched, mut bumps) = (vec![], vec![]);
         let (mut grounded, mut wall) = (false, None);
         let mut ground_vel = Vec2::ZERO;
         let mut pushed = vec![];
@@ -594,14 +687,21 @@ impl Sim {
                 // Normal pointing out of the other body, towards the blob.
                 let n =
                     Vec2::from(m.data.normal) * if pair.collider1 == collider { -1.0 } else { 1.0 };
-                if n.y < -0.5 {
+                match tag {
+                    Tag::Static(i) => touched.push(i),
+                    Tag::Blob(other) => bumps.push((other, n)),
+                    Tag::Prop(_) => {}
+                }
+                if n.y * down < -0.5 {
                     grounded = true;
                     let foot = Vec2::from(body.translation()) - n * blob.stats.radius;
                     // Only what moves on rails carries: a rolling barrel must not run away with
                     // whoever stands on it.
-                    if matches!(tag, Tag::Static(_)) {
+                    if let Tag::Static(i) = tag {
                         let ground = &self.world.bodies[other_body];
+                        let belt = statics.get(i as usize).map_or(0.0, |s| s.belt);
                         ground_vel = ground.velocity_at_point(foot.into()).into();
+                        ground_vel += Vec2 { x: -n.y, y: n.x } * belt;
                     }
                 } else if n.x.abs() > 0.8 && matches!(tag, Tag::Static(_)) {
                     wall = Some(n.x.signum());
@@ -613,6 +713,7 @@ impl Sim {
                 }
             }
         }
+        let fallen = blob.fall_speed;
         let mut slam = None;
         if grounded && !blob.grounded && blob.airborne > COYOTE_TICKS {
             let pos = Vec2::from(body.translation());
@@ -637,7 +738,7 @@ impl Sim {
         blob.grounded = grounded;
         blob.ground_vel = ground_vel;
         blob.wall = wall;
-        blob.fall_speed = body.linvel().y;
+        blob.fall_speed = body.linvel().y * down;
         blob.last_pos = body.translation().into();
         if grounded && blob.jump_lockout == 0 {
             blob.airborne = 0;
@@ -653,5 +754,43 @@ impl Sim {
         if let Some(slam) = slam {
             self.queue_explosion(0, slam);
         }
+        for index in touched {
+            self.disturb(index);
+        }
+        for (other, n) in bumps {
+            self.bump(id, other, n, fallen, down);
+        }
+    }
+    /// What cards make of running into somebody. `n` points from them to us.
+    fn bump(&mut self, id: PlayerId, other: PlayerId, n: Vec2, fallen: f32, down: f32) {
+        let tick = self.tick;
+        let (Some(blob), Some(them)) = (self.blobs.get(&id), self.blobs.get(&other)) else {
+            return;
+        };
+        if tick < blob.ram_from || !them.alive() {
+            return;
+        }
+        let share = |v: f32, (lo, hi): (f32, f32)| ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let on_top = n.y * down < -0.5;
+        let (stomp, ram) = (blob.stats.stomp, blob.stats.ram);
+        // Only our own share of the speed counts, or being hit would hurt the other one.
+        let speed = -blob.vel.dot(n);
+        let hard = if speed > RAM_SPEED.0 { 0.3 + 0.7 * share(speed, RAM_SPEED) } else { 0.0 };
+        let (damage, dir) = if stomp > 0.0 && on_top && fallen > STOMP_SPEED.0 {
+            let Some(body) = blob.body else { return };
+            let body = &mut self.world.bodies[body];
+            let vel = Vector::new(body.linvel().x, -STOMP_BOUNCE * down);
+            body.set_linvel(vel, true);
+            let blob = self.blobs.get_mut(&id).expect("just seen");
+            blob.launched();
+            (stomp * (0.5 + 0.5 * share(fallen, STOMP_SPEED)), Vec2 { x: 0.0, y: down })
+        } else if ram > 0.0 && hard > 0.0 {
+            (ram * hard, -n)
+        } else {
+            return;
+        };
+        self.blobs.get_mut(&id).expect("just seen").ram_from = tick + RAM_INTERVAL;
+        self.push(other, (dir + Vec2 { x: 0.0, y: -0.35 }) * (9.0 * BASE_MASS));
+        self.damage_blob(other, damage, Some(id), DamageKind::Ram, dir);
     }
 }

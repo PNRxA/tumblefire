@@ -513,3 +513,57 @@ fn soak_every_mode() {
         assert!(rounds > 5, "{m:?}: {rounds} rounds");
     }
 }
+
+/// Wind, reversed gravity, water, belts, portals and crumbling floors, in every mode and under
+/// every mutator that changes the physics, with bots that also carry cards.
+#[test]
+fn special_maps_work_in_every_mode() {
+    let physics = [
+        Mutators::empty(),
+        Mutators::LOW_GRAVITY,
+        Mutators::GIANTS,
+        Mutators::ONE_HIT,
+        Mutators::BIG_SHOVES,
+        Mutators::LOW_GRAVITY | Mutators::GIANTS | Mutators::BIG_SHOVES,
+    ];
+    let special = |m: &MapDef| {
+        let odd = |s: &StaticDef| s.belt != 0.0 || s.crumble.is_some();
+        !m.zones.is_empty() || !m.portals.is_empty() || m.statics.iter().any(odd)
+    };
+    let maps: Vec<MapDef> = maps::all().into_iter().filter(special).collect();
+    assert!(maps.len() >= 5);
+    for map in &maps {
+        for (i, m) in Mode::ALL.into_iter().enumerate() {
+            for (k, mutators) in physics.into_iter().enumerate() {
+                let what = format!("{} {m:?} {mutators:?}", map.name);
+                let mut room = Room::new(RoomConfig {
+                    attract: true,
+                    maps: vec![map.clone()],
+                    mutators: mutators | Mutators::HEAD_START,
+                    seed: (i * 10 + k) as u64,
+                    ..mode(m, 0, 6)
+                });
+                let (mut rounds, mut fell, mut deaths) = (0, 0, 0);
+                for _ in 0..ticks(20.0) {
+                    room.tick();
+                    for e in room.last_events() {
+                        match e {
+                            GameEvent::RoundEnded { .. } => rounds += 1,
+                            GameEvent::Died { cause, killer, .. } => {
+                                deaths += 1;
+                                fell += (*cause == DamageKind::RingOut && killer.is_none()) as u32;
+                            }
+                            _ => {}
+                        }
+                    }
+                    for &id in room.sim().blobs().keys() {
+                        let pos = room.sim().blob_pos(id).unwrap();
+                        assert!(pos.length() < 100.0, "{what}: {pos:?}");
+                    }
+                }
+                println!("{what}: {rounds} rounds, {fell} of {deaths} fell");
+                assert!(deaths > 0, "{what}: nothing happens");
+            }
+        }
+    }
+}

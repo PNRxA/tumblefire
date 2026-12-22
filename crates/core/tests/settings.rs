@@ -378,12 +378,21 @@ fn garbage_maps_never_panic() {
         let mut map = decode::<MapDef>(&bytes).unwrap_or_else(|_| {
             let mut m = library.choose(&mut rng).unwrap().clone();
             let v = *odd.choose(&mut rng).unwrap();
-            match rng.random_range(0..6) {
+            match rng.random_range(0..9) {
                 0 => m.statics[0].pos.y = v,
                 1 => m.half_size.y = v,
                 2 => m.spawns[0].x = v,
                 3 => m.kill_margin = v,
                 4 => m.statics[0].shape = Shape::Poly { points: vec![vec2(v, 0.0); 3] },
+                5 => {
+                    let kind = ZoneKind::Gravity { scale: v };
+                    m.zones.push(ZoneDef { kind, pos: vec2(0.0, 0.0), half: vec2(1.0, 1.0) });
+                }
+                6 => {
+                    let end = |x| PortalEnd { pos: vec2(x, 0.0), facing: 0.0 };
+                    m.portals.push(PortalDef { ends: [end(-5.0), end(v)], half: 1.0 });
+                }
+                7 => m.statics[0].belt = v,
                 _ => m.statics[0].rot = v,
             }
             m
@@ -437,4 +446,57 @@ fn random_maps_soak() {
             }
         }
     }
+}
+
+/// One of each element that is more than a block, within the limits and beyond them.
+#[test]
+fn elements_have_limits_and_survive_sharing() {
+    use tumblefire_core::maps::MapPart;
+    let zone = |kind| ZoneDef { kind, pos: vec2(0.0, -5.0), half: vec2(2.0, 1.0) };
+    let end = |x: f32| PortalEnd { pos: vec2(x, -4.0), facing: 0.0 };
+    let mut good = arena();
+    good.statics[0].belt = 2.0;
+    good.statics.push(StaticDef::block(0.0, -1.0, 2.0, 0.4).crumbling(0.5, 3.0));
+    good.zones = vec![
+        zone(ZoneKind::Wind { push: vec2(9.0, -20.0), gust: 4.0 }),
+        zone(ZoneKind::Gravity { scale: -1.0 }),
+        zone(ZoneKind::Water),
+    ];
+    good.portals = vec![PortalDef { ends: [end(-8.0), end(8.0)], half: 1.0 }];
+    assert_eq!(maps::validate_fully(&good), Ok(()));
+    assert_eq!(maps::decode_share(&maps::encode_share(&good)).as_ref(), Ok(&good));
+
+    let last = good.statics.len() - 1;
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    let refuse = |part: MapPart, change: &dyn Fn(&mut MapDef)| {
+        let mut map = good.clone();
+        change(&mut map);
+        assert_eq!(maps::validate(&map).expect_err("bad").part, part, "{map:?}");
+        assert!(maps::decode_share(&maps::encode_share(&map)).is_err());
+    };
+    for v in [nan, inf, -inf, 1e30, -1e30] {
+        refuse(MapPart::Static(0), &|m| m.statics[0].belt = v);
+        refuse(MapPart::Static(last), &|m| {
+            m.statics[last].crumble = Some(CrumbleDef { delay: v, gone: 3.0 });
+        });
+        refuse(MapPart::Static(last), &|m| {
+            m.statics[last].crumble = Some(CrumbleDef { delay: 0.5, gone: v });
+        });
+        refuse(MapPart::Zone(0), &|m| {
+            m.zones[0].kind = ZoneKind::Wind { push: vec2(v, 0.0), gust: 0.0 };
+        });
+        refuse(MapPart::Zone(0), &|m| {
+            m.zones[0].kind = ZoneKind::Wind { push: vec2(1.0, 0.0), gust: v };
+        });
+        refuse(MapPart::Zone(1), &|m| m.zones[1].kind = ZoneKind::Gravity { scale: v });
+        refuse(MapPart::Zone(2), &|m| m.zones[2].half.x = v);
+        refuse(MapPart::Zone(2), &|m| m.zones[2].pos.y = v);
+        refuse(MapPart::Portal(0), &|m| m.portals[0].half = v);
+        refuse(MapPart::Portal(0), &|m| m.portals[0].ends[1].pos.x = v);
+        refuse(MapPart::Portal(0), &|m| m.portals[0].ends[0].facing = v);
+    }
+    refuse(MapPart::Portal(0), &|m| m.portals[0].ends[1] = m.portals[0].ends[0]);
+    refuse(MapPart::Zone(2), &|m| m.zones[2].half.y = 0.0);
+    refuse(MapPart::Map, &|m| m.zones = vec![m.zones[0]; 13]);
+    refuse(MapPart::Map, &|m| m.portals = vec![m.portals[0]; 5]);
 }

@@ -157,6 +157,8 @@ fn events() {
         GameEvent::VoteProgress { yes: 1, no: 0, needed: 2 },
         GameEvent::HostChanged { id: 4 },
         GameEvent::VoteEnded { target: 2, result: VoteResult::TimedOut },
+        GameEvent::Teleported { id: None, portal: 1, end: 0 },
+        GameEvent::Swapped { a: 1, from_a: pos, b: 2, from_b: pos },
     ];
     server_round_trip(ServerMsg::Events(EventBatch { tick: 1234, events }));
 }
@@ -209,7 +211,7 @@ fn snapshot_size_budget() {
             .map(|i| BulletState {
                 id: 20_000 + i as u16,
                 owner: 7,
-                kind: BulletFlags::BOUNCY | BulletFlags::HEAVY,
+                kind: BulletFlags::SWELLING | BulletFlags::HEAVY,
                 pos: at(i).into(),
                 vel: vec2(-34.0, 30.0).into(),
                 radius: 0.13.into(),
@@ -228,6 +230,17 @@ fn snapshot_size_budget() {
             ..Default::default()
         }),
         objective: Objective::Lives((0..8).map(|i| (i, 3)).collect()),
+        gadgets: (0..10)
+            .map(|i| GadgetState {
+                id: 300 + i as u16,
+                kind: GadgetKind::Molasses,
+                owner: 7,
+                pos: at(i).into(),
+                radius: 2.0.into(),
+                ticks: 600,
+            })
+            .collect(),
+        crumbles: (0..6).map(|index| CrumbleState { index, gone: true, ticks: 200 }).collect(),
     };
     let size = encode(&ServerMsg::Snapshot(snapshot)).len();
     println!("worst-case snapshot: {size} bytes, {} kB/s", size * 30 / 1000);

@@ -57,6 +57,8 @@ const STRAIN_WINDOW: f32 = 25.0;
 /// Props whose surface is this close to that of the blob are shown as predicted, and those
 /// further than the second number away are not, m.
 const BUBBLE: (f32, f32) = (0.3, 1.5);
+/// Whoever moves further than this in a tick has gone through a portal, m.
+const LEAP: f32 = 1.5;
 /// Predicted events are matched with the server's if they are at most this many ticks apart.
 const MATCH_TICKS: u32 = 12;
 
@@ -123,6 +125,8 @@ pub struct Predictor {
     expected: Expected,
     already_shown: Expected,
     pub shots: Shots,
+    /// Platforms giving way in the present, if that is where the blob is shown.
+    crumbles: Option<Vec<CrumbleState>>,
     pub stats: Diagnostics,
 }
 
@@ -149,6 +153,9 @@ fn apart(a: Place, b: Place) -> Place {
     (a.0 - b.0, turn(b.1, a.1))
 }
 fn between(a: Place, b: Place, t: f32) -> Place {
+    if a.0.distance(b.0) > LEAP {
+        return b;
+    }
     (a.0.lerp(b.0, t), lerp_angle(a.1, b.1, t))
 }
 
@@ -180,6 +187,7 @@ impl Predictor {
             expected: VecDeque::new(),
             already_shown: VecDeque::new(),
             shots: Shots::default(),
+            crumbles: None,
             stats: Diagnostics::default(),
         };
         p.fill();
@@ -479,6 +487,10 @@ impl Predictor {
         }
     }
 
+    pub fn crumbles(&self) -> Option<&[CrumbleState]> {
+        self.crumbles.as_deref()
+    }
+
     /// Replaces what the view has about the local blob, and whatever it touches.
     pub fn apply(&mut self, frame: &mut Frame, view: &View, dt: f64) {
         self.place_all(frame, &view.map);
@@ -487,6 +499,7 @@ impl Predictor {
 
     fn place_all(&mut self, frame: &mut Frame, map: &MapInstance) {
         let shown = self.shown.take();
+        self.crumbles = None;
         if !self.same_map(map) {
             return;
         }
@@ -534,6 +547,7 @@ impl Predictor {
             p.pos = self.sim.carried(p.pos, p.state.radius.get(), from, to);
         }
 
+        self.crumbles = Some(self.sim.crumble_states());
         let (a, b) = self.latest().expect("there is a place");
         p.vel = a.vel().lerp(b.vel(), self.fraction());
         if let Some(s) = self.sim.player_states().into_iter().find(|s| s.id == self.me) {
@@ -589,7 +603,8 @@ fn predictable(event: &GameEvent, me: PlayerId) -> bool {
         | GameEvent::ReloadFinished { id }
         | GameEvent::ShotFired { id, .. }
         | GameEvent::DryFire { id }
-        | GameEvent::BouncePadUsed { id: Some(id), .. } => id == me,
+        | GameEvent::BouncePadUsed { id: Some(id), .. }
+        | GameEvent::Teleported { id: Some(id), .. } => id == me,
         _ => false,
     }
 }

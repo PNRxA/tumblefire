@@ -31,6 +31,12 @@ pub fn all() -> Vec<MapDef> {
         tilt(),
         cutting_room(),
         loose_moorings(),
+        picnic(),
+        cloud_nine(),
+        lost_luggage(),
+        the_pier(),
+        topsy_turvy(),
+        low_tide(),
     ]
 }
 
@@ -284,6 +290,146 @@ fn loose_moorings() -> MapDef {
     m.finish()
 }
 
+/// Grass, two ledges, a table in the middle. Nothing here is out to get anybody.
+fn picnic() -> MapDef {
+    let mut m = Builder::new("Picnic", Theme::Meadow);
+    m.fixed(slab(0.0, 5.4, 25.0, 3.6));
+    m.fixed_pair(slab(-11.4, 4.5, 2.2, 1.4));
+    m.fixed_pair(ledge(-7.2, 2.3, 4.4));
+    m.fixed(ledge(0.0, -0.4, 5.6));
+
+    // The table: a sturdy top on two blocks.
+    m.fixed_pair(slab(-1.3, 4.3, 0.5, 1.3));
+    m.prop(plank(0.0, 4.13, 4.4, 0.3).density(1.6));
+    m.prop_pair(crate_on(-4.9, 5.4, 1.0));
+
+    m.spawn_pairs(&[(-1.6, -1.1), (-6.2, 1.6), (-8.4, 1.6), (-3.4, 4.7), (-11.4, 3.8)]);
+    m.finish()
+}
+
+/// Islands in the sky. Updrafts catch whoever falls between them, and the clouds do not hold for
+/// long.
+fn cloud_nine() -> MapDef {
+    let mut m = Builder::new("Cloud Nine", Theme::Cloudtop);
+    let island = |w: f32, h: f32| Shape::Poly {
+        points: vec![vec2(-w, 0.0), vec2(w, 0.0), vec2(w * 0.6, h), vec2(-w * 0.6, h)],
+    };
+    m.fixed(StaticDef::new(island(3.0, 1.7), vec2(0.0, 1.7)));
+    m.fixed_pair(StaticDef::new(island(3.1, 1.8), vec2(-11.6, 3.4)));
+    let updraft = ZoneKind::Wind { push: vec2(0.0, -44.0), gust: 0.0 };
+    m.zone_pair(updraft, (-8.4, -3.2), (-2.2, 9.0));
+
+    let cloud = |x: f32, top: f32, w: f32| slab(x, top, w, 0.5).one_way().crumbling(0.7, 3.5);
+    m.fixed_pair(cloud(-5.8, -3.4, 3.2));
+    m.fixed_pair(ledge(-11.8, -0.2, 3.8));
+    m.fixed(cloud(0.0, -1.6, 3.4));
+    m.fixed(cloud(0.0, -5.8, 3.0));
+
+    m.prop_pair(crate_on(-13.0, 3.4, 1.0));
+    m.prop_pair(barrel_on(-9.6, 3.4, PropKind::Barrel));
+    m.prop(barrel_on(0.0, 1.7, PropKind::ExplosiveBarrel));
+
+    m.spawn_pairs(&[(-1.8, 1.0), (-10.9, 2.7), (-14.2, 2.7), (-12.9, -0.9), (-10.7, -0.9)]);
+    m.finish()
+}
+
+/// Two luggage belts that feed each other through portals in the walls. Mind the suitcases.
+fn lost_luggage() -> MapDef {
+    let mut m = Builder::new("Lost Luggage", Theme::Neon);
+    m.fixed_pair(StaticDef::block(-15.7, 0.0, 0.8, 18.0));
+    m.fixed_pair(slab(-8.4, 6.6, 13.8, 2.6).belt(-3.2));
+    m.fixed(slab(0.0, 5.8, 3.0, 3.4));
+    m.fixed_pair(slab(-12.4, -1.8, 5.8, 0.6).belt(3.2));
+    m.fixed(ledge(0.0, 2.0, 5.4));
+    m.fixed_pair(ledge(-4.6, 3.6, 3.0));
+    m.fixed(ledge(0.0, -2.8, 4.0));
+    // In at the bottom, out at the top on the other side.
+    let left = std::f32::consts::PI;
+    m.portal(1.25, (-15.3, 5.3, 0.0), (15.3, -3.1, left));
+    m.portal(1.25, (15.3, 5.3, left), (-15.3, -3.1, 0.0));
+
+    for x in [-12.0, -8.5] {
+        m.prop_pair(crate_on(x, 6.6, 1.0));
+    }
+    m.prop_pair(crate_on(-11.2, -1.8, 0.9));
+    m.prop_pair(barrel_on(-4.4, 6.6, PropKind::Barrel));
+    m.prop(barrel_on(0.0, 5.8, PropKind::ExplosiveBarrel));
+
+    m.spawn_pairs(&[(-1.5, 1.3), (-5.4, 2.9), (-3.8, 2.9), (-1.1, -3.5)]);
+    m.finish()
+}
+
+/// A plain jetty. Falling off means a swim, not the end.
+fn the_pier() -> MapDef {
+    let mut m = Builder::new("The Pier", Theme::Lagoon);
+    m.fixed(slab(0.0, 8.4, 32.0, 1.6));
+    m.fixed(slab(0.0, 4.2, 19.0, 0.6));
+    for x in [-8.0_f32, -2.8, 2.8, 8.0] {
+        m.fixed(slab(x, 4.8, 0.6, 3.6));
+    }
+    m.fixed_pair(ledge(-11.4, 5.5, 2.4));
+    m.fixed_pair(ledge(-6.2, 1.2, 4.0));
+    m.fixed(ledge(0.0, -1.5, 5.0));
+    m.zone(ZoneKind::Water, (-17.5, 17.5), (6.0, 10.0));
+
+    m.prop_pair(crate_on(-4.4, 4.2, 1.0));
+    m.prop_pair(crate_on(-13.4, 6.4, 1.0));
+
+    m.spawn_pairs(&[(-1.5, -2.2), (-5.2, 0.5), (-7.3, 0.5), (-1.6, 3.5), (-8.2, 3.5)]);
+    m.finish()
+}
+
+/// Two shafts in which gravity points the other way.
+fn topsy_turvy() -> MapDef {
+    let mut m = Builder::new("Topsy Turvy", Theme::Orbit);
+    m.fixed(slab(0.0, 6.0, 23.0, 3.0));
+    // Ceilings to stand on, from below.
+    m.fixed_pair(slab(-7.8, -5.8, 7.4, 1.0));
+    m.zone_pair(ZoneKind::Gravity { scale: -1.0 }, (-10.4, -5.2), (-5.4, 7.5));
+    m.fixed(slab(0.0, 1.6, 4.6, 0.6));
+    m.fixed_pair(slab(-13.8, 1.2, 3.8, 0.6));
+    m.fixed(ledge(0.0, -2.2, 3.6));
+    // Fences between here and there.
+    m.fixed_pair(slab(-7.8, 0.2, 2.2, 0.5));
+
+    m.prop_pair(
+        PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), vec2(-8.6, -4.28))
+            .density(0.7)
+            .hp(110.0),
+    );
+    m.prop(barrel_on(0.0, 1.6, PropKind::ExplosiveBarrel));
+    m.prop_pair(crate_on(-3.4, 6.0, 1.0));
+    m.prop_pair(crate_on(-14.6, 1.2, 1.0));
+
+    m.spawn_pairs(&[(-1.5, 0.9), (-2.0, 5.3), (-13.0, 0.5), (-6.6, -4.2), (-1.2, -2.9)]);
+    m.finish()
+}
+
+/// A harbour basin with things adrift in it, some of which go off.
+fn low_tide() -> MapDef {
+    let mut m = Builder::new("Low Tide", Theme::Lagoon);
+    m.fixed(slab(0.0, 8.2, 32.0, 1.8));
+    let shore = vec![vec2(-3.2, -2.7), vec2(2.4, -2.7), vec2(3.4, 2.7), vec2(-3.2, 2.7)];
+    m.fixed_pair(StaticDef::new(Shape::Poly { points: shore }, vec2(-13.0, 5.8)));
+    let rock = vec![vec2(-1.9, -3.2), vec2(1.9, -3.2), vec2(3.0, 3.2), vec2(-3.0, 3.2)];
+    m.fixed(StaticDef::new(Shape::Poly { points: rock }, vec2(0.0, 5.2)));
+    m.zone(ZoneKind::Water, (-10.8, 10.8), (4.0, 10.0));
+    m.fixed_pair(ledge(-6.4, 0.4, 3.4));
+    m.fixed_pair(ledge(-13.0, -0.6, 3.6));
+    m.fixed(ledge(0.0, -1.6, 4.0));
+    m.fixed_pair(ledge(-7.6, -3.8, 3.0).moving(motion(3.4, 0.0, 9.0, 0.0)));
+
+    // Rafts and flotsam.
+    m.prop_pair(plank(-6.4, 3.9, 3.4, 0.45).density(0.8));
+    m.prop_pair(barrel_on(-6.4, 3.66, PropKind::Barrel));
+    m.prop_pair(barrel_on(-3.9, 4.6, PropKind::ExplosiveBarrel));
+    m.prop_pair(crate_on(-9.4, 4.4, 1.0));
+    m.prop_pair(crate_on(-14.4, 3.1, 1.0));
+
+    m.spawn_pairs(&[(-1.2, 1.3), (-12.4, 2.4), (-5.4, -0.3), (-13.4, -1.3), (-1.2, -2.3)]);
+    m.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,9 +437,10 @@ mod tests {
     #[test]
     fn maps_are_well_formed() {
         let maps = all();
-        assert_eq!(maps.len(), 8);
+        assert_eq!(maps.len(), 14);
         for map in maps {
             let name = &map.name;
+            assert_eq!(validate_fully(&map), Ok(()), "{name}");
             assert!(map.spawns.len() >= crate::MAX_PLAYERS, "{name}");
             assert!(map.spawns.iter().all(|&p| !map.is_out(p)), "{name}");
             for (i, a) in map.spawns.iter().enumerate() {

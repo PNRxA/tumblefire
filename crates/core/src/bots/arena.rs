@@ -52,6 +52,8 @@ pub struct Solid<'a> {
     pub one_way: bool,
     pub prop: bool,
     pub moving: bool,
+    /// See [`StaticDef::belt`].
+    pub belt: f32,
 }
 
 /// A circle touching something.
@@ -80,6 +82,7 @@ impl<'a> Solid<'a> {
             one_way: false,
             prop: false,
             moving: false,
+            belt: 0.0,
         }
     }
 
@@ -171,6 +174,7 @@ impl<'a> Arena<'a> {
             .map(|s| {
                 let mut solid = Solid::scripted(&s.shape, s.pos, s.rot, s.motion, t);
                 solid.one_way = s.one_way;
+                solid.belt = s.belt;
                 solid
             })
             .collect();
@@ -192,6 +196,24 @@ impl<'a> Arena<'a> {
     pub fn with_brief(mut self, brief: Brief) -> Self {
         self.brief = brief;
         self
+    }
+
+    /// Leaves out platforms that have crumbled. Call it right after `new`.
+    pub fn without_crumbled(mut self, crumbles: &[CrumbleState]) -> Self {
+        let mut index = 0;
+        self.solids.retain(|_| {
+            index += 1;
+            !crumbles.iter().any(|c| c.gone && c.index as usize == index - 1)
+        });
+        self
+    }
+
+    /// What zones do to a blob at `p`, `t` seconds from now.
+    pub fn ambience(&self, p: Vec2, radius: f32, t: f32) -> Ambience {
+        if self.map.def.zones.is_empty() {
+            return Ambience { push: Vec2::ZERO, gravity: 1.0, water: 0.0 };
+        }
+        self.map.def.ambience(p, radius, self.map.time_at(self.tick as f64) + t)
     }
 
     pub fn player(&self, id: PlayerId) -> Option<&'a PlayerState> {

@@ -257,6 +257,56 @@ pub enum GameEvent {
     HostChanged {
         id: PlayerId,
     },
+
+    // ---- map elements and what cards leave about ----
+    /// Something went through a portal: a blob, or `None` for anything else.
+    Teleported {
+        id: Option<PlayerId>,
+        portal: u8,
+        /// The end it went in at.
+        end: u8,
+    },
+    /// A bullet went through a portal.
+    BulletTeleported {
+        bullet: BulletId,
+        from: QVec,
+        to: QVec,
+    },
+    /// A platform was touched and will give way in a moment. `index` is into [`MapDef::statics`],
+    /// as in the next two.
+    PlatformCrumbling {
+        index: u16,
+    },
+    PlatformFell {
+        index: u16,
+    },
+    PlatformBack {
+        index: u16,
+    },
+    GadgetPlaced(GadgetState),
+    /// It went off, was used up or ran out.
+    GadgetGone {
+        id: u16,
+        pos: QVec,
+        used: bool,
+    },
+    /// Two players have traded places; both positions are those before the swap.
+    Swapped {
+        a: PlayerId,
+        from_a: QVec,
+        b: PlayerId,
+        from_b: QVec,
+    },
+    /// Pulled towards a point by a tether.
+    Yanked {
+        id: PlayerId,
+        to: QVec,
+    },
+    /// This prop will blow up in `ticks`.
+    PropPrimed {
+        id: PropId,
+        ticks: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +349,8 @@ pub enum DamageKind {
     /// Left the arena.
     RingOut,
     SuddenDeath,
+    /// Ran into or landed on by another blob.
+    Ram,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

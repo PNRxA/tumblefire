@@ -1,6 +1,7 @@
 //! `cargo test --release -p tumblefire-core --test perf -- --nocapture` prints the numbers.
 
 use std::time::Instant;
+use tumblefire_core::cards::CARDS;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::sim::Sim;
@@ -10,6 +11,28 @@ use tumblefire_core::{Vec2, maps};
 /// 8 blobs, at least 80 bullets and 40 props that never come to rest.
 #[test]
 fn worst_case_tick() {
+    crowd(4, |_| {}, 80, 36);
+}
+
+/// The same in the water, with everything that the cards can leave about.
+#[test]
+fn worst_case_tick_with_gadgets() {
+    let low_tide = maps::all().iter().position(|m| m.name == "Low Tide").expect("exists");
+    let cards = |s: &mut Stats| {
+        let all = ["Sinkhole", "Sinkhole", "Molasses", "Molasses", "Potholes", "Potholes"];
+        let more = ["Pet Moon", "Pet Moon", "Second Opinion", "Fish Story", "Understudy"];
+        for name in all.iter().chain(&more) {
+            let card = CARDS.iter().find(|c| c.name == *name).expect("a card");
+            (card.apply)(s);
+        }
+        s.fire_interval = 0.1;
+        s.damage = 1.0;
+        s.pulse_cooldown = 0.5;
+    };
+    crowd(low_tide, cards, 80, 12);
+}
+
+fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
     let mut stats = Stats {
         fire_interval: 0.1,
         magazine: 60,
@@ -21,9 +44,10 @@ fn worst_case_tick() {
         knockback: 3.0,
         ..Default::default()
     };
+    cards(&mut stats);
     stats.sanitize();
 
-    let mut map = maps::all().swap_remove(4);
+    let mut map = maps::all().swap_remove(map);
     for prop in &mut map.props {
         prop.hp = None;
     }
@@ -37,7 +61,7 @@ fn worst_case_tick() {
         let at = sim.map().def.spawns[id as usize];
         sim.spawn_blob(id, at, 0, SpawnKind::RoundStart);
     }
-    let (mut times, mut bullets, mut props) = (vec![], 0, 0);
+    let (mut times, mut bullets, mut props, mut gadgets) = (vec![], 0, 0, 0);
     for tick in 1..=900_u32 {
         for id in 0..8_u8 {
             let aim = Vec2::from_angle(tick as f32 * 0.07 + id as f32) * 10.0;
@@ -57,13 +81,16 @@ fn worst_case_tick() {
         sim.drain_events();
         bullets += sim.bullets().len();
         props += sim.props().len();
+        gadgets = gadgets.max(sim.gadget_states().len());
     }
     times.sort_by(f64::total_cmp);
     let mean = times.iter().sum::<f64>() / times.len() as f64;
     let (p99, max) = (times[times.len() * 99 / 100], times[times.len() - 1]);
     let (bullets, props) = (bullets / 900, props / 900);
-    println!("{bullets} bullets, {props} props: mean {mean:.3} p99 {p99:.3} max {max:.3} ms");
-    assert!(bullets >= 80 && props >= 36, "not much of a worst case");
+    println!(
+        "{bullets} bullets, {props} props, up to {gadgets} gadgets: mean {mean:.3} p99 {p99:.3} max {max:.3} ms"
+    );
+    assert!(bullets >= enough && props >= crates, "not much of a worst case");
     // Generous, since tests share the machine; unoptimised builds get more.
     let limit = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
     assert!(mean < limit, "{mean} ms");

@@ -56,6 +56,9 @@ fn draw(sim: &Sim) -> String {
         Theme::Meadow => ("#bfe3ea", "#5a8f4e"),
         Theme::Neon => ("#120c26", "#4336a0"),
         Theme::Desert => ("#f0d9a8", "#b5834a"),
+        Theme::Lagoon => ("#10283f", "#7a6a58"),
+        Theme::Orbit => ("#0b0e22", "#76809c"),
+        Theme::Cloudtop => ("#8fc7ee", "#c79a6b"),
     };
     let mut svg = String::new();
     let _ = writeln!(
@@ -64,6 +67,16 @@ fn draw(sim: &Sim) -> String {
          <rect x='-17.5' y='-10.5' width='35' height='21' fill='#111'/>\
          <rect x='-16' y='-9' width='32' height='18' fill='{sky}'/>"
     );
+    for z in &map.zones {
+        let (fill, arrow) = match z.kind {
+            ZoneKind::Wind { push, .. } => ("#ffffff", push * 0.05),
+            ZoneKind::Gravity { scale } => ("#b05cff", Vec2 { x: 0.0, y: scale * 2.0 }),
+            ZoneKind::Water => ("#2f9bd6", Vec2::ZERO),
+        };
+        let style = format!("fill='{fill}' fill-opacity='.25'");
+        shape(&mut svg, &Shape::Box { half: z.half }, z.pos, 0.0, &style);
+        path(&mut svg, z.pos, z.pos + arrow, fill);
+    }
     for h in &map.hazards {
         let (pos, rot) = h.motion.map_or((h.pos, h.rot), |m| m.pose(h.pos, h.rot, time));
         if let Some(m) = h.motion {
@@ -88,12 +101,30 @@ fn draw(sim: &Sim) -> String {
             Surface::Ice => "#d8f3ff",
             Surface::Rubber => "#ff5fa8",
         };
-        let edge = if s.one_way {
+        let edge = if s.crumble.is_some() {
+            "stroke='#fc3' stroke-width='.1' stroke-dasharray='.1 .2'"
+        } else if s.one_way {
             "stroke='#fff' stroke-width='.06' stroke-dasharray='.25 .15'"
         } else {
             ""
         };
         shape(&mut svg, &s.shape, pos, rot, &format!("fill='{fill}' {edge}"));
+    }
+    for s in map.statics.iter().filter(|s| s.belt != 0.0) {
+        let top = match &s.shape {
+            Shape::Ball { radius } => *radius,
+            Shape::Box { half } => half.length(),
+            Shape::Poly { points } => points.iter().map(|p| p.length()).fold(0.0, f32::max),
+        };
+        let at = s.pos - Vec2 { x: 0.0, y: top.min(0.8) };
+        path(&mut svg, at, at + Vec2 { x: s.belt * 0.5, y: 0.0 }, "#fc3");
+    }
+    for (p, color) in map.portals.iter().zip(["#ff8a1f", "#3fd0ff", "#9cff57", "#ff5fd0"]) {
+        for e in &p.ends {
+            let along = Vec2::from_angle(e.facing + std::f32::consts::FRAC_PI_2) * p.half;
+            path(&mut svg, e.pos - along, e.pos + along, color);
+            path(&mut svg, e.pos, e.pos + Vec2::from_angle(e.facing) * 0.8, color);
+        }
     }
     for p in &map.bounce_pads {
         shape(&mut svg, &Shape::Box { half: p.half }, p.pos, p.rot, "fill='#3df58a'");

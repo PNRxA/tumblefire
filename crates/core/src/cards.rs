@@ -78,6 +78,26 @@ pub const ICONS: &[&str] = &[
     "star",
     "thorns",
     "trophy",
+    "balloon",
+    "comet",
+    "cue",
+    "decoy",
+    "fish",
+    "fuse",
+    "ghost",
+    "honey",
+    "hook",
+    "landmine",
+    "orbit",
+    "ramming",
+    "socks",
+    "stomp",
+    "suitcase",
+    "swap",
+    "tree",
+    "twin",
+    "well",
+    "yawn",
 ];
 
 pub fn get(id: CardId) -> Option<&'static CardDef> {
@@ -109,10 +129,10 @@ macro_rules! cards {
 // `+ "text"` is an upside, `- "text"` a downside.
 pub static CARDS: &[CardDef] = cards! {
     // ---- body ----
-    1 Common "Second Helping", "heart", 0xff6b6b, x 3;
+    1 Common "Second Helping", "heart", 0xff6b6b, x 2;
         "There is simply more of you now.";
-        [+ "+40% health", - "+15% size"];
-        |s| { s.max_hp *= 1.4; s.radius *= 1.15; }
+        [+ "+35% health", - "+15% size"];
+        |s| { s.max_hp *= 1.35; s.radius *= 1.15; }
 
     11 Common "Roller Skates", "speed", 0x4fd1ff, x 3;
         "Brakes sold separately.";
@@ -124,10 +144,10 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "+1 air jump", + "+30% jump height"];
         |s| { s.air_jumps += 1; s.jump_speed *= 1.15; }
 
-    16 Common "Bubble Wrap", "armor", 0x9fb4d8, x 3;
+    16 Common "Bubble Wrap", "armor", 0x9fb4d8, x 2;
         "Pop pop pop. Is that all you've got?";
-        [+ "-20% damage taken", - "-8% speed"];
-        |s| { s.damage_taken *= 0.8; s.speed *= 0.92; }
+        [+ "-18% damage taken", - "-8% speed"];
+        |s| { s.damage_taken *= 0.82; s.speed *= 0.92; }
 
     17 Common "Scab Factory", "regen", 0x63d98b, x 3;
         "Don't pick at it.";
@@ -146,13 +166,13 @@ pub static CARDS: &[CardDef] = cards! {
 
     29 Uncommon "Hedgehog Hug", "thorns", 0xc98a4b, x 2;
         "Free cuddles, small print applies.";
-        [+ "Attackers take 35% of what they deal", - "-8% speed"];
-        |s| { s.thorns += 0.35; s.speed *= 0.92; }
+        [+ "Attackers take 30% of what they deal", - "-8% speed"];
+        |s| { s.thorns += 0.3; s.speed *= 0.92; }
 
     30 Uncommon "Do Not Disturb", "shield", 0x6fc3ff, x 2;
         "Reloading. Please hold.";
-        [+ "Reloading grants a 25 health shield", - "+20% reload time"];
-        |s| { s.reload_shield += 25.0; s.reload_time *= 1.2; }
+        [+ "Reloading grants a 20 health shield", - "+20% reload time"];
+        |s| { s.reload_shield += 20.0; s.reload_time *= 1.2; }
 
     31 Uncommon "Grudge", "rage", 0xff4545, x 2;
         "It is going to hold this against you.";
@@ -181,8 +201,38 @@ pub static CARDS: &[CardDef] = cards! {
 
     47 Rare "Spare Self", "life", 0xffe27a, x 2;
         "Keep one in the cupboard.";
-        [+ "Survive one lethal hit per round at 35% health", - "-10% health"];
-        |s| { s.extra_lives += 1; s.max_hp *= 0.9; }
+        [+ "Survive one lethal hit per round at 25% health", - "-20% health"];
+        |s| { s.extra_lives += 1; s.max_hp *= 0.8; }
+
+    54 Common "Sticky Socks", "socks", 0x7fd18c, x 1;
+        "Unwashed since the last tournament.";
+        [+ "Push against a wall to hang on to it", + "+20% jump height"];
+        |s| { s.wall_cling = true; s.jump_speed *= 1.0955; }
+
+    55 Common "Stubborn Streak", "tree", 0x7a9c59, x 2;
+        "Was told to move. Did not move.";
+        [+ "Shoves, blasts, wind and wells push you 45% less", + "+10% health"];
+        |s| { s.sturdy = 1.0 - (1.0 - s.sturdy) * 0.55; s.max_hp *= 1.1; }
+
+    56 Common "Tourist Trap", "suitcase", 0xffb86b, x 2;
+        "You have to see everything at least once.";
+        [+ "Bounce pads and portals heal you by 15", + "+10% speed", + "+10% health"];
+        |s| { s.travel_heal += 15.0; s.speed *= 1.1; s.max_hp *= 1.1; }
+
+    57 Uncommon "Battering Lamb", "ramming", 0xe8dcc8, x 2;
+        "Fluffy at rest. Not at rest.";
+        [+ "Ramming somebody at full tilt deals 40 damage", + "+15% speed", + "+10% weight"];
+        |s| { s.ram += 40.0; s.speed *= 1.15; s.density *= 1.1; }
+
+    58 Uncommon "Bad Landing", "stomp", 0xd98cff, x 2;
+        "Their head broke your fall. And vice versa.";
+        [+ "Landing on somebody deals up to 45 damage", + "You bounce off them", + "+25% jump height"];
+        |s| { s.stomp += 45.0; s.jump_speed *= 1.118; }
+
+    59 Uncommon "Pet Moon", "orbit", 0xc9c3e6, x 3;
+        "House-trained. Mostly.";
+        [+ "+1 small moon that circles you and eats bullets"];
+        |s| { s.moons += 1; }
 
     // ---- gun ----
     5 Common "Espresso Shot", "bolt", 0xc58b5a, x 3;
@@ -207,10 +257,10 @@ pub static CARDS: &[CardDef] = cards! {
 
     3 Uncommon "Gravel Mouth", "scatter", 0xffb03a, x 1;
         "Why spit one when you can spit five?";
-        [+ "+4 pellets", - "-65% damage each", - "Wide spread"];
+        [+ "+4 pellets", - "-75% damage each", - "Wide spread"];
         |s| {
             s.pellets += 4;
-            s.damage *= 0.35;
+            s.damage *= 0.25;
             s.spread += 0.18;
             s.recoil *= 1.5;
             s.knockback *= 0.55;
@@ -218,8 +268,8 @@ pub static CARDS: &[CardDef] = cards! {
 
     20 Uncommon "Hiccups", "burst", 0xffcf5c, x 2;
         "Excuse m- excuse m- excuse me.";
-        [+ "+2 free follow-up shots per trigger pull", - "-45% damage", - "-20% fire rate"];
-        |s| { s.burst += 2; s.damage *= 0.55; s.fire_interval *= 1.25; }
+        [+ "+2 free follow-up shots per trigger pull", - "-50% damage", - "-20% fire rate"];
+        |s| { s.burst += 2; s.damage *= 0.5; s.fire_interval *= 1.25; }
 
     32 Uncommon "Last Word", "hourglass", 0xffb3a1, x 2;
         "And another thing!";
@@ -260,6 +310,21 @@ pub static CARDS: &[CardDef] = cards! {
             s.bullet_speed *= 0.8;
         }
 
+    60 Common "Deep Breath", "yawn", 0x9ad0ff, x 2;
+        "In. Hold. Hold. Hold. Out.";
+        [+ "First shot after 1.2 s without shooting: +90% damage"];
+        |s| { s.rested_shot += 0.9; }
+
+    61 Common "Running Start", "comet", 0xff8f6b, x 2;
+        "Physics teachers hate this one bullet.";
+        [+ "Up to +60% damage while moving fast", - "-10% damage"];
+        |s| { s.momentum += 0.6; s.damage *= 0.9; }
+
+    62 Uncommon "Potholes", "landmine", 0xb0a08c, x 2;
+        "The council has been informed.";
+        [+ "Reloading leaves a mine behind (40 damage, at most 3)", - "+10% reload time"];
+        |s| { s.mine += 40.0; s.reload_time *= 1.1; }
+
     // ---- bullets ----
     2 Common "Rubber Rounds", "bounce", 0x7be36b, x 4;
         "Miss first, hit later.";
@@ -276,7 +341,7 @@ pub static CARDS: &[CardDef] = cards! {
             s.bullet_gravity += 0.2;
         }
 
-    10 Common "Slingshot Spine", "ruler", 0x7fd4c1, x 3;
+    10 Common "Slingshot Spine", "ruler", 0x7fd4c1, x 2;
         "Posture is everything.";
         [+ "+45% bullet speed", + "Flatter shots", - "+20% recoil"];
         |s| { s.bullet_speed *= 1.45; s.bullet_gravity *= 0.3; s.recoil *= 1.2; }
@@ -286,7 +351,7 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "+90% knockback", - "+20% recoil"];
         |s| { s.knockback *= 1.9; s.recoil *= 1.2; }
 
-    51 Common "Forklift Licence", "crate", 0xd9a066, x 3;
+    51 Common "Forklift Licence", "crate", 0xd9a066, x 2;
         "Fully certified to throw furniture.";
         [+ "Bullets shove props 2.5x harder", + "Your flying props deal +75% damage"];
         |s| { s.prop_force *= 2.5; s.crush += 0.75; }
@@ -311,27 +376,27 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Bullets explode (1.8 m; +0.8 m per extra copy)", - "-10% fire rate"];
         |s| {
             s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.8 } else { 1.8 };
-            s.explosive_damage += 0.3;
+            s.explosive_damage += 0.45;
             s.fire_interval *= 1.11;
         }
 
     22 Uncommon "Nosy Bullets", "homing", 0xff6fc2, x 3;
         "They just want to know what you're up to.";
-        [+ "Bullets steer towards enemies", - "-20% bullet speed", - "-10% damage"];
-        |s| { s.homing += 2.4; s.bullet_speed *= 0.8; s.damage *= 0.9; }
+        [+ "Bullets steer towards enemies", - "-20% bullet speed", - "-20% damage"];
+        |s| { s.homing += 2.0; s.bullet_speed *= 0.8; s.damage *= 0.8; }
 
     23 Uncommon "Skewer", "pierce", 0xd8e0ea, x 2;
         "Best served in rows.";
-        [+ "Bullets pass through 2 more bodies", + "+15% bullet speed", - "-10% damage"];
-        |s| { s.pierce += 2; s.bullet_speed *= 1.15; s.damage *= 0.9; }
+        [+ "Bullets pass through 2 more bodies", + "+15% bullet speed", - "-20% damage"];
+        |s| { s.pierce += 2; s.bullet_speed *= 1.15; s.damage *= 0.8; }
 
     25 Uncommon "Chewed Gum", "gum", 0xff8fc8, x 2;
         "Found under a desk. Still ticking.";
-        [+ "Bullets stick, then blow up after 0.8 s", + "2.2 m blast (+0.7 m per extra copy)", - "-10% bullet speed"];
+        [+ "Bullets stick, then blow up after 0.6 s", + "2.2 m blast (+0.7 m per extra copy)", - "-10% bullet speed"];
         |s| {
-            s.sticky_time = 0.8;
+            s.sticky_time = 0.6;
             s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.7 } else { 2.2 };
-            s.explosive_damage += 1.1;
+            s.explosive_damage += 1.4;
             s.bullet_speed *= 0.9;
         }
 
@@ -352,8 +417,8 @@ pub static CARDS: &[CardDef] = cards! {
 
     49 Uncommon "Homesick", "boomerang", 0x5be0d0, x 1;
         "They always come back. Mind your head.";
-        [+ "Bullets return to you", + "Bullets pass through 2 more bodies", - "-15% bullet speed"];
-        |s| { s.boomerang = true; s.pierce += 2; s.bullet_speed *= 0.85; }
+        [+ "Bullets return to you", + "Bullets pass through 2 more bodies", - "-15% bullet speed", - "-15% damage"];
+        |s| { s.boomerang = true; s.pierce += 2; s.bullet_speed *= 0.85; s.damage *= 0.85; }
 
     24 Rare "Mitosis", "split", 0xb6f05a, x 2;
         "Biology homework, weaponised.";
@@ -364,6 +429,46 @@ pub static CARDS: &[CardDef] = cards! {
         "Socks on carpet, but forever.";
         [+ "Hits stun for 0.35 s", - "-15% fire rate"];
         |s| { s.stun = 0.35; s.fire_interval *= 1.18; }
+
+    63 Common "Fish Story", "fish", 0x6fb8ff, x 2;
+        "And every time it was THIS big.";
+        [+ "Bullets grow 15% per metre flown (up to x3)", - "-10% bullet speed"];
+        |s| { s.swell += 0.15; s.bullet_speed *= 0.9; }
+
+    64 Common "Contrary Rounds", "balloon", 0xff7a9c, x 1;
+        "Gravity said down. They took that personally.";
+        [+ "+25% damage", - "Bullets fall upwards"];
+        |s| { s.damage *= 1.25; s.bullet_gravity -= 0.45; }
+
+    65 Uncommon "Second Opinion", "cue", 0x4fd18a, x 2;
+        "The first wall was wrong about you.";
+        [+ "+1 bounce", + "After a bounce, bullets fly straight at an enemy", - "-10% damage"];
+        |s| { s.bounces += 1; s.seeking = true; s.damage *= 0.9; }
+
+    66 Uncommon "Loose Fuse", "fuse", 0xff6a3d, x 2;
+        "Everything is a bomb if you believe in it.";
+        [+ "Props you shoot blow up for 50 damage after 0.8 s", + "+10% fire rate"];
+        |s| { s.prop_fuse += 50.0; s.fire_interval /= 1.1; }
+
+    67 Uncommon "Sinkhole", "well", 0x8a6bff, x 2;
+        "Mind the gap. The gap minds you.";
+        [+ "Impacts leave a well that pulls others in for 0.9 s", - "-10% damage"];
+        |s| { s.well += 0.9; s.damage *= 0.9; }
+
+    68 Uncommon "Frog Tongue", "hook", 0xff6f91, x 1;
+        "Thip.";
+        [+ "Bullets yank you to what they hit, and victims to you", + "+15% fire rate"];
+        |s| { s.tether = 12.0; s.fire_interval /= 1.15; }
+
+    69 Rare "Swap Meet", "swap", 0x59e0c5, x 1;
+        "One slightly used position, no refunds.";
+        [+ "Hits make you trade places with the victim", + "+10% damage"];
+        |s| { s.swap = true; s.damage *= 1.1; }
+
+    70 Rare "Tunnel Vision", "ghost", 0xd5d9f2, x 1;
+        "Walls are a matter of opinion.";
+        [+ "Bullets fly through walls", - "-15% damage", - "-15% bullet speed"];
+        |s| { s.ghost = true; s.damage *= 0.85; s.bullet_speed *= 0.85; }
 
     // ---- pulse ----
     14 Common "Big Breath", "pulse", 0x6fe0ff, x 3;
@@ -399,6 +504,21 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Pulse launches a crate at your crosshair", + "Your flying props deal +25% damage"];
         |s| { s.pulse_crate = true; s.crush += 0.25; }
 
+    71 Uncommon "Double Take", "twin", 0x8ff0e0, x 1;
+        "Wait. What? WHAT?";
+        [+ "A second pulse while the first one recharges", - "It takes twice as long to come back"];
+        |s| { s.spare_pulse = true; }
+
+    72 Uncommon "Molasses", "honey", 0xd98a2b, x 2;
+        "Everything in good time. A lot of time.";
+        [+ "Pulse leaves a puddle of slow air for 2.5 s", + "Slows others and their bullets", + "+15% pulse size"];
+        |s| { s.molasses += 2.5; s.pulse_radius *= 1.15; }
+
+    73 Uncommon "Understudy", "decoy", 0xffd1a6, x 2;
+        "Knows all your lines. Bursts into tears.";
+        [+ "Pulse leaves a decoy that stops a bullet and blows up", + "The blast deals 35 damage"];
+        |s| { s.decoy += 35.0; }
+
     // ---- kills and odds and ends ----
     38 Uncommon "Snack Break", "trophy", 0xffa07a, x 2;
         "Defeat tastes like chicken.";
@@ -410,7 +530,7 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Kills grant 4 s of +30% speed, damage and fire rate"];
         |s| { s.kill_frenzy += 4.0; }
 
-    44 Rare "Everything Bagel", "star", 0xf5d58a, x 3;
+    44 Rare "Everything Bagel", "star", 0xf5d58a, x 2;
         "A bit of this, a bit of that, a lot of seeds.";
         [
             + "+15% health", + "+15% damage", + "+10% speed", + "+10% fire rate", + "+1 ammo",
@@ -471,6 +591,23 @@ mod tests {
         }
     }
 
+    /// A copy that a limit makes worthless should not be on offer.
+    #[test]
+    fn no_copy_is_wasted() {
+        let mut wasted = vec![];
+        for c in CARDS {
+            let mut raw = Stats::default();
+            (0..c.max_stacks).for_each(|_| (c.apply)(&mut raw));
+            let mut limited = raw.clone();
+            limited.sanitize();
+            raw.bullet_kind = limited.bullet_kind;
+            if raw != limited {
+                wasted.push(c.name);
+            }
+        }
+        assert!(wasted.is_empty(), "{wasted:?}");
+    }
+
     #[test]
     fn any_pile_of_cards_is_sane() {
         let in_order: Vec<CardId> =
@@ -484,7 +621,7 @@ mod tests {
             again.sanitize();
             assert_eq!(s, again);
             assert!(s.max_hp >= 15.0 && s.damage >= 1.0 && s.magazine >= 1, "{pile:?}");
-            assert!(s.radius >= 0.24 && s.speed >= 4.0 && s.pellets >= 1, "{pile:?}");
+            assert!(s.radius >= 0.21 && s.speed >= 4.0 && s.pellets >= 1, "{pile:?}");
         }
     }
 

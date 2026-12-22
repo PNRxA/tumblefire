@@ -1,11 +1,11 @@
 //! `--fx-demo[=option,...]`: a local match on a map with one of everything, with extra events and
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
-//! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`), `calm` (no
-//! extra events) and `closing` (sudden death from the start).
+//! Options: a theme name (`dusk`, `foundry`, `glacier`, `meadow`, `neon`, `desert`,
+//! `lagoon`, `orbit`, `cloudtop`), `calm` (no extra events) and `closing` (sudden death from the start).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
-//! out some cards at the start of each match; `absurd` hands out the piles that fill the arena with
+//! out some cards at the start of each match, `fresh` the newest ones; `absurd` hands out the piles that fill the arena with
 //! bullets and explosions, to see whether everything keeps up.
 
 use crate::net::{Backend, NetEvent};
@@ -32,6 +32,13 @@ pub struct Demo {
     bullets: BTreeMap<BulletId, BulletFlags>,
 }
 
+/// The card with the highest id, second highest, ...
+fn newest(i: usize) -> CardId {
+    let mut ids: Vec<_> = CARDS.iter().map(|c| c.id).collect();
+    ids.sort_by_key(|id| std::cmp::Reverse(id.0));
+    ids[i % 20]
+}
+
 impl Demo {
     pub fn from_args() -> Option<Self> {
         let args = Os::singleton().get_cmdline_user_args();
@@ -50,6 +57,9 @@ impl Demo {
             ("meadow", Theme::Meadow),
             ("neon", Theme::Neon),
             ("desert", Theme::Desert),
+            ("lagoon", Theme::Lagoon),
+            ("orbit", Theme::Orbit),
+            ("cloudtop", Theme::Cloudtop),
         ];
         let theme = themes.iter().find(|t| has(t.0)).map_or(Theme::Dusk, |t| t.1);
         let real = tumblefire_core::maps::all()
@@ -73,6 +83,8 @@ impl Demo {
             ];
             if has("absurd") {
                 ABSURD[i % 3].iter().map(|&c| CardId(c)).collect()
+            } else if has("fresh") {
+                (0..4).map(|k| newest(i * 4 + k)).collect()
             } else if !calm || has("cards") {
                 (0..4).map(|k| CARDS[(i * 11 + k * 7) % CARDS.len()].id).collect()
             } else {
@@ -227,7 +239,7 @@ impl Backend for Demo {
     }
 }
 
-/// Every kind of shape, surface, prop, joint, pad and hazard.
+/// Every kind of shape, surface, prop, joint, pad, hazard, zone and portal.
 fn map(theme: Theme) -> MapDef {
     use PropKind::*;
     let prop = |kind, shape, x: f32, y: f32| PropDef::new(kind, shape, vec2(x, y));
@@ -253,6 +265,8 @@ fn map(theme: Theme) -> MapDef {
         StaticDef::block(0.0, 3.7, 2.4, 0.4)
             .moving(MotionDef { spin: 0.8, ..slide(0.0, 0.0, 0.0) }),
         StaticDef::block(-13.8, 7.1, 1.4, 0.4).rotated(FRAC_PI_4 / 2.0),
+        StaticDef::block(-5.6, -3.4, 3.0, 0.5).one_way().crumbling(0.7, 3.0),
+        StaticDef::block(6.0, -2.0, 4.0, 0.6).belt(2.5),
     ];
     let boulder: Vec<Vec2> = (0..8)
         .map(|i| Vec2::from_angle(i as f32 * TAU / 8.0) * (0.62 + 0.12 * (i as f32 * 2.3).sin()))
@@ -361,6 +375,26 @@ fn map(theme: Theme) -> MapDef {
         joints,
         bounce_pads,
         hazards,
+        zones: vec![
+            ZoneDef {
+                kind: ZoneKind::Wind { push: vec2(0.0, -34.0), gust: 5.0 },
+                pos: vec2(-13.2, -5.6),
+                half: vec2(1.6, 3.0),
+            },
+            ZoneDef {
+                kind: ZoneKind::Gravity { scale: -1.0 },
+                pos: vec2(3.2, -6.6),
+                half: vec2(1.2, 2.4),
+            },
+            ZoneDef { kind: ZoneKind::Water, pos: vec2(13.8, 7.6), half: vec2(2.1, 1.4) },
+        ],
+        portals: vec![PortalDef {
+            ends: [
+                PortalEnd { pos: vec2(-2.9, 6.2), facing: PI },
+                PortalEnd { pos: vec2(14.6, -4.4), facing: PI },
+            ],
+            half: 1.1,
+        }],
         spawns: [
             (-7.0, 6.0),
             (6.0, 5.0),

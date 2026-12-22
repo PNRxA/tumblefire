@@ -317,6 +317,8 @@ impl Room {
             props: self.sim.prop_states(),
             own: self.sim.own_state(id),
             objective: self.objective(),
+            gadgets: self.sim.gadget_states(),
+            crumbles: self.sim.crumble_states(),
         }
     }
 

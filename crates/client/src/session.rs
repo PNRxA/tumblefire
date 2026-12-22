@@ -21,6 +21,20 @@ const MEMORY: Tick = 2 * TICK_RATE;
 /// Time does not jump further than this; whoever says so is mistaken. Five minutes.
 const LEAP: Tick = 300 * TICK_RATE;
 
+/// Every local player knows first about the platforms under their own feet: what has gone further
+/// counts.
+fn all_crumbles(mut a: Vec<CrumbleState>, b: Vec<CrumbleState>) -> Vec<CrumbleState> {
+    let progress = |c: &CrumbleState| (c.gone, std::cmp::Reverse(c.ticks));
+    for c in b {
+        match a.iter_mut().find(|x| x.index == c.index) {
+            Some(x) if progress(x) < progress(&c) => *x = c,
+            Some(_) => {}
+            None => a.push(c),
+        }
+    }
+    a
+}
+
 /// One local player's connection.
 pub struct Link {
     /// Their seat; see [`crate::couch`].
@@ -50,7 +64,7 @@ pub struct Session {
     links: Vec<Link>,
     /// Seat of the link that the view is fed from.
     feed: Option<usize>,
-    /// The last thing it was fed.
+    /// The last tick it was told about, and everything it was told about that one.
     fed: Option<EventBatch>,
     /// `None` until the first `Welcome`.
     pub view: Option<View>,
@@ -177,13 +191,7 @@ impl Session {
         self.feed = Some(link.slot);
         let recent = std::mem::take(&mut link.recent);
         let latest = link.latest.take();
-        // Go on after what was reported last. Usually that is known to the new one as well.
-        let last = self.fed.as_ref();
-        let known = last.and_then(|l| recent.iter().rposition(|b| b == l)).map(|i| i + 1);
-        let next = known.unwrap_or_else(|| {
-            recent.iter().position(|b| last.is_none_or(|l| b.tick > l.tick)).unwrap_or(recent.len())
-        });
-        for batch in recent.into_iter().skip(next) {
+        for batch in recent {
             self.show_later(batch);
         }
         if let (Some(view), Some(latest)) = (&mut self.view, latest) {
@@ -309,9 +317,16 @@ impl Session {
     }
 
     /// Hands events to the view, except for what the local players have already seen their blobs
-    /// do.
+    /// do, and what has been reported already: a new feed may be ahead of the old one, or behind.
     fn show_later(&mut self, mut batch: EventBatch) {
-        self.fed = Some(batch.clone());
+        match &mut self.fed {
+            Some(fed) if batch.tick < fed.tick => return,
+            Some(fed) if batch.tick == fed.tick => {
+                batch.events.retain(|e| !fed.events.contains(e));
+                fed.events.extend_from_slice(&batch.events);
+            }
+            fed => *fed = Some(batch.clone()),
+        }
         for link in &mut self.links {
             if let Some(predictor) = &mut link.predictor {
                 predictor.strip(&mut batch);
@@ -346,6 +361,10 @@ impl Session {
                 predictor.apply(&mut self.frame, view, dt);
                 events.extend(predictor.take_events());
             }
+        }
+        let crumbles = self.links.iter().filter_map(|l| l.predictor.as_ref()?.crumbles());
+        if let Some(all) = crumbles.map(<[_]>::to_vec).reduce(all_crumbles) {
+            self.frame.crumbles = all;
         }
         events
     }
@@ -606,6 +625,15 @@ mod tests {
         for (id, missing) in deeds {
             assert!((-3..=6).contains(&missing), "{missing} for {id}");
         }
+    }
+
+    #[test]
+    fn everybodys_crumbling_platforms_count() {
+        let c = |index, gone, ticks| CrumbleState { index, gone, ticks };
+        let a = vec![c(1, false, 20), c(2, true, 50)];
+        let b = vec![c(1, false, 9), c(2, false, 1), c(3, false, 30)];
+        let all = vec![c(1, false, 9), c(2, true, 50), c(3, false, 30)];
+        assert_eq!(all_crumbles(a, b), all);
     }
 
     /// Nonsense from the server must not end the game.
