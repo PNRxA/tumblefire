@@ -10,15 +10,17 @@ use tumblefire_core::{Vec2, maps};
 /// 8 blobs, at least 80 bullets and 40 props that never come to rest.
 #[test]
 fn worst_case_tick() {
-    let mut stats = Stats::default();
-    stats.fire_interval = 0.1;
-    stats.magazine = 60;
-    stats.reload_time = 0.25;
-    stats.pellets = 2;
-    stats.bounces = 12;
-    stats.homing = 1.0;
-    stats.damage = 1.0;
-    stats.knockback = 3.0;
+    let mut stats = Stats {
+        fire_interval: 0.1,
+        magazine: 60,
+        reload_time: 0.25,
+        pellets: 2,
+        bounces: 12,
+        homing: 1.0,
+        damage: 1.0,
+        knockback: 3.0,
+        ..Default::default()
+    };
     stats.sanitize();
 
     let mut map = maps::all().swap_remove(4);

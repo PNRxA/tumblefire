@@ -109,7 +109,7 @@ macro_rules! cards {
 // `+ "text"` is an upside, `- "text"` a downside.
 pub static CARDS: &[CardDef] = cards! {
     // ---- body ----
-    1 Common "Second Helping", "heart", 0xff6b6b, x 4;
+    1 Common "Second Helping", "heart", 0xff6b6b, x 3;
         "There is simply more of you now.";
         [+ "+40% health", - "+15% size"];
         |s| { s.max_hp *= 1.4; s.radius *= 1.15; }
@@ -149,10 +149,10 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Attackers take 35% of what they deal", - "-8% speed"];
         |s| { s.thorns += 0.35; s.speed *= 0.92; }
 
-    30 Uncommon "Do Not Disturb", "shield", 0x6fc3ff, x 3;
+    30 Uncommon "Do Not Disturb", "shield", 0x6fc3ff, x 2;
         "Reloading. Please hold.";
-        [+ "Reloading grants a 35 health shield", - "+15% reload time"];
-        |s| { s.reload_shield += 35.0; s.reload_time *= 1.15; }
+        [+ "Reloading grants a 25 health shield", - "+20% reload time"];
+        |s| { s.reload_shield += 25.0; s.reload_time *= 1.2; }
 
     31 Uncommon "Grudge", "rage", 0xff4545, x 2;
         "It is going to hold this against you.";
@@ -205,7 +205,7 @@ pub static CARDS: &[CardDef] = cards! {
         [+ "Massive recoil: shoot down to fly", + "+20% damage", - "Massive recoil"];
         |s| { s.recoil = s.recoil * 1.8 + 3.0; s.damage *= 1.2; }
 
-    3 Uncommon "Gravel Mouth", "scatter", 0xffb03a, x 2;
+    3 Uncommon "Gravel Mouth", "scatter", 0xffb03a, x 1;
         "Why spit one when you can spit five?";
         [+ "+4 pellets", - "-65% damage each", - "Wide spread"];
         |s| {
@@ -308,11 +308,11 @@ pub static CARDS: &[CardDef] = cards! {
 
     21 Uncommon "Popcorn", "bomb", 0xffc93a, x 3;
         "Every kernel, every time.";
-        [+ "Bullets explode (+1.6 m blast)", - "-25% fire rate"];
+        [+ "Bullets explode (1.8 m; +0.8 m per extra copy)", - "-10% fire rate"];
         |s| {
-            s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.8 } else { 1.6 };
-            s.explosive_damage += 0.15;
-            s.fire_interval *= 1.33;
+            s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.8 } else { 1.8 };
+            s.explosive_damage += 0.3;
+            s.fire_interval *= 1.11;
         }
 
     22 Uncommon "Nosy Bullets", "homing", 0xff6fc2, x 3;
@@ -327,12 +327,12 @@ pub static CARDS: &[CardDef] = cards! {
 
     25 Uncommon "Chewed Gum", "gum", 0xff8fc8, x 2;
         "Found under a desk. Still ticking.";
-        [+ "Bullets stick, then blow up after 0.8 s", + "+1.9 m blast", - "-15% fire rate"];
+        [+ "Bullets stick, then blow up after 0.8 s", + "2.2 m blast (+0.7 m per extra copy)", - "-10% bullet speed"];
         |s| {
             s.sticky_time = 0.8;
-            s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.7 } else { 1.9 };
-            s.explosive_damage += 0.5;
-            s.fire_interval *= 1.18;
+            s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.7 } else { 2.2 };
+            s.explosive_damage += 1.1;
+            s.bullet_speed *= 0.9;
         }
 
     28 Uncommon "Mosquito Mode", "leech", 0xe0426f, x 3;
@@ -362,8 +362,8 @@ pub static CARDS: &[CardDef] = cards! {
 
     46 Rare "Doorknob Zap", "bolt", 0xfff06b, x 1;
         "Socks on carpet, but forever.";
-        [+ "Hits stun for 0.35 s", - "-25% fire rate"];
-        |s| { s.stun = 0.35; s.fire_interval *= 1.33; }
+        [+ "Hits stun for 0.35 s", - "-15% fire rate"];
+        |s| { s.stun = 0.35; s.fire_interval *= 1.18; }
 
     // ---- pulse ----
     14 Common "Big Breath", "pulse", 0x6fe0ff, x 3;

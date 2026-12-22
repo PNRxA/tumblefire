@@ -47,7 +47,7 @@ fn busy_maps_stay_sane() {
                 let axis = [1.0, 0.4, -1.0, -0.6, 0.0][(phase % 5) as usize];
                 let mut buttons = Buttons::empty();
                 buttons.set(Buttons::JUMP, (tick + id as u32 * 9) % 45 < 3);
-                buttons.set(Buttons::FIRE, phase % 3 == 0);
+                buttons.set(Buttons::FIRE, phase.is_multiple_of(3));
                 buttons.set(Buttons::PULSE, tick % 97 == id as u32);
                 let aim = Vec2::from_angle(tick as f32 * 0.05 + id as f32) * 9.0;
                 sim.set_input(id, InputFrame::new(tick, axis, aim, buttons));

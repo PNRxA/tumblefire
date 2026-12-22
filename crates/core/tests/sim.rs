@@ -482,7 +482,7 @@ fn pulse_turns_bullets_around() {
     t.run(60);
     assert_eq!(t.count(|e| matches!(e, GameEvent::BulletDeflected { by: 1, .. })), 1);
     assert_eq!(t.damage(1, DamageKind::Bullet), 0);
-    assert_eq!(t.damage(0, DamageKind::Bullet), 25);
+    assert_eq!(t.damage(0, DamageKind::Bullet), 28);
 }
 
 #[test]
@@ -537,15 +537,16 @@ fn recoil_moves_the_shooter() {
 fn bounces_and_cranky_ricochet() {
     let mut map = arena();
     map.statics.push(StaticDef::block(6.0, 0.0, 1.0, 12.0));
-    let shooter = with(&["Cranky Ricochet"]);
-    let base = shooter.damage;
-    let mut t = Test::new(map, &[(vec2(0.0, 0.0), shooter), (vec2(-4.0, STAND), Stats::default())]);
-    t.sim.set_frozen(1, true);
-    t.tap(0, vec2(9.0, 0.0), Buttons::FIRE);
-    t.run(60);
+    // Off the wall and into the victim on a pedestal behind the shooter.
+    map.statics.push(StaticDef::block(-4.0, 0.7, 0.8, 0.4));
+    let stats = with(&["Cranky Ricochet"]);
+    let expected = (stats.damage * 1.45).ceil() as u32;
+    let blobs = [(vec2(0.0, STAND), stats), (vec2(-4.0, 0.0), Stats::default())];
+    let mut t = Test::new(map, &blobs);
+    t.tap(0, vec2(5.36, 2.7), Buttons::FIRE);
+    t.run(40);
     assert_eq!(t.count(|e| matches!(e, GameEvent::BulletBounced { .. })), 1);
-    // Back at the shooter, who falls below its path, or into the far void.
-    assert!(base < 25.0);
+    assert_eq!(t.damage(1, DamageKind::Bullet), expected);
 
     // Straight down from above: bounces off the floor and up into the victim hovering there.
     let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Rubber Rounds"]))]);
@@ -582,8 +583,8 @@ fn status_effects() {
     d.run(300);
     let (direct, poison) = (d.damage(1, DamageKind::Bullet), d.damage(1, DamageKind::Poison));
     // Poison arrives in rounded-up chunks.
-    assert!(direct == 20 && (14..=26).contains(&poison), "{direct} + {poison}");
-    assert!((d.hp(1) - 66.0).abs() < 1.0, "{}", d.hp(1));
+    assert!(direct == 23 && (15..=26).contains(&poison), "{direct} + {poison}");
+    assert!((d.hp(1) - (100.0 - 22.4 * 1.7)).abs() < 1.0, "{}", d.hp(1));
 
     let d = duel(with(&["Hot Sauce"]), Stats::default());
     assert!(d.state(1).status.contains(StatusFlags::BURNING));
@@ -689,7 +690,7 @@ fn distance_last_shot_and_burst() {
     assert!(near >= 20 && far > near * 3 / 2, "{near} near, {far} far");
 
     let last = duel(edit(|s| (s.magazine, s.last_shot) = (1, 2.5)), Stats::default());
-    assert_eq!(last.damage(1, DamageKind::Bullet), 63);
+    assert_eq!(last.damage(1, DamageKind::Bullet), 70);
 
     let burst = duel(with(&["Hiccups"]), Stats::default());
     assert_eq!(burst.count(|e| matches!(e, GameEvent::ShotFired { .. })), 3);
@@ -722,11 +723,11 @@ fn lifesteal_thorns_armor_shield() {
     let before = t.hp(0);
     t.tap(0, vec2(2.5, STAND), Buttons::FIRE);
     t.run(40);
-    // 30% of 25 back, 35% of 25 reflected.
-    assert!((t.hp(0) - (before + 7.5 - 8.75)).abs() < 0.1, "{} -> {}", before, t.hp(0));
+    // 30% of a hit back, 35% reflected.
+    assert!((t.hp(0) - (before - 28.0 * 0.05)).abs() < 0.1, "{} -> {}", before, t.hp(0));
     assert!(t.count(|e| matches!(e, GameEvent::Healed { id: 0, .. })) >= 1);
 
-    assert_eq!(duel(Stats::default(), with(&["Bubble Wrap"])).damage(1, DamageKind::Bullet), 20);
+    assert_eq!(duel(Stats::default(), with(&["Bubble Wrap"])).damage(1, DamageKind::Bullet), 23);
 
     let mut t = Test::new(arena(), &[(vec2(0.0, STAND), with(&["Do Not Disturb"]))]);
     t.tap(0, vec2(0.0, -9.0), Buttons::FIRE);
@@ -734,7 +735,7 @@ fn lifesteal_thorns_armor_shield() {
     assert!(t.state(0).status.contains(StatusFlags::SHIELDED));
     t.sim.damage_blob(0, 45.0, None, DamageKind::Bullet, vec2(1.0, 0.0));
     t.run(1);
-    assert_eq!(t.hp(0), 90.0);
+    assert_eq!(t.hp(0), 80.0);
     assert!(!t.state(0).status.contains(StatusFlags::SHIELDED));
     assert_eq!(t.count(|e| matches!(e, GameEvent::ShieldHit { broken: true, .. })), 1);
 }

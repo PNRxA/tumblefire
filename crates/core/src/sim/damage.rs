@@ -4,7 +4,7 @@ use super::*;
 use rapier2d::parry::shape::Ball;
 
 /// Share of the damage players do to themselves with their own bullets, blasts and props.
-const SELF_DAMAGE: f32 = 0.5;
+const SELF_DAMAGE: f32 = 0.35;
 /// Seconds without damage until regeneration starts.
 const REGEN_DELAY: u32 = crate::ticks(3.0);
 /// Damage over time comes in ticks this far apart.

@@ -145,7 +145,7 @@ impl Default for Stats {
             kill_reload: false,
             kill_frenzy: 0.0,
 
-            damage: 25.0,
+            damage: 28.0,
             fire_interval: 0.28,
             magazine: 6,
             reload_time: 1.3,
