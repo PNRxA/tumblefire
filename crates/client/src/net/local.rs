@@ -20,6 +20,11 @@ impl Local {
         let me = room.join(&hello.name, hello.look).expect("a new room has space");
         Self { room, me, backlog: 0.0 }
     }
+
+    /// The complete state of the room right now.
+    pub fn welcome(&self) -> Welcome {
+        self.room.welcome_for(self.me)
+    }
 }
 
 impl Backend for Local {

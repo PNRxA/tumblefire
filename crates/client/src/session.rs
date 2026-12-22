@@ -1,0 +1,128 @@
+//! One stay in a room: the connection, the interpolated view of the arena, and the ping.
+
+use crate::net::{Backend, NetEvent};
+use crate::ui::state::HudState;
+use crate::view::{Frame, View};
+use std::time::Instant;
+use tumblefire_core::Vec2;
+use tumblefire_core::protocol::*;
+
+const PING_INTERVAL: f64 = 1.0;
+
+pub struct Session {
+    net: Box<dyn Backend>,
+    /// `None` until `Welcome`.
+    pub view: Option<View>,
+    /// The arena at the moment being shown.
+    pub frame: Frame,
+    /// Seconds since `Welcome`.
+    pub age: f64,
+    /// Smoothed round trip in milliseconds.
+    pub ping: Option<f32>,
+    started: Instant,
+    next_ping: f64,
+    seq: u32,
+}
+
+pub enum News {
+    /// We are in.
+    Joined(Box<HudState>),
+    Snapshot(Snapshot),
+    /// A request was refused; nothing to worry about.
+    Refused(String),
+    /// The connection is about to close, for this reason.
+    Error(ErrorCode, String),
+    Closed(String),
+}
+
+impl Session {
+    pub fn new(net: Box<dyn Backend>) -> Self {
+        Self {
+            net,
+            view: None,
+            frame: Frame::default(),
+            age: 0.0,
+            ping: None,
+            started: Instant::now(),
+            next_ping: 0.0,
+            seq: 0,
+        }
+    }
+
+    pub fn send(&mut self, msg: ClientMsg) {
+        self.net.send(msg);
+    }
+    pub fn shut_down(&mut self) {
+        self.net.shut_down();
+    }
+
+    /// Fetches messages. Snapshots and events go into the view.
+    pub fn poll(&mut self, dt: f64) -> Vec<News> {
+        let mut news = vec![];
+        for event in self.net.poll(dt) {
+            let msg = match event {
+                NetEvent::Message(msg) => msg,
+                NetEvent::Closed(reason) => {
+                    news.push(News::Closed(reason));
+                    continue;
+                }
+            };
+            match msg {
+                ServerMsg::Welcome(welcome) => {
+                    news.push(News::Joined(Box::new(HudState::new(&welcome))));
+                    self.view = Some(View::new(*welcome));
+                }
+                ServerMsg::Snapshot(snapshot) => {
+                    if let Some(view) = &mut self.view {
+                        news.push(News::Snapshot(snapshot.clone()));
+                        view.push_snapshot(snapshot);
+                    }
+                }
+                ServerMsg::Events(batch) => {
+                    if let Some(view) = &mut self.view {
+                        view.push_events(batch);
+                    }
+                }
+                ServerMsg::Pong { time, .. } => {
+                    let ms = self.millis().wrapping_sub(time) as f32;
+                    self.ping = Some(self.ping.map_or(ms, |p| p + (ms - p) * 0.3));
+                }
+                ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
+                    news.push(News::Refused(message));
+                }
+                ServerMsg::Error { code, message } => news.push(News::Error(code, message)),
+            }
+        }
+        news
+    }
+
+    /// Moves the shown moment forward. Returns the events it passed.
+    pub fn advance(&mut self, dt: f64) -> Vec<GameEvent> {
+        let Some(view) = &mut self.view else { return vec![] };
+        self.age += dt;
+        let events = view.advance(dt);
+        self.frame = view.frame();
+        if self.age >= self.next_ping {
+            self.next_ping = self.age + PING_INTERVAL;
+            let time = self.millis();
+            self.send(ClientMsg::Ping { time });
+        }
+        events
+    }
+
+    fn millis(&self) -> u32 {
+        self.started.elapsed().as_millis() as u32
+    }
+
+    /// The number for the next input frame.
+    pub fn next_seq(&mut self) -> u32 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Where the player's blob is shown (or was last).
+    pub fn my_position(&self) -> Vec2 {
+        let you = self.view.as_ref().map(|v| v.you);
+        self.frame.players.iter().find(|p| Some(p.state.id) == you).map_or(Vec2::ZERO, |p| p.pos)
+    }
+}

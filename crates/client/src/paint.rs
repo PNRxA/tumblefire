@@ -93,7 +93,6 @@ impl Painter {
         for p in frame.players.iter().filter(|p| p.state.alive()) {
             self.blob(view, p);
         }
-        self.hud(view);
     }
 
     fn blob(&mut self, view: &View, p: &PlayerView) {
@@ -151,6 +150,7 @@ impl Painter {
         }
     }
 
+    #[allow(dead_code)] // superseded by `ui::hud`; delete
     fn hud(&mut self, view: &View) {
         let title =
             format!("{:?}  -  {}  -  room {}", view.phase.phase, view.map.def.name, view.room.code);
@@ -167,6 +167,7 @@ impl Painter {
         }
     }
 
+    #[allow(dead_code)] // superseded by `ui::pages`; delete
     /// Full-screen notice for when there is nothing else to show.
     pub fn message(&mut self, text: &str) {
         self.canvas.draw_rect(Rect2::new(Vector2::ZERO, SCREEN), rgb(0x2b2440));

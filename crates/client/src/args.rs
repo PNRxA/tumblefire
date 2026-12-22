@@ -1,11 +1,18 @@
 //! Options after `--` on the Godot command line.
 
+use crate::net::Scenario;
+use crate::ui::Page;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
-    /// `--connect=ws://host:port`. Without it the game runs offline in-process.
+    /// `--connect=ws://host:port`: skip the menu and play on this server.
     pub connect: Option<String>,
-    /// `--local`: offline, even if `--connect` is given too.
+    /// `--local`: skip the menu and play offline, even if `--connect` is given too.
     pub local: bool,
+    /// `--demo=<scenario>`: skip the menu and play a scripted scene (see [`Scenario`]).
+    pub demo: Option<Scenario>,
+    /// `--screen=<page>`: open this page straight away, in the menu or on top of a game.
+    pub screen: Option<Page>,
     /// `--name=...`
     pub name: Option<String>,
     /// `--room=CODE`
@@ -41,6 +48,8 @@ impl Args {
                     true
                 }
                 "--connect" => set(&mut out.connect, value),
+                "--demo" => set(&mut out.demo, value.as_deref().and_then(Scenario::parse)),
+                "--screen" => set(&mut out.screen, value.as_deref().and_then(Page::parse)),
                 "--name" => set(&mut out.name, value),
                 "--room" => set(&mut out.room, value),
                 "--shot" => set(&mut out.shot, value),
@@ -53,6 +62,12 @@ impl Args {
             }
         }
         (out, errors)
+    }
+
+    /// Whether this run is scripted, in which case it must not depend on (or change) what the
+    /// user configured.
+    pub fn automated(&self) -> bool {
+        self.shot.is_some() || self.demo.is_some() || self.autoplay || self.quit_after.is_some()
     }
 }
 
@@ -74,5 +89,15 @@ mod tests {
         assert!(args.autoplay && !args.local);
         assert_eq!((args.shot_after, args.quit_after), (Some(2.5), None));
         assert_eq!(errors.len(), 2);
+    }
+
+    #[test]
+    fn demo_and_screen() {
+        let input = ["--demo=cardpick", "--screen=pause", "--demo=nonsense"];
+        let (args, errors) = Args::parse(input.map(String::from));
+        assert_eq!(args.demo, Some(Scenario::CardPick));
+        assert_eq!(args.screen, Some(Page::Pause));
+        assert_eq!(errors.len(), 1);
+        assert!(args.automated());
     }
 }

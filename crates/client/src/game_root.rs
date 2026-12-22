@@ -1,27 +1,51 @@
+//! The one node in `main.tscn`. Puts the pieces together, once per frame:
+//!
+//! ```text
+//! interface actions -> flow (what to do next) -> session (network, view of the arena)
+//!        session events -> arena effects and sound, HUD state -> interface, drawing
+//! ```
+
+use crate::app::{Flow, Stage, Target};
 use crate::args::Args;
-use crate::net::{Backend, Local, NetEvent, Remote};
-use crate::paint::{Painter, to_world};
-use crate::view::{Frame, View};
-use godot::classes::{INode2D, Input, Node2D, Os, ThemeDb};
-use godot::global::{Error, Key, MouseButton};
+use crate::audio::{Audio, Bus, Music};
+use crate::input::{self, Device, InputReader};
+use crate::net::{Backend, Demo, Local, Remote, Scenario};
+use crate::paint::{Painter, to_screen, to_world};
+use crate::session::{News, Session};
+use crate::settings::Settings;
+use crate::ui::state::ToastKind;
+use crate::ui::{Action, Page, Ui};
+use godot::classes::{
+    DisplayServer, INode2D, InputEvent, Node2D, Os, ProjectSettings, ThemeDb, display_server,
+    window,
+};
+use godot::global::Error;
 use godot::prelude::*;
 use tumblefire_core::Vec2;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::RoomConfig;
 
-/// The whole game, as the root of `main.tscn`.
+const SETTINGS_FILE: &str = "user://settings.cfg";
+/// A connection that lasted this long was fine.
+const SETTLED: f64 = 10.0;
+
 #[derive(GodotClass)]
 #[class(base = Node2D)]
 pub struct GameRoot {
     args: Args,
-    net: Option<Box<dyn Backend>>,
-    /// `None` until `Welcome`.
-    view: Option<View>,
-    frame: Frame,
-    /// Shown while there is no view, or after losing the connection.
-    status: String,
-    seq: u32,
+    flow: Flow,
+    session: Option<Session>,
+    input: InputReader,
+    /// Exists from `ready` on.
+    ui: Option<Ui>,
+    audio: Option<Audio>,
+    /// Seconds until changed settings are written.
+    save_in: Option<f64>,
+    /// `--screen`, until it has been opened.
+    screen: Option<Page>,
+    /// Window settings in effect, to only touch what changed.
+    window: (bool, bool),
     elapsed: f64,
     base: Base<Node2D>,
 }
@@ -31,11 +55,14 @@ impl INode2D for GameRoot {
     fn init(base: Base<Node2D>) -> Self {
         Self {
             args: Args::default(),
-            net: None,
-            view: None,
-            frame: Frame::default(),
-            status: "connecting...".into(),
-            seq: 0,
+            flow: Flow::default(),
+            session: None,
+            input: InputReader::default(),
+            ui: None,
+            audio: None,
+            save_in: None,
+            screen: None,
+            window: (false, true),
             elapsed: 0.0,
             base,
         }
@@ -47,134 +74,442 @@ impl INode2D for GameRoot {
         for e in errors {
             godot_warn!("{e}");
         }
-        let hello = Hello {
-            version: PROTOCOL_VERSION,
-            name: args.name.clone().unwrap_or_else(|| "Player".into()),
-            look: PlayerLook::default(),
-            room: args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code),
-        };
-        self.net = Some(match &args.connect {
-            Some(url) if !args.local => Box::new(Remote::connect(url.clone(), hello)),
-            _ => {
-                let seed = godot::classes::Time::singleton().get_ticks_usec();
-                Box::new(Local::new(hello, RoomConfig { seed, ..Default::default() }))
-            }
-        });
+        input::register_actions();
+        let settings = if args.automated() { Settings::default() } else { load_settings() };
+        let me: Gd<Node> = self.to_gd().upcast();
+        self.audio = Some(Audio::new(me.clone()));
+        self.ui = Some(Ui::new(me, settings));
+        self.screen = args.screen;
         self.args = args;
+        self.apply_settings();
+
+        let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
+        let in_game = matches!(self.screen, Some(Page::Pause | Page::Scoreboard));
+        let start = match &self.args.connect {
+            _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
+            _ if self.args.local => Some(Target::Offline),
+            Some(url) => Some(Target::Server { url: url.clone(), room }),
+            None if in_game => Some(Target::Demo(Scenario::Round)),
+            None => None,
+        };
+        match start {
+            Some(target) => self.start(target),
+            None => self.open_requested_page(),
+        }
+        self.update_music();
     }
 
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
     fn physics_process(&mut self, _dt: f64) {
-        if self.view.is_none() {
+        if self.flow.stage() != Stage::Playing || self.frozen() {
             return;
         }
-        self.seq += 1;
-        let input = if self.args.autoplay { self.fake_input() } else { self.read_input() };
-        if let Some(net) = &mut self.net {
-            net.send(ClientMsg::Input(input));
-        }
+        let captured = self.ui().captures_input();
+        let mouse = to_world(self.base().get_global_mouse_position());
+        let Some(session) = &mut self.session else { return };
+        let seq = session.next_seq();
+        let input = if self.args.autoplay {
+            fake_input(session, seq)
+        } else {
+            self.input.frame(seq, session.my_position(), mouse, captured)
+        };
+        session.send(ClientMsg::Input(input));
     }
 
     fn process(&mut self, dt: f64) {
         self.elapsed += dt;
-        let incoming = self.net.as_mut().map(|n| n.poll(dt)).unwrap_or_default();
-        for event in incoming {
-            match event {
-                NetEvent::Message(msg) => self.receive(msg),
-                NetEvent::Closed(reason) => {
-                    godot_print!("disconnected: {reason}");
-                    // A preceding `Error` message explains more than the closure itself.
-                    if self.net.take().is_some() && self.view.take().is_some() {
-                        self.status = format!("disconnected: {reason}");
-                    } else if self.status == "connecting..." {
-                        self.status = reason;
-                    }
-                }
-            }
+        for action in self.ui().take_actions() {
+            self.perform(action);
         }
-        if let Some(view) = &mut self.view {
-            // Effects and sounds will hang off these events.
-            let _events = view.advance(dt);
-            self.frame = view.frame();
+        if !self.frozen() {
+            self.poll(dt);
+        }
+        self.hotkeys();
+        self.update_ui(dt);
+        self.audio().update(dt);
+        if let Some(left) = &mut self.save_in {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.save_settings();
+            }
         }
         self.base_mut().queue_redraw();
         self.harness();
     }
 
+    /// Draws the arena. The interface is on a `CanvasLayer` of its own, above this.
     fn draw(&mut self) {
+        let Some(view) = self.session.as_ref().and_then(|s| s.view.as_ref()) else { return };
         let Some(font) = ThemeDb::singleton().get_fallback_font() else { return };
         let mut painter = Painter { canvas: self.to_gd().upcast(), font };
-        match &self.view {
-            Some(view) => painter.view(view, &self.frame),
-            None => painter.message(&self.status),
-        }
+        painter.view(view, &self.session.as_ref().expect("just used").frame);
+    }
+
+    fn input(&mut self, event: Gd<InputEvent>) {
+        self.input.event(&event);
+        crate::ui::set_nav(self.input.device != Device::Mouse);
     }
 
     fn exit_tree(&mut self) {
         // Says goodbye to the server.
-        self.net = None;
+        if let Some(mut session) = self.session.take() {
+            session.shut_down();
+        }
+        if self.save_in.is_some() {
+            self.save_settings();
+        }
+        // Lets go of Godot objects while there still is a Godot.
+        self.input.reset_cursor();
+        self.ui = None;
+        self.audio = None;
     }
 }
 
+// ---------------------------------------------------------------- arena
+
 impl GameRoot {
-    fn receive(&mut self, msg: ServerMsg) {
-        match msg {
-            ServerMsg::Welcome(welcome) => {
-                godot_print!("joined room {} as player {}", welcome.room.code, welcome.you);
-                self.view = Some(View::new(*welcome));
-            }
-            ServerMsg::Snapshot(snapshot) => {
-                if let Some(view) = &mut self.view {
-                    view.push_snapshot(snapshot);
-                }
-            }
-            ServerMsg::Events(batch) => {
-                if let Some(view) = &mut self.view {
-                    view.push_events(batch);
-                }
-            }
-            ServerMsg::Error { code: ErrorCode::BadRequest, message } => godot_warn!("{message}"),
-            ServerMsg::Error { code, message } => {
-                godot_error!("server error {code:?}: {message}");
-                self.view = None;
-                self.status = message;
-            }
-            ServerMsg::Pong { .. } => {}
+    /// ARENA HOOK: called every frame while in a room, with the events that just became visible.
+    /// `session.view` and `session.frame` are up to date. Particles, camera shake, in-game music,
+    /// gameplay sounds and the announcer go here.
+    fn update_arena(&mut self, _events: &[GameEvent], _dt: f64) {}
+
+    /// ARENA HOOK: called when entering a room (`Welcome`), including after a reconnect.
+    fn enter_arena(&mut self) {}
+
+    /// ARENA HOOK: called when the room is gone, before the menu appears.
+    fn leave_arena(&mut self) {}
+
+    /// Menu music in menus. In a room, `update_arena` decides.
+    fn update_music(&mut self) {
+        if self.flow.stage() != Stage::Playing {
+            self.audio().set_music(Music::Menu);
         }
     }
 
-    fn read_input(&self) -> InputFrame {
-        let input = Input::singleton();
-        let key = |keys: &[Key]| keys.iter().any(|&k| input.is_physical_key_pressed(k));
-        let mouse = |button| input.is_mouse_button_pressed(button);
-        let axis = key(&[Key::D, Key::RIGHT]) as i8 - key(&[Key::A, Key::LEFT]) as i8;
-        let mut buttons = Buttons::empty();
-        buttons.set(Buttons::JUMP, key(&[Key::W, Key::UP, Key::SPACE]));
-        buttons.set(Buttons::DOWN, key(&[Key::S, Key::DOWN]));
-        buttons.set(Buttons::RELOAD, key(&[Key::R]));
-        buttons.set(Buttons::FIRE, mouse(MouseButton::LEFT));
-        buttons.set(Buttons::PULSE, mouse(MouseButton::RIGHT));
-        let aim = to_world(self.base().get_global_mouse_position());
-        InputFrame::new(self.seq, axis as f32, aim, buttons)
+    fn apply_settings(&mut self) {
+        let s = self.ui().ctx.shared.borrow().settings.clone();
+        let audio = self.audio();
+        for (bus, volume) in [
+            (Bus::Master, s.master),
+            (Bus::Music, s.music),
+            (Bus::Sfx, s.sfx),
+            (Bus::Ui, s.sfx),
+            (Bus::Voice, s.voice),
+        ] {
+            audio.set_volume(bus, volume);
+        }
+        // ARENA HOOK: scale screen shake by `s.shake` (0..=1).
+
+        let want = (s.fullscreen, s.vsync);
+        if self.window != want {
+            if self.window.0 != want.0
+                && let Some(mut w) = self.base().get_window()
+            {
+                let mode =
+                    if s.fullscreen { window::Mode::FULLSCREEN } else { window::Mode::WINDOWED };
+                w.set_mode(mode);
+            }
+            if self.window.1 != want.1 {
+                use display_server::VSyncMode;
+                let mode = if s.vsync { VSyncMode::ENABLED } else { VSyncMode::DISABLED };
+                DisplayServer::singleton().window_set_vsync_mode(mode);
+            }
+            self.window = want;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- flow
+
+impl GameRoot {
+    fn ui(&mut self) -> &mut Ui {
+        self.ui.as_mut().expect("created in ready")
+    }
+    fn audio(&mut self) -> &mut Audio {
+        self.audio.as_mut().expect("created in ready")
     }
 
-    /// Something to look at in screenshots: wander, hop, and shoot at the nearest blob.
-    fn fake_input(&self) -> InputFrame {
-        let seq = self.seq;
-        let you = self.view.as_ref().map(|v| v.you);
-        let alive = || self.frame.players.iter().filter(|p| p.state.alive());
-        let me = alive().find(|p| Some(p.state.id) == you).map_or(Vec2::ZERO, |p| p.pos);
-        let target = alive()
-            .filter(|p| Some(p.state.id) != you)
-            .map(|p| p.pos)
-            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
-        let mut buttons = Buttons::empty();
-        buttons.set(Buttons::JUMP, seq % 70 < 5);
-        buttons.set(Buttons::FIRE, target.is_some() && seq % 20 < 3);
-        buttons.set(Buttons::PULSE, target.is_some_and(|t| t.distance(me) < 2.5));
-        let axis = if me.x.abs() > 9.0 { -me.x.signum() } else { (seq as f32 * 0.03).sin() };
-        InputFrame::new(seq, axis, target.unwrap_or(vec2(0.0, 0.0)), buttons)
+    /// Offline, the world waits while a page is open.
+    fn frozen(&mut self) -> bool {
+        self.flow.stage() == Stage::Playing && self.flow.offline() && self.ui().page().is_some()
     }
+
+    fn start(&mut self, target: Target) {
+        self.flow.start(target.clone());
+        self.connect(target);
+    }
+
+    /// Opens a connection. What comes of it arrives through `poll`.
+    fn connect(&mut self, target: Target) {
+        self.close_session();
+        let hello = |room| {
+            let ui = self.ui.as_ref().expect("created in ready");
+            let s = &ui.ctx.shared.borrow().settings;
+            let name = self.args.name.clone().unwrap_or_else(|| s.name.clone());
+            Hello { version: PROTOCOL_VERSION, name, look: s.look, room }
+        };
+        let (net, description): (Box<dyn Backend>, _) = match target {
+            Target::Offline => {
+                let seed = godot::classes::Time::singleton().get_ticks_usec();
+                let config = RoomConfig { seed, ..Default::default() };
+                (Box::new(Local::new(hello(RoomSelector::Quick), config)), String::new())
+            }
+            Target::Demo(scenario) => {
+                (Box::new(Demo::new(hello(RoomSelector::Quick), scenario)), String::new())
+            }
+            Target::Server { url, room } => {
+                let text = match &room {
+                    RoomSelector::Quick => url.clone(),
+                    RoomSelector::Code(code) => format!("room {code} on {url}"),
+                    RoomSelector::Create { .. } => format!("a new room on {url}"),
+                };
+                (Box::new(Remote::connect(url, hello(room))), text)
+            }
+        };
+        self.session = Some(Session::new(net));
+        self.ui().ctx.shared.borrow_mut().target = description;
+        self.ui().reset(Some(Page::Connecting));
+    }
+
+    fn close_session(&mut self) {
+        if self.session.take().is_some_and(|s| s.view.is_some()) {
+            self.leave_arena();
+        }
+        self.ui().ctx.shared.borrow_mut().hud = None;
+    }
+
+    /// Network, arena and HUD state.
+    fn poll(&mut self, dt: f64) {
+        let Some(session) = &mut self.session else { return };
+        for news in session.poll(dt) {
+            match news {
+                News::Joined(hud) => {
+                    godot_print!("joined room {} as player {}", hud.room.code, hud.you);
+                    self.flow.joined(&hud.room.code);
+                    self.ui().ctx.shared.borrow_mut().hud = Some(*hud);
+                    self.ui().reset(None);
+                    self.enter_arena();
+                }
+                News::Snapshot(snapshot) => {
+                    if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                        hud.observe(&snapshot);
+                    }
+                }
+                News::Refused(message) => {
+                    if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                        hud.toast(ToastKind::Info, None, message);
+                    }
+                }
+                News::Error(code, message) => {
+                    godot_print!("server error {code:?}: {message}");
+                    self.flow.error(code, &message);
+                }
+                News::Closed(reason) => {
+                    godot_print!("disconnected: {reason}");
+                    match self.flow.closed(&reason) {
+                        Some(target) => self.connect(target),
+                        None => {
+                            self.close_session();
+                            self.ui().reset(Some(Page::Lost));
+                        }
+                    }
+                    self.update_music();
+                    return;
+                }
+            }
+        }
+
+        let Some(session) = &mut self.session else { return };
+        let events = session.advance(dt);
+        let states: Vec<_> = session.frame.players.iter().map(|p| p.state).collect();
+        if session.age > SETTLED {
+            self.flow.settled();
+        }
+        self.update_arena(&events, dt);
+        let sounds = {
+            let mut shared = self.ui().ctx.shared.borrow_mut();
+            let Some(hud) = &mut shared.hud else { return };
+            hud.update(dt);
+            for event in &events {
+                hud.apply(event);
+            }
+            hud.set_states(states.into_iter());
+            std::mem::take(&mut hud.sounds)
+        };
+        for id in sounds {
+            self.audio().play_ui(id);
+        }
+    }
+
+    fn perform(&mut self, action: Action) {
+        match action {
+            Action::Sound("") => {}
+            Action::Sound(id) => self.audio().play_ui(id),
+            Action::PlayOffline => self.start(Target::Offline),
+            Action::PlayOnline(room) => {
+                let url = self.ui().ctx.shared.borrow().settings.server.clone();
+                self.start(Target::Server { url, room });
+            }
+            Action::Open(page) => self.ui().open(page),
+            Action::Back => {
+                self.ui().back();
+            }
+            Action::Retry => {
+                if let Some(target) = self.flow.target().cloned() {
+                    self.start(target);
+                }
+            }
+            Action::Leave => {
+                self.close_session();
+                self.flow.leave();
+                self.ui().reset(Some(Page::Menu));
+                self.update_music();
+            }
+            Action::Quit => self.base().get_tree().quit(),
+            Action::SettingsChanged => {
+                self.apply_settings();
+                self.save_in = Some(1.0);
+            }
+            Action::ProfileChanged => self.save_in = Some(1.0),
+            Action::Pick(index) => {
+                if !self.ui().pick_ready() {
+                    return;
+                }
+                let shared = self.ui().ctx.shared.clone();
+                let msg = shared.borrow_mut().hud.as_mut().and_then(|h| h.choose(index));
+                self.send(msg);
+            }
+            Action::SetBotFill(n) => {
+                self.send(Some(ClientMsg::SetBotFill(n)));
+                // The world may be on hold: show the result anyway.
+                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                    hud.room.bot_fill = n;
+                }
+            }
+            Action::CopyCode => {
+                let shared = self.ui().ctx.shared.clone();
+                if let Some(hud) = &shared.borrow().hud {
+                    DisplayServer::singleton().clipboard_set(&hud.room.code);
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, msg: Option<ClientMsg>) {
+        if let (Some(session), Some(msg)) = (&mut self.session, msg) {
+            session.send(msg);
+        }
+    }
+
+    // ------------------------------------------------------------ keys outside of controls
+
+    fn hotkeys(&mut self) {
+        let playing = self.flow.stage() == Stage::Playing;
+        let page = self.ui().page();
+        if page.is_some() {
+            // Escape and the B button; Start also closes the pause menu.
+            if input::just_pressed("ui_cancel") || (playing && input::just_pressed(input::PAUSE)) {
+                if matches!(page, Some(Page::Connecting | Page::Lost)) {
+                    self.perform(Action::Leave);
+                    self.audio().play_ui("ui_back");
+                } else if self.ui().back() {
+                    self.audio().play_ui("ui_back");
+                }
+            }
+            return;
+        }
+        if !playing {
+            return;
+        }
+        if input::just_pressed(input::PAUSE) {
+            self.audio().play_ui("ui_click");
+            self.ui().open(Page::Pause);
+            return;
+        }
+        let (offered, full) = {
+            let shared = self.ui().ctx.shared.clone();
+            let shared = shared.borrow();
+            let hud = shared.hud.as_ref();
+            (hud.is_some_and(|h| h.offer.is_some()), hud.is_some_and(|h| h.picking_fullscreen()))
+        };
+        if offered {
+            let actions: &[&str] = if full { &input::PICKS } else { &input::QUICK_PICKS };
+            if let Some(i) = actions.iter().position(|a| input::just_pressed(a)) {
+                self.perform(Action::Pick(i));
+            }
+        } else if let Some(i) = input::EMOTES.iter().position(|a| input::just_pressed(a)) {
+            self.send(Some(ClientMsg::Emote(i as u8)));
+        }
+    }
+
+    // ------------------------------------------------------------ interface
+
+    fn update_ui(&mut self, dt: f64) {
+        let playing = self.flow.stage() == Stage::Playing;
+        // Let something happen first, so that there is something behind the page.
+        if playing && self.session.as_ref().is_some_and(|s| s.age > 1.0) {
+            self.open_requested_page();
+        }
+        let captured = self.ui().captures_input();
+        self.input.update_cursor(playing && !captured);
+
+        let crosshair = match &self.session {
+            Some(s) if playing && self.args.autoplay => Some(target_of(s).unwrap_or(Vec2::ZERO)),
+            Some(_) if playing && !captured => self.input.crosshair(),
+            _ => None,
+        };
+        let offline = self.flow.offline();
+        let ping = self.session.as_ref().and_then(|s| s.ping).filter(|_| !offline);
+        let show_board = playing
+            && (input::held(input::SCOREBOARD) || self.args.screen == Some(Page::Scoreboard));
+        let (stage, reconnecting, reason) =
+            (self.flow.stage(), self.flow.reconnecting, self.flow.reason.clone());
+        let pad = self.input.pad_aim;
+        {
+            let mut s = self.ui().ctx.shared.borrow_mut();
+            s.stage = stage;
+            s.reconnecting = reconnecting;
+            if stage != Stage::Menu {
+                s.reason = reason;
+            }
+            s.ping = ping.map(|p| p.round() as u32);
+            s.offline = offline;
+            s.scoreboard = show_board;
+            s.crosshair = crosshair.map(to_screen);
+            s.pad = pad;
+        }
+        self.ui().update(dt);
+    }
+
+    /// `--screen`
+    fn open_requested_page(&mut self) {
+        match self.screen.take() {
+            None | Some(Page::Menu | Page::Scoreboard) => {}
+            Some(page) => {
+                if page == Page::Lost {
+                    let reason = "Cannot reach play.example.com:7777 (nothing is listening there).";
+                    self.ui().ctx.shared.borrow_mut().reason = reason.into();
+                }
+                if page == Page::Connecting {
+                    self.ui().ctx.shared.borrow_mut().target = "ws://play.example.com:7777".into();
+                }
+                self.ui().open(page);
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        self.save_in = None;
+        if self.args.automated() {
+            return;
+        }
+        let text = self.ui().ctx.shared.borrow().settings.to_text();
+        if let Err(e) = std::fs::write(settings_path(), text) {
+            godot_warn!("cannot save settings: {e}");
+        }
+    }
+
+    // ------------------------------------------------------------ automation
 
     /// `--shot` and `--quit-after`.
     fn harness(&mut self) {
@@ -200,4 +535,33 @@ impl GameRoot {
             other => godot_error!("screenshot failed: {other:?}"),
         }
     }
+}
+
+fn settings_path() -> String {
+    ProjectSettings::singleton().globalize_path(SETTINGS_FILE).to_string()
+}
+
+fn load_settings() -> Settings {
+    // Not having any yet is normal.
+    std::fs::read_to_string(settings_path()).map(|t| Settings::parse(&t)).unwrap_or_default()
+}
+
+/// The nearest other blob.
+fn target_of(session: &Session) -> Option<Vec2> {
+    let you = session.view.as_ref()?.you;
+    let me = session.my_position();
+    let others = session.frame.players.iter().filter(|p| p.state.alive() && p.state.id != you);
+    others.map(|p| p.pos).min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
+}
+
+/// Something to look at in screenshots: wander, hop, and shoot at the nearest blob.
+fn fake_input(session: &Session, seq: u32) -> InputFrame {
+    let me = session.my_position();
+    let target = target_of(session);
+    let mut buttons = Buttons::empty();
+    buttons.set(Buttons::JUMP, seq % 70 < 5);
+    buttons.set(Buttons::FIRE, target.is_some() && seq % 20 < 3);
+    buttons.set(Buttons::PULSE, target.is_some_and(|t| t.distance(me) < 2.5));
+    let axis = if me.x.abs() > 9.0 { -me.x.signum() } else { (seq as f32 * 0.03).sin() };
+    InputFrame::new(seq, axis, target.unwrap_or(vec2(0.0, 0.0)), buttons)
 }

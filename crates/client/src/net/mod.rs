@@ -1,8 +1,10 @@
 //! Message sources. The rest of the client cannot tell them apart.
 
+mod demo;
 mod local;
 mod remote;
 
+pub use demo::{Demo, Scenario};
 pub use local::Local;
 pub use remote::Remote;
 
@@ -10,13 +12,16 @@ use tumblefire_core::protocol::{ClientMsg, ServerMsg};
 
 pub enum NetEvent {
     Message(ServerMsg),
-    /// Nothing will arrive any more.
+    /// Nothing will arrive any more. The reason is fit for showing to the player.
     Closed(String),
 }
 
-/// A session that has already said `Hello`; the first message is `Welcome` or `Error`.
+/// A session that has already said `Hello`; the first message is `Welcome` or `Error`. Dropping
+/// it leaves the room, without waiting.
 pub trait Backend {
     fn send(&mut self, msg: ClientMsg);
     /// Call once per frame with the time since the last call.
     fn poll(&mut self, dt: f64) -> Vec<NetEvent>;
+    /// Leaves, and waits (briefly) for the goodbye to get out. For when the process is ending.
+    fn shut_down(&mut self) {}
 }

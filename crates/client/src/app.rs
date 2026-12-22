@@ -1,0 +1,204 @@
+//! The application's state machine: menu, connecting, playing, connection lost. Decides what
+//! happens next; `game_root` carries it out. Free of Godot types.
+
+use crate::net::Scenario;
+use tumblefire_core::protocol::{ErrorCode, RoomSelector};
+
+/// Somewhere to play.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// In-process, against bots.
+    Offline,
+    Server {
+        url: String,
+        room: RoomSelector,
+    },
+    Demo(Scenario),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Menu,
+    Connecting,
+    Playing,
+    /// Not connected, telling the player why.
+    Lost,
+}
+
+#[derive(Debug, Default)]
+pub struct Flow {
+    stage: Stage,
+    target: Option<Target>,
+    /// Why the connection failed.
+    pub reason: String,
+    /// Code of the room we were in.
+    pub code: Option<String>,
+    /// Whether the current attempt is an automatic one.
+    pub reconnecting: bool,
+    /// Retrying would not help (or was refused).
+    fatal: bool,
+    /// The one automatic attempt has been used.
+    retried: bool,
+}
+
+impl Flow {
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+    pub fn offline(&self) -> bool {
+        !matches!(self.target, Some(Target::Server { .. }))
+    }
+
+    /// The player wants to play. The caller opens the connection.
+    pub fn start(&mut self, target: Target) {
+        *self = Self { stage: Stage::Connecting, target: Some(target), ..Default::default() };
+    }
+
+    /// `Welcome` arrived.
+    pub fn joined(&mut self, code: &str) {
+        self.stage = Stage::Playing;
+        self.reconnecting = false;
+        self.fatal = false;
+        self.code = Some(code.into());
+        // From now on "the same game" means this room, not another quick match.
+        if let Some(Target::Server { room, .. }) = &mut self.target {
+            *room = RoomSelector::Code(code.into());
+        }
+    }
+
+    /// The game has been running fine for a while: the next hiccup deserves a reconnect again.
+    pub fn settled(&mut self) {
+        self.retried = false;
+    }
+
+    /// The server explained itself before closing the connection.
+    pub fn error(&mut self, code: ErrorCode, message: &str) {
+        self.fatal = true;
+        self.reason = match code {
+            ErrorCode::VersionMismatch => {
+                "This server runs a different version of Tumblefire. Update the game and try \
+                 again."
+                    .into()
+            }
+            ErrorCode::RoomNotFound => match self.room_code() {
+                Some(c) => {
+                    format!("There is no room called {c}. Check the code with your friends.")
+                }
+                None => "That room no longer exists.".into(),
+            },
+            ErrorCode::RoomFull => "That room is full.".into(),
+            ErrorCode::ServerFull => "The server is full. Try again in a minute.".into(),
+            ErrorCode::Kicked if message.is_empty() => "The server dropped you.".into(),
+            ErrorCode::Closed => "The server is shutting down.".into(),
+            _ => sentence(message),
+        };
+    }
+
+    /// The connection ended. Returns where to reconnect to if that is worth an attempt.
+    pub fn closed(&mut self, reason: &str) -> Option<Target> {
+        let was = self.stage;
+        if matches!(was, Stage::Menu | Stage::Lost) {
+            return None;
+        }
+        if !self.fatal {
+            self.reason = sentence(reason);
+            if was == Stage::Playing && !self.offline() && !self.retried {
+                self.retried = true;
+                self.stage = Stage::Connecting;
+                self.reconnecting = true;
+                return self.target.clone();
+            }
+        }
+        self.stage = Stage::Lost;
+        self.reconnecting = false;
+        None
+    }
+
+    /// Back to the menu, whatever is going on.
+    pub fn leave(&mut self) {
+        *self = Self::default();
+    }
+
+    fn room_code(&self) -> Option<&str> {
+        match &self.target {
+            Some(Target::Server { room: RoomSelector::Code(c), .. }) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+fn sentence(s: &str) -> String {
+    let mut chars = s.trim().chars();
+    match chars.next() {
+        None => "The connection was closed.".into(),
+        Some(first) => {
+            let dot = if s.trim_end().ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{}{}{dot}", first.to_uppercase(), chars.as_str())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quick() -> Target {
+        Target::Server { url: "ws://a".into(), room: RoomSelector::Quick }
+    }
+
+    #[test]
+    fn reconnects_once_to_the_same_room() {
+        let mut f = Flow::default();
+        f.start(quick());
+        f.joined("ABCD");
+        let again = f.closed("reset");
+        let room = RoomSelector::Code("ABCD".into());
+        assert_eq!(again, Some(Target::Server { url: "ws://a".into(), room }));
+        assert_eq!((f.stage(), f.reconnecting), (Stage::Connecting, true));
+        // The attempt fails: give up.
+        assert_eq!(f.closed("connection refused"), None);
+        assert_eq!((f.stage(), f.reason.as_str()), (Stage::Lost, "Connection refused."));
+    }
+
+    #[test]
+    fn a_lasting_reconnect_earns_another() {
+        let mut f = Flow::default();
+        f.start(quick());
+        f.joined("ABCD");
+        assert!(f.closed("x").is_some());
+        f.joined("ABCD");
+        assert_eq!(f.stage(), Stage::Playing);
+        f.settled();
+        assert!(f.closed("x").is_some());
+        f.joined("ABCD");
+        assert_eq!(f.closed("x"), None);
+    }
+
+    #[test]
+    fn explained_errors_are_final() {
+        let mut f = Flow::default();
+        f.start(Target::Server { url: "ws://a".into(), room: RoomSelector::Code("QQQQ".into()) });
+        f.error(ErrorCode::RoomNotFound, "no such room");
+        assert_eq!(f.closed("connection closed"), None);
+        assert_eq!(f.stage(), Stage::Lost);
+        assert!(f.reason.contains("QQQQ"));
+        f.start(quick());
+        f.joined("ABCD");
+        f.error(ErrorCode::Kicked, "too slow");
+        assert_eq!(f.closed(""), None);
+        assert_eq!(f.reason, "Too slow.");
+    }
+
+    #[test]
+    fn leaving_ignores_late_news() {
+        let mut f = Flow::default();
+        f.start(quick());
+        f.leave();
+        assert_eq!(f.closed("x"), None);
+        assert_eq!(f.stage(), Stage::Menu);
+    }
+}

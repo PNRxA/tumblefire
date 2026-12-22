@@ -11,4 +11,10 @@ crate-type = ["cdylib"]
 [dependencies]
 tumblefire-core.workspace = true
 godot.workspace = true
-tungstenite.workspace = true
+# TLS for wss://, with bundled root certificates: nothing to install on any platform.
+tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
