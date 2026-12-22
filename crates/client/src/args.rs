@@ -14,6 +14,14 @@ pub struct Args {
     pub demo: Option<Scenario>,
     /// `--screen=<page>`: open this page straight away, in the menu or on top of a game.
     pub screen: Option<Page>,
+    /// `--tutorial` / `--practice`: skip the menu and go there.
+    pub tutorial: bool,
+    pub practice: bool,
+    /// `--profile=<path>`: keep stats and unlocks in this file, even if the run is scripted;
+    /// `--profile=demo`: act as if somebody had played for weeks, and keep nothing.
+    pub profile: Option<String>,
+    /// `--tab=<n>`: which tab to open on pages that have some, from 0.
+    pub tab: Option<usize>,
     /// `--name=...`
     pub name: Option<String>,
     /// `--room=CODE`
@@ -60,6 +68,14 @@ impl Args {
                     out.local = true;
                     true
                 }
+                "--tutorial" => {
+                    out.tutorial = true;
+                    true
+                }
+                "--practice" => {
+                    out.practice = true;
+                    true
+                }
                 "--autoplay" => {
                     out.autoplay = true;
                     true
@@ -87,6 +103,8 @@ impl Args {
                     set(&mut out.couch, n.filter(|n| (1..=crate::couch::SEATS).contains(n)))
                 }
                 "--lag" => set(&mut out.lag, value.as_deref().and_then(Lag::parse)),
+                "--profile" => set(&mut out.profile, value),
+                "--tab" => set(&mut out.tab, value.as_deref().and_then(|v| v.parse().ok())),
                 "--name" => set(&mut out.name, value),
                 "--room" => set(&mut out.room, value),
                 "--shot" => set(&mut out.shot, value),

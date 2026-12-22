@@ -9,6 +9,7 @@
 //! * [`theme`], [`backdrop`], [`terrain`], [`props`], [`blob`], [`bullets`], [`tags`], [`zone`] -
 //!   how each kind of thing looks.
 //! * [`elements`] - zones, portals, belts, crumbling platforms, and what cards leave about.
+//! * [`hats`], [`faces`], [`flair`] - what people can choose from for their blobs.
 //! * [`reactions`] - which effects each game event causes.
 //! * [`demo`] - `--fx-demo`, a staged match that shows everything.
 
@@ -18,6 +19,9 @@ pub mod brush;
 mod bullets;
 pub mod demo;
 mod elements;
+pub mod faces;
+pub mod flair;
+pub mod hats;
 pub mod layers;
 mod props;
 mod reactions;

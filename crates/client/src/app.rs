@@ -10,6 +10,10 @@ use tumblefire_core::protocol::{ErrorCode, RejoinToken, RoomSelector};
 pub enum Target {
     /// In-process, against bots.
     Offline,
+    /// In-process, for learning how it works.
+    Tutorial,
+    /// In-process, for trying things out.
+    Practice,
     Server {
         url: String,
         room: RoomSelector,

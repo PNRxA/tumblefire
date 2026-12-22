@@ -70,7 +70,7 @@ impl Demo {
         let bot_fill = if has("absurd") { 8 } else { 6 };
         let config = RoomConfig { bot_fill, maps: vec![level], seed: 5, ..Default::default() };
         let mut room = Room::new(config);
-        let look = PlayerLook { color: 0, face: 0, hat: 2 };
+        let look = PlayerLook { hat: 2, ..Default::default() };
         let me = room.join("Ada", look).expect("a new room has space");
         let players: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
         let pile = |i: usize| -> Vec<CardId> {

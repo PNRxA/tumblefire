@@ -3,6 +3,7 @@
 use super::Arena;
 use super::brush::*;
 use super::elements;
+use super::flair;
 use super::props;
 use super::theme::*;
 use crate::fx::effects;
@@ -116,7 +117,8 @@ impl Arena {
                     effects::ring_out(ps, edge, inward, color(id));
                     self.last_death = edge;
                 } else {
-                    effects::pop(ps, at, dir(angle.get()), color(id), r);
+                    let how = self.blobs.get(&id).map_or(0, |b| b.look.pop);
+                    flair::pop(ps, how, at, dir(angle.get()), color(id), r);
                     self.splatter(at, r, color(id));
                 }
                 self.shake.add(if own(id) { 0.65 } else { 0.42 });
@@ -219,10 +221,11 @@ impl Arena {
                 }
             }
 
-            GameEvent::RoundEnded { winner, .. } => {
+            GameEvent::RoundEnded { winner, team, .. } => {
                 self.finale = Some((self.last_death, 0.0));
-                if let Some(blob) = winner.and_then(|id| self.blobs.get_mut(&id)) {
-                    blob.happy = true;
+                for (id, blob) in &mut self.blobs {
+                    let mate = || view.roster.get(id).is_some_and(|r| r.team == *team);
+                    blob.happy |= *winner == Some(*id) || (team.is_some() && mate());
                 }
             }
             &GameEvent::ShieldHit { id, pos, broken } => {

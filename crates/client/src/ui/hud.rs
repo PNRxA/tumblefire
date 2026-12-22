@@ -7,7 +7,7 @@ use super::couch;
 use super::icons::{damage_glyph, glyph, star};
 use super::kit::*;
 use super::state::{BannerKind, HudState, REVEAL_LIFE, ToastKind, Who, stacks};
-use super::{Ctx, Shared};
+use super::{Ctx, Shared, howto, profile, range};
 use godot::classes::Control;
 use godot::prelude::*;
 use std::f32::consts::{PI, TAU};
@@ -34,6 +34,20 @@ pub fn cards_spot(hud: &HudState, id: PlayerId) -> V2 {
     })
 }
 
+/// Good news, on top of everything.
+pub fn build_party(ctx: &Ctx, root: &Gd<Control>) {
+    let c = ctx.clone();
+    let mut stages = profile::Stages::new();
+    sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
+        let s = c.shared.borrow();
+        if s.extra.unlocks.is_empty() {
+            stages.clear();
+        } else if !s.hud.as_ref().is_some_and(|h| h.picking_fullscreen()) {
+            profile::celebrate(pen, &s, &mut stages);
+        }
+    });
+}
+
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> Gd<Control> {
     let c = ctx.clone();
     sketch(ctx, root, rect(0.0, 0.0, W, H), move |pen| {
@@ -50,7 +64,7 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
             rect(0.0, 0.0, W, H),
             rgb(0x120d20).with_alpha(0.76 * smooth(result.age as f32 * 3.0)),
         );
-        match_result(pen, hud);
+        match_result(pen, s, hud);
         toasts(pen, hud);
         return;
     }
@@ -83,6 +97,12 @@ fn draw(pen: &mut Pen, s: &Shared, hud: &HudState) {
         }
         notices(pen, s, hud);
         banner(pen, hud);
+    }
+    if let Some(range) = &s.extra.range {
+        range::readout(pen, s, range);
+    }
+    if let Some(coach) = s.extra.coach.as_ref().filter(|_| !s.covered) {
+        howto::coach(pen, s, coach);
     }
 }
 
@@ -408,7 +428,11 @@ fn notices(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pill(text, v2(W / 2.0, H - 54.0), "eye", 0x6a5aa8);
     }
     let top = v2(W / 2.0, 152.0);
-    if hud.phase.phase == Phase::Warmup && hud.phase.round == 0 && !s.covered {
+    if hud.phase.phase == Phase::Warmup
+        && hud.phase.round == 0
+        && !s.covered
+        && s.extra.coach.is_none()
+    {
         let text =
             if hud.roster.len() < 2 { "Warm-up: waiting for a second blob" } else { "Warm-up" };
         pill(text, top, "clock", ORANGE);
@@ -645,7 +669,7 @@ fn confetti(pen: &mut Pen, age: f32) {
     }
 }
 
-fn match_result(pen: &mut Pen, hud: &HudState) {
+fn match_result(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let Some(result) = &hud.result else { return };
     let age = result.age as f32;
     let Some((winner, _)) = result.rows.first() else { return };
@@ -692,9 +716,14 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
         let hop =
             if place == 0 { (age * 5.5).sin().abs() } else { (age * 2.2 + x).sin().abs() * 0.25 };
         let r = if place == 0 { 82.0 } else { 62.0 };
-        let pose = Pose { squash: 0.9 + 0.14 * hop, look: v2(0.2, -0.1), ..Default::default() };
+        let pose = Pose {
+            squash: 0.9 + 0.14 * hop,
+            look: v2(0.2, -0.1),
+            cheer: (place == 0).then_some(age),
+            ..Default::default()
+        };
         blob(pen, v2(x, top + 14.0 - r - hop * 40.0), r, who.look, pose);
-        if place == 0 && who.look.hat % blob::HATS == 0 {
+        if place == 0 && who.look.known().hat == 0 {
             glyph(pen, "crown", v2(x, top - r * 2.05 - hop * 40.0), 34.0, rgb(YELLOW), rgb(INK));
         }
         let name = display(28.0, rgb(CREAM)).outline(4.0);
@@ -705,7 +734,9 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
 
     // Standings
     let rows = result.rows.len();
-    let step = (600.0 / rows.max(1) as f32).min(84.0);
+    let recap = rect(960.0, 780.0, 860.0, 188.0);
+    let room = if s.extra.summaries.is_empty() { 600.0 } else { 430.0 };
+    let step = (room / rows.max(1) as f32).min(84.0);
     let table = rect(960.0, 250.0, 860.0, 84.0 + step * rows as f32);
     let slide = 400.0 * (1.0 - smooth((age - 0.5) / 0.4));
     pen.faded(smooth((age - 0.5) / 0.3), |pen| {
@@ -748,6 +779,7 @@ fn match_result(pen: &mut Pen, hud: &HudState) {
             }
         });
     });
+    profile::summaries(pen, s, recap, age);
     if let Some(left) = hud.phase_left {
         let text = format!("Next match in {:.0}", left.ceil());
         pen.text(&text, v2(1390.0, 1010.0), display(38.0, rgb(CREAM)).outline(5.0));

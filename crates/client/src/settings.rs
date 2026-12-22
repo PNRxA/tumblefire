@@ -36,7 +36,14 @@ pub struct Profile {
 /// Something to begin with, different for each seat.
 fn made_up_look(slot: usize, random: u64) -> PlayerLook {
     let color = (2 * slot as u64 + random % 2) % PLAYER_COLORS.len() as u64;
-    PlayerLook { color: color as u8, face: (random / 2 % 6) as u8, hat: (random / 12 % 9) as u8 }
+    // Out of those that are free.
+    PlayerLook {
+        color: color as u8,
+        face: (random / 2 % 6) as u8,
+        hat: (random / 12 % 9) as u8,
+        pattern: (random / 108 % 4) as u8,
+        ..Default::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +62,10 @@ pub struct Settings {
     pub vsync: bool,
     /// Show the own blob ahead of the server's word; see `predict.rs`.
     pub prediction: bool,
+    /// Show cards in the codex that nobody has been offered yet.
+    pub reveal_cards: bool,
+    /// Whether people have been asked if they want to be shown how to play.
+    pub welcomed: bool,
 }
 
 impl Default for Settings {
@@ -64,7 +75,12 @@ impl Default for Settings {
                 0 => Profile { name: "Player".into(), look: PlayerLook::default() },
                 _ => Profile {
                     name: format!("Player {}", i + 1),
-                    look: PlayerLook { color: 2 * i as u8, face: i as u8, hat: 2 * i as u8 },
+                    look: PlayerLook {
+                        color: 2 * i as u8,
+                        face: i as u8,
+                        hat: 2 * i as u8,
+                        ..Default::default()
+                    },
                 },
             }),
             controls: Controls::default(),
@@ -77,6 +93,8 @@ impl Default for Settings {
             fullscreen: false,
             vsync: true,
             prediction: true,
+            reveal_cards: false,
+            welcomed: false,
         }
     }
 }
@@ -89,6 +107,8 @@ impl Settings {
         let has =
             |key: &str| saved.lines().any(|l| l.split('=').next().is_some_and(|k| k.trim() == key));
         let mut new = false;
+        // Whoever has been here before knows.
+        s.welcomed |= has("name") && !has("welcomed");
         for (slot, profile) in s.profiles.iter_mut().enumerate() {
             let random = random.rotate_left(16 * slot as u32);
             let suffix = suffix(slot);
@@ -142,6 +162,22 @@ impl Settings {
                     byte(&mut me.look.hat);
                     continue;
                 }
+                "pattern" => {
+                    byte(&mut me.look.pattern);
+                    continue;
+                }
+                "trail" => {
+                    byte(&mut me.look.trail);
+                    continue;
+                }
+                "pop" => {
+                    byte(&mut me.look.pop);
+                    continue;
+                }
+                "pose" => {
+                    byte(&mut me.look.pose);
+                    continue;
+                }
                 _ => {}
             }
             match key {
@@ -154,6 +190,8 @@ impl Settings {
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
+                "reveal_cards" => flag(&mut s.reveal_cards),
+                "welcomed" => flag(&mut s.welcomed),
                 _ => {
                     s.controls.read(key, value);
                 }
@@ -166,12 +204,13 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let mut out = "[player]\n".to_string();
         for (slot, Profile { name, look }) in self.profiles.iter().enumerate() {
-            let (n, PlayerLook { color, face, hat }) = (suffix(slot), *look);
-            out += &format!(
-                "name{n}=\"{}\"\ncolor{n}={color}\nface{n}={face}\nhat{n}={hat}\n",
-                escape(name)
-            );
+            let PlayerLook { color, face, hat, pattern, trail, pop, pose } = *look;
+            let n = suffix(slot);
+            out += &format!("name{n}=\"{}\"\ncolor{n}={color}\nface{n}={face}\n", escape(name));
+            out += &format!("hat{n}={hat}\npattern{n}={pattern}\ntrail{n}={trail}\n");
+            out += &format!("pop{n}={pop}\npose{n}={pose}\n");
         }
+        out += &format!("reveal_cards={}\nwelcomed={}\n", self.reveal_cards, self.welcomed);
         out += &format!(
             "\n[network]\nserver=\"{}\"\nprediction={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nvoice={:.2}\n\n\
@@ -257,8 +296,10 @@ mod tests {
             ..Default::default()
         };
         s.profiles[0].name = "A\"b\\c = d".into();
-        s.profiles[2] =
-            Profile { name: "P3".into(), look: PlayerLook { color: 3, face: 2, hat: 200 } };
+        let (color, face, hat) = (3, 2, 200);
+        let look = PlayerLook { color, face, hat, pattern: 4, trail: 5, pop: 6, pose: 7 };
+        s.profiles[2] = Profile { name: "P3".into(), look };
+        (s.reveal_cards, s.welcomed) = (true, true);
         s.controls.swap_sticks = true;
         s.controls.bind(Kind::Keyboard, Deed::Fire, 1, Some(Source::Key(70)));
         assert_eq!(Settings::parse(&s.to_text()), s);
@@ -279,6 +320,7 @@ mod tests {
         let (s, new) = Settings::load(Some("name=\"Ada\"\ncolor=5\nmusic=0.5\n"), 1);
         assert!(new && s.music == 0.5 && name(&s) == "Ada" && s.profiles[0].look.color == 5);
         assert!(s.controls == Controls::default() && s.profiles[1].name != "Player 2");
+        assert!(s.welcomed && !Settings::load(None, 1).0.welcomed);
         let (s, new) = Settings::load(Some("music=0.5\n"), 1);
         assert!(new && s.music == 0.5 && name(&s) != default);
 

@@ -6,36 +6,52 @@
 //! * [`couch`] - what is different with several people on this machine; [`controls`] - the page
 //!   for changing keys.
 //! * [`pages`] - menu, settings and the like; [`hud`] - in-game overlays; [`pick`] - card picks.
+//! * [`wardrobe`], [`codex`], [`profile`], [`howto`], [`range`], [`data`] - pages with a file of
+//!   their own, made of [`grid`] and [`tabs`]; [`studio`] - the arena on a page; [`extra`] - what
+//!   they need to know.
 //! * [`blob`], [`cards`], [`icons`] - pictures.
 
 mod blob;
 mod cards;
+mod codex;
 pub mod controls;
 pub mod couch;
+mod data;
+pub mod extra;
+mod grid;
+mod howto;
 mod hud;
 mod icons;
 mod kit;
 mod pages;
 mod pick;
+pub mod profile;
+mod range;
+mod rules;
 pub mod state;
+mod studio;
+mod tabs;
 mod theme;
+mod wardrobe;
 
 use crate::app::{Remedy, Stage};
 use crate::controls::{Deed, Kind};
 use crate::couch::{Device, Status};
+use crate::net::range::Order;
 use crate::settings::Settings;
 pub use blob::player_color;
 use controls::Capture;
+use extra::Extra;
 use godot::classes::{CanvasLayer, Control, Node};
 use godot::prelude::*;
 use kit::Fonts;
 pub use kit::set_nav;
-pub use pages::shuffled as shuffled_look;
 use state::HudState;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use tumblefire_core::protocol::RoomSelector;
+pub use wardrobe::shuffle;
 
 /// Things to look at that take over the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,6 +66,17 @@ pub enum Page {
     Pause,
     /// A small one for one of several local players, while the others go on.
     CouchPause,
+    Codex,
+    Profile,
+    HowTo,
+    /// Offers a lesson to somebody new.
+    Welcome,
+    /// After the lesson.
+    Graduated,
+    /// Instead of the pause page on the practice range.
+    Range,
+    /// Stats and unlocks.
+    Data,
     /// Only for `--screen`: the scoreboard as if Tab were held.
     Scoreboard,
 }
@@ -66,6 +93,13 @@ impl Page {
             "disconnected" => Self::Lost,
             "pause" => Self::Pause,
             "scoreboard" => Self::Scoreboard,
+            "codex" => Self::Codex,
+            "profile" => Self::Profile,
+            "howto" => Self::HowTo,
+            "welcome" => Self::Welcome,
+            "graduated" => Self::Graduated,
+            "range" => Self::Range,
+            "data" => Self::Data,
             _ => return None,
         })
     }
@@ -102,6 +136,15 @@ pub enum Action {
     ResetControls(Kind),
     SetBotFill(u8),
     CopyCode,
+    Tutorial,
+    Practice,
+    /// Change something about the practice range.
+    Range(Order),
+    /// Forget the selected person's stats.
+    ResetStats,
+    /// Save everybody's, to or from a place where they are easy to find.
+    ExportStats,
+    ImportStats,
 }
 
 /// State that the drawing closures and button handlers can reach.
@@ -137,6 +180,7 @@ pub struct Shared {
     /// There is a gamepad that nobody uses.
     pub free_pads: bool,
     pub capture: Option<Capture>,
+    pub extra: Extra,
 }
 
 /// A copy of what is worth knowing about a [`crate::couch::Seat`].
@@ -216,6 +260,7 @@ impl Ui {
             owner: None,
             free_pads: false,
             capture: None,
+            extra: Extra::default(),
         };
         let ctx = Ctx {
             fonts,
@@ -241,6 +286,7 @@ impl Ui {
         let backdrop = pages::backdrop(&ctx, &root);
         let dim = pages::dim(&ctx, &root);
         let pages = pages::build(&ctx, &root);
+        hud::build_party(&ctx, &root);
         hud::build_crosshair(&ctx, &root);
         Self {
             ctx,
@@ -322,6 +368,7 @@ impl Ui {
         let page = self.page();
         if self.shown != page {
             self.shown = page;
+            self.ctx.shared.borrow_mut().extra.turn = 0;
             for (&p, node) in &mut self.pages {
                 node.root.set_visible(Some(p) == page);
             }

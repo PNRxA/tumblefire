@@ -3,10 +3,12 @@
 //! are drawn by Rust closures attached to their `draw` signal.
 
 use super::{Action, Ctx};
+use crate::arena::brush::Brush;
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::text_server::JustificationFlag;
 use godot::classes::{
-    Button, CanvasItem, Control, Font, HSlider, LineEdit, Node, StyleBoxFlat, base_button,
+    Button, CanvasItem, Control, Font, HSlider, LineEdit, Node, RenderingServer, StyleBoxFlat,
+    Texture2D, base_button,
 };
 use godot::global::HorizontalAlignment;
 use godot::prelude::*;
@@ -182,6 +184,28 @@ impl Pen {
     }
     fn a(&self, c: Color) -> Color {
         c.with_alpha(c.a * self.alpha)
+    }
+
+    /// By how much things are enlarged at the moment.
+    pub fn scale(&self) -> f32 {
+        self.transform.a.length().max(0.01)
+    }
+    /// Something painted with the arena's brush.
+    pub fn mesh(&mut self, brush: &Brush) {
+        if brush.indices.is_empty() {
+            return;
+        }
+        let colors: PackedColorArray = brush.colors.iter().map(|&c| self.a(c)).collect();
+        RenderingServer::singleton().canvas_item_add_triangle_array(
+            self.canvas.get_canvas_item(),
+            &PackedInt32Array::from(brush.indices.as_slice()),
+            &PackedVector2Array::from(brush.points.as_slice()),
+            &colors,
+        );
+    }
+    pub fn texture(&mut self, texture: &Gd<Texture2D>, r: Rect2) {
+        let tint = self.a(Color::WHITE);
+        self.canvas.draw_texture_rect_ex(texture, r, false).modulate(tint).done();
     }
 
     pub fn fill(&mut self, r: Rect2, color: Color) {

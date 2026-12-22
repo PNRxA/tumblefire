@@ -8,7 +8,7 @@ use super::couch::{badge, device_glyph, panel_rect};
 use super::icons::glyph;
 use super::kit::*;
 use super::state::stacks;
-use super::{Action, Ctx, Page, Shared};
+use super::{Action, Ctx, Page, Shared, codex, data, howto, profile, range, wardrobe};
 use crate::app::Remedy;
 use crate::couch::{Device, SEATS};
 use crate::settings::{normalize_code, normalize_server};
@@ -43,7 +43,7 @@ impl PageNode {
 pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
     let pages = [
         (Page::Menu, menu(ctx, root)),
-        (Page::Customize, customize(ctx, root)),
+        (Page::Customize, wardrobe::build(ctx, root)),
         (Page::Join, join(ctx, root)),
         (Page::Settings, settings(ctx, root)),
         (Page::Controls, controls::build(ctx, root)),
@@ -51,6 +51,13 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
         (Page::Lost, lost(ctx, root)),
         (Page::Pause, pause(ctx, root)),
         (Page::CouchPause, couch_pause(ctx, root)),
+        (Page::Codex, codex::build(ctx, root)),
+        (Page::Profile, profile::build(ctx, root)),
+        (Page::HowTo, howto::build(ctx, root)),
+        (Page::Welcome, howto::invite(ctx, root)),
+        (Page::Graduated, howto::graduated(ctx, root)),
+        (Page::Range, range::build(ctx, root)),
+        (Page::Data, data::build(ctx, root)),
     ];
     pages
         .into_iter()
@@ -153,7 +160,13 @@ fn scenery(pen: &mut Pen) {
         let squash = 0.78 + 0.32 * smooth(height * 5.0) - 0.06 * smooth(height * 1.2);
         let shadow = 1.0 - 0.55 * height;
         pen.ellipse(v2(x, FLOOR + 14.0), v2(r * shadow, 7.0), rgb(INK).with_alpha(0.55));
-        let look = PlayerLook { color: i as u8, face: i as u8, hat: (i * 5 + 1) as u8 };
+        let look = PlayerLook {
+            color: i as u8,
+            face: (i * 7 % 24) as u8,
+            hat: (i * 5 + 1) as u8 % look::HATS,
+            pattern: i as u8,
+            ..Default::default()
+        };
         let pose = Pose {
             look: v2(speed.signum() * 0.8, 0.4 - height),
             squash,
@@ -288,15 +301,15 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let next = x + half + 24.0;
     icon_button(rect(x, 596.0, half, 88.0), "people", "JOIN CODE", BLUE, Action::Open(Page::Join));
     icon_button(rect(next, 596.0, half, 88.0), "crown", "NEW ROOM", BLUE, private);
-    icon_button(rect(x, 716.0, w, 88.0), "gun", "OFFLINE VS BOTS", 0x3fa655, Action::PlayOffline);
-    icon_button(
-        rect(x, 836.0, half, 72.0),
-        "saw",
-        "SETTINGS",
-        0x6a5aa8,
-        Action::Open(Page::Settings),
-    );
-    icon_button(rect(next, 836.0, half, 72.0), "cross", "QUIT", 0x6a5aa8, Action::Quit);
+    let green = 0x3fa655;
+    icon_button(rect(x, 712.0, half, 88.0), "gun", "VS BOTS", green, Action::PlayOffline);
+    icon_button(rect(next, 712.0, half, 88.0), "target", "PRACTICE", green, Action::Practice);
+    let purple = 0x6a5aa8;
+    let open = |p| Action::Open(p);
+    icon_button(rect(x, 828.0, half, 68.0), "cards", "CODEX", purple, open(Page::Codex));
+    icon_button(rect(next, 828.0, half, 68.0), "star", "HOW TO PLAY", purple, open(Page::HowTo));
+    icon_button(rect(x, 920.0, half, 68.0), "saw", "SETTINGS", purple, open(Page::Settings));
+    icon_button(rect(next, 920.0, half, 68.0), "cross", "QUIT", purple, Action::Quit);
 
     // Whoever is selected below
     let card = rect(1090.0, 430.0, 620.0, 310.0);
@@ -311,9 +324,11 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.text(&title, v2(290.0, 56.0), display(30.0, rgb(YELLOW)).left());
     });
     let x = card.position.x + 286.0;
-    let name = name_field(ctx, &root, rect(x, 516.0, 298.0, 64.0));
+    let name = name_field(ctx, &root, rect(x, 510.0, 298.0, 60.0));
     let a = act(Action::Open(Page::Customize));
-    button(ctx, &root, rect(x, 618.0, 298.0, 66.0), "CUSTOMISE", 0x9a5fe0, a);
+    button(ctx, &root, rect(x, 588.0, 298.0, 58.0), "CUSTOMISE", 0x9a5fe0, a);
+    let a = act(Action::Open(Page::Profile));
+    button(ctx, &root, rect(x, 662.0, 298.0, 54.0), "PROFILE", 0x6a5aa8, a);
     strip(ctx, &root, rect(1090.0, 772.0, 620.0, 146.0));
 
     let c = ctx.clone();
@@ -413,7 +428,7 @@ fn strip(ctx: &Ctx, root: &Gd<Control>, r: Rect2) {
 }
 
 /// The player's blob, bouncing in place on a little stage at `ground`.
-fn pedestal(pen: &mut Pen, ground: V2, r: f32, look: PlayerLook) {
+pub fn pedestal(pen: &mut Pen, ground: V2, r: f32, look: PlayerLook) {
     let t = time();
     let phase = (t * 0.75).fract();
     let height = 4.0 * phase * (1.0 - phase);
@@ -450,7 +465,7 @@ fn pedestal(pen: &mut Pen, ground: V2, r: f32, look: PlayerLook) {
     blob(pen, v2(ground.x, y), r, look, pose);
 }
 
-fn name_field(ctx: &Ctx, root: &Gd<Control>, r: Rect2) -> Gd<LineEdit> {
+pub fn name_field(ctx: &Ctx, root: &Gd<Control>, r: Rect2) -> Gd<LineEdit> {
     let initial = ctx.shared.borrow().settings.profiles[0].name.clone();
     let mut e = line_edit(root, r, &initial, MAX_NAME_CHARS, 32);
     e.set_placeholder("Your name");
@@ -467,7 +482,7 @@ fn name_field(ctx: &Ctx, root: &Gd<Control>, r: Rect2) -> Gd<LineEdit> {
     e
 }
 
-fn sync_name(ctx: &Ctx, mut field: Gd<LineEdit>) -> Box<dyn FnMut()> {
+pub fn sync_name(ctx: &Ctx, mut field: Gd<LineEdit>) -> Box<dyn FnMut()> {
     let c = ctx.clone();
     Box::new(move || {
         let s = c.shared.borrow();
@@ -477,126 +492,9 @@ fn sync_name(ctx: &Ctx, mut field: Gd<LineEdit>) -> Box<dyn FnMut()> {
     })
 }
 
-// ---------------------------------------------------------------- customise
-
 fn look_of(s: &Shared) -> PlayerLook {
     s.settings.profiles[s.selected].look
 }
-fn look_mut(s: &mut Shared) -> &mut PlayerLook {
-    &mut s.settings.profiles[s.selected].look
-}
-
-/// A random look.
-pub fn shuffled() -> PlayerLook {
-    thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
-    COUNT.set(COUNT.get() + 1);
-    let n = COUNT.get() * 97 + (time() * 1000.0) as u32;
-    let pick = |k: u32, max: u8| (hash(n + k) * max as f32) as u8;
-    PlayerLook {
-        color: pick(1, PLAYER_COLORS.len() as u8),
-        face: pick(2, blob::FACES),
-        hat: pick(3, blob::HATS),
-    }
-}
-
-fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
-    let root = page(root);
-    let frame = rect(250.0, 150.0, 1420.0, 800.0);
-    window(ctx, &root, frame, "YOUR BLOB");
-    let c = ctx.clone();
-    sketch(ctx, &root, rect(frame.position.x, frame.position.y, 480.0, 800.0), move |pen| {
-        pen.round(rect(30.0, 66.0, 420.0, 584.0), 30.0, rgb(NIGHT));
-        let look = look_of(&c.shared.borrow());
-        pedestal(pen, v2(240.0, 500.0), 130.0, look);
-    });
-    let name = name_field(ctx, &root, rect(280.0, 828.0, 420.0, 76.0));
-
-    let x = 770.0;
-    let small = display(30.0, rgb(LILAC)).left();
-    let mut first = None;
-    type Set = fn(&mut PlayerLook, u8);
-    let rows: [(&'static str, f32, u8, Set); 3] = [
-        ("COLOUR", 226.0, PLAYER_COLORS.len() as u8, |l, i| l.color = i),
-        ("FACE", 420.0, blob::FACES, |l, i| l.face = i),
-        ("HAT", 626.0, blob::HATS, |l, i| l.hat = i),
-    ];
-    for (title, y, n, set) in rows {
-        label(ctx, &root, v2(x + 8.0, y), title, small);
-        for i in 0..n {
-            let size = (848.0 / n as f32 - 10.0).min(96.0);
-            let r = rect(x + i as f32 * (size + 10.0), y + 30.0, size, size + 14.0);
-            let c = ctx.clone();
-            let b = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), move || {
-                set(look_mut(&mut c.shared.borrow_mut()), i);
-                c.act(Action::ProfileChanged);
-            });
-            let (me, c) = (b.clone(), ctx.clone());
-            let mut hover = 0.0;
-            drawn(ctx, &b, move |pen| {
-                let current = look_of(&c.shared.borrow());
-                // Out-of-range values are legal: compare what they look like.
-                let wrap = |l: PlayerLook| PlayerLook {
-                    color: l.color % PLAYER_COLORS.len() as u8,
-                    face: l.face % blob::FACES,
-                    hat: l.hat % blob::HATS,
-                };
-                let mut mine = wrap(current);
-                let chosen = {
-                    let before = mine;
-                    set(&mut mine, i);
-                    before == mine
-                };
-                ease_to(&mut hover, (me.is_hovered() || focused(&me)) as u8 as f32, 18.0);
-                let all = Rect2::new(V2::ZERO, r.size);
-                let bg = if chosen { rgb(0x9a5fe0) } else { mix(rgb(NIGHT), rgb(PANEL_HI), hover) };
-                pen.round(all, 20.0, bg);
-                if focused(&me) {
-                    pen.round_line(all.grow(5.0), 24.0, 4.0, rgb(YELLOW));
-                }
-                let k = 1.0 + 0.1 * hover;
-                let mid = r.size / 2.0;
-                pen.at(mid, 0.0, v2(k, k), |pen| match title {
-                    "COLOUR" => {
-                        let color = blob::player_color(mine);
-                        pen.circle(V2::ZERO, 33.0, color.darkened(0.5));
-                        pen.circle(V2::ZERO, 29.0, color);
-                        if chosen {
-                            glyph(pen, "check", V2::ZERO, 15.0, rgb(INK), color);
-                        }
-                    }
-                    "FACE" => {
-                        let look = PlayerLook { hat: 0, ..mine };
-                        blob(
-                            pen,
-                            V2::ZERO,
-                            35.0,
-                            look,
-                            Pose { look: V2::ZERO, ..Default::default() },
-                        );
-                    }
-                    _ => {
-                        let look = PlayerLook { hat: i, ..mine };
-                        blob(pen, v2(0.0, 18.0), 25.0, look, Pose::default());
-                    }
-                });
-            });
-            first.get_or_insert(b);
-        }
-    }
-    let c = ctx.clone();
-    button(ctx, &root, rect(x, 826.0, 300.0, 76.0), "SHUFFLE", 0x9a5fe0, move || {
-        *look_mut(&mut c.shared.borrow_mut()) = shuffled();
-        c.act(Action::ProfileChanged);
-    });
-    let c = ctx.clone();
-    button(ctx, &root, rect(x + 330.0, 826.0, 508.0, 76.0), "LOOKING GOOD", 0x3fa655, move || {
-        c.act(Action::Back)
-    });
-    let mut node = PageNode::new(root, first.as_ref().expect("there are colours"));
-    node.refresh = sync_name(ctx, name);
-    node
-}
-
 // ---------------------------------------------------------------- join
 
 fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
@@ -745,7 +643,10 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let r = rect(x, 754.0, 690.0, 72.0);
     button(ctx, &root, r, "CHANGE CONTROLS", 0x6a5aa8, move || c.act(Action::Open(Page::Controls)));
     let c = ctx.clone();
-    let r = rect(W / 2.0 - 180.0, 858.0, 360.0, 76.0);
+    let r = rect(x, 858.0, 334.0, 76.0);
+    button(ctx, &root, r, "STATS FILE", 0x6a5aa8, move || c.act(Action::Open(Page::Data)));
+    let c = ctx.clone();
+    let r = rect(x + 356.0, 858.0, 334.0, 76.0);
     button(ctx, &root, r, "DONE", 0x3fa655, move || c.act(Action::Back));
     PageNode::new(root, first.as_ref().expect("there are sliders"))
 }
@@ -769,7 +670,7 @@ fn connecting(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.text_fit(&s.target, v2(x, 258.0), 700.0, body(26.0, rgb(LILAC)));
         for i in 0..5 {
             let hop = (time() * 5.0 - i as f32 * 0.6).sin().max(0.0);
-            let look = PlayerLook { color: i, face: i, hat: 0 };
+            let look = PlayerLook { color: i, face: i, ..Default::default() };
             let at = v2(x + (i as f32 - 2.0) * 72.0, 122.0 - hop * 36.0);
             blob(pen, at, 25.0, look, Pose { squash: 0.92 + 0.12 * hop, ..Default::default() });
         }
@@ -835,7 +736,10 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let w = left.size.x - 100.0;
     let resume = button(ctx, &root, rect(x, 260.0, w, 100.0), "RESUME", ORANGE, act(Action::Back));
     let open = act(Action::Open(Page::Settings));
-    button(ctx, &root, rect(x, 390.0, w, 80.0), "SETTINGS", 0x6a5aa8, open);
+    let half = (w - 20.0) / 2.0;
+    button(ctx, &root, rect(x, 390.0, half, 80.0), "SETTINGS", 0x6a5aa8, open);
+    let open = act(Action::Open(Page::Codex));
+    button(ctx, &root, rect(x + half + 20.0, 390.0, half, 80.0), "CODEX", 0x6a5aa8, open);
     button(ctx, &root, rect(x, 776.0, w, 80.0), "LEAVE GAME", RED, act(Action::Leave));
 
     // Room code

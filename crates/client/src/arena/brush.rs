@@ -100,17 +100,37 @@ impl Xf {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Brush {
     pub points: Vec<Vector2>,
     pub colors: Vec<Color>,
     pub indices: Vec<i32>,
+    /// By how much the result will be enlarged, so that edges are as soft, and curves as round, as
+    /// they should be after that.
+    pub zoom: f32,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self { points: vec![], colors: vec![], indices: vec![], zoom: 1.0 }
+    }
 }
 
 /// Width of the soft edge.
 const FEATHER: f32 = 1.3;
 
 impl Brush {
+    /// For something that will be shown at another size.
+    pub fn zoomed(zoom: f32) -> Self {
+        Self { zoom, ..Self::default() }
+    }
+    fn feather(&self) -> f32 {
+        FEATHER / self.zoom
+    }
+    fn segments(&self, r: f32) -> usize {
+        segments(r * self.zoom)
+    }
+
     pub fn clear(&mut self) {
         self.points.clear();
         self.colors.clear();
@@ -150,9 +170,10 @@ impl Brush {
             return;
         }
         let sign = if area(pts) > 0.0 { 1.0 } else { -1.0 };
+        let feather = self.feather();
         let base = self.points.len() as i32;
         for i in 0..n {
-            let m = miter(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]) * sign * (FEATHER * 0.5);
+            let m = miter(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]) * sign * (feather * 0.5);
             let c = color(pts[i]);
             self.vertex(pts[i] - m, c);
             self.vertex(pts[i] + m, Color { a: 0.0, ..c });
@@ -181,10 +202,11 @@ impl Brush {
             return;
         }
         let sign = if area(pts) > 0.0 { 1.0 } else { -1.0 };
+        let feather = self.feather();
         let hub = self.vertex(center, inner);
         let base = hub + 1;
         for i in 0..n {
-            let m = miter(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]) * sign * (FEATHER * 0.5);
+            let m = miter(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]) * sign * (feather * 0.5);
             self.vertex(pts[i] - m, outer);
             self.vertex(pts[i] + m, Color { a: 0.0, ..outer });
         }
@@ -202,14 +224,15 @@ impl Brush {
     }
 
     pub fn circle(&mut self, c: Vector2, r: f32, color: Color) {
-        if r > 0.3 {
-            self.poly(&circle_points(c, r), color);
+        if r * self.zoom > 0.3 {
+            let points = arc_points(0.0, TAU, self.segments(r), false).map(|d| c + d * r);
+            self.poly(&points.collect::<Vec<_>>(), color);
         }
     }
     /// Ellipse given in the space of `xf`.
     pub fn oval(&mut self, xf: &Xf, c: Vector2, r: Vector2, color: Color) {
         let reach = (xf.x.length() * r.x).max(xf.y.length() * r.y);
-        let pts: Vec<_> = arc_points(0.0, TAU, segments(reach), false)
+        let pts: Vec<_> = arc_points(0.0, TAU, self.segments(reach), false)
             .map(|d| xf.p(c + v2(d.x * r.x, d.y * r.y)))
             .collect();
         self.poly(&pts, color);
@@ -224,16 +247,17 @@ impl Brush {
         if r <= 0.5 || sweep.abs() < 0.01 || width <= 0.0 {
             return;
         }
-        let n = ((segments(r) as f32 * sweep.abs() / TAU).ceil() as usize).max(2);
+        let n = ((self.segments(r) as f32 * sweep.abs() / TAU).ceil() as usize).max(2);
         let w = (width * 0.5).min(r);
         let (i, o) = (r - w, r + w);
         let clear = Color { a: 0.0, ..color };
+        let feather = self.feather();
         let base = self.points.len() as i32;
         for d in arc_points(from, sweep, n, true) {
-            self.vertex(c + d * (i - FEATHER * 0.5).max(0.0), clear);
-            self.vertex(c + d * (i + FEATHER * 0.5), color);
-            self.vertex(c + d * (o - FEATHER * 0.5).max(i), color);
-            self.vertex(c + d * (o + FEATHER * 0.5), clear);
+            self.vertex(c + d * (i - feather * 0.5).max(0.0), clear);
+            self.vertex(c + d * (i + feather * 0.5), color);
+            self.vertex(c + d * (o - feather * 0.5).max(i), color);
+            self.vertex(c + d * (o + feather * 0.5), clear);
         }
         for s in 0..n as i32 {
             let (a, b) = (base + s * 4, base + s * 4 + 4);
@@ -248,7 +272,7 @@ impl Brush {
         if r <= 0.5 || color.a <= 0.003 {
             return;
         }
-        let n = segments(r).min(28);
+        let n = self.segments(r).min(28);
         let hub = self.vertex(c, color);
         // Rings approximating a smooth falloff.
         let rings = [(0.3, 0.62), (0.6, 0.2), (1.0, 0.0)];
@@ -277,12 +301,12 @@ impl Brush {
         if len < 0.05 {
             return self.circle(a, wa.max(wb) * 0.5, color);
         }
-        if wa.max(wb) < 3.5 {
+        if wa.max(wb) * self.zoom < 3.5 {
             let side = v2(-along.y, along.x) / len;
             let (wa, wb) = (side * (wa * 0.5), side * (wb * 0.5));
             return self.poly(&[a + wa, b + wb, b - wb, a - wa], color);
         }
-        self.poly(&tapered_capsule(a, b, wa * 0.5, wb * 0.5), color);
+        self.poly(&tapered_capsule(a, b, wa * 0.5, wb * 0.5, self.zoom), color);
     }
     /// Line with joined corners. Ends are round if it is opaque.
     pub fn polyline(&mut self, pts: &[Vector2], width: f32, color: Color) {
@@ -294,7 +318,8 @@ impl Brush {
             return;
         }
         let clear = Color { a: 0.0, ..color };
-        let (inner, outer) = ((width * 0.5 - FEATHER * 0.5).max(0.0), (width + FEATHER) * 0.5);
+        let feather = self.feather();
+        let (inner, outer) = ((width * 0.5 - feather * 0.5).max(0.0), (width + feather) * 0.5);
         let base = self.points.len() as i32;
         for i in 0..n {
             let (a, c) = if closed {
@@ -316,7 +341,7 @@ impl Brush {
                 self.quad(a + k, b + k, b + k + 1, a + k + 1);
             }
         }
-        if !closed && width > 2.0 && color.a > 0.95 {
+        if !closed && width * self.zoom > 2.0 && color.a > 0.95 {
             self.circle(pts[0], width * 0.5, color);
             self.circle(pts[n - 1], width * 0.5, color);
         }
@@ -365,12 +390,12 @@ pub fn circle_points(c: Vector2, r: f32) -> Vec<Vector2> {
 
 /// Everything within `r` of a line segment.
 pub fn capsule(a: Vector2, b: Vector2, r: f32) -> Vec<Vector2> {
-    if a.distance_to(b) < 0.05 { circle_points(a, r) } else { tapered_capsule(a, b, r, r) }
+    if a.distance_to(b) < 0.05 { circle_points(a, r) } else { tapered_capsule(a, b, r, r, 1.0) }
 }
-fn tapered_capsule(a: Vector2, b: Vector2, ra: f32, rb: f32) -> Vec<Vector2> {
+fn tapered_capsule(a: Vector2, b: Vector2, ra: f32, rb: f32, zoom: f32) -> Vec<Vector2> {
     let along = b - a;
     let start = along.x.atan2(-along.y);
-    let caps = |r: f32| (segments(r) / 2).max(3);
+    let caps = |r: f32| (segments(r * zoom) / 2).max(3);
     let mut pts = Vec::with_capacity(24);
     pts.extend(arc_points(start, PI, caps(ra), true).map(|d| a + d * ra));
     pts.extend(arc_points(start + PI, PI, caps(rb), true).map(|d| b + d * rb));

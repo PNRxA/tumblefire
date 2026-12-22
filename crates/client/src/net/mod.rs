@@ -3,6 +3,7 @@
 mod demo;
 mod laggy;
 mod local;
+pub mod range;
 mod remote;
 
 pub use demo::{Demo, Scenario};

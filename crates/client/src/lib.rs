@@ -11,12 +11,17 @@
 //! * [`ui`] - menus, HUD and card picks, on top of the arena.
 //! * [`couch`] - who plays on this machine, with what.
 //! * [`input`] - what is being held on which device; [`controls`] - what that is for.
+//! * [`catalog`] - facts about cards.
+//! * [`progress`] - statistics, and what they unlock; [`career`] keeps them up to date.
+//! * [`guide`] - what there is on the maps; [`tutorial`] - the lesson for new players.
 //! * [`settings`] / [`args`] - what the player configured / command line options.
 
 mod app;
 mod arena;
 mod args;
 mod audio;
+mod career;
+mod catalog;
 mod controls;
 mod couch;
 mod cues;
@@ -24,12 +29,15 @@ mod cues;
 mod feel;
 mod fx;
 mod game_root;
+mod guide;
 mod input;
 mod net;
 mod predict;
+mod progress;
 mod session;
 mod settings;
 mod shots;
+mod tutorial;
 mod ui;
 mod view;
 

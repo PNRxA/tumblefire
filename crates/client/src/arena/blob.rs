@@ -1,7 +1,11 @@
-//! Blobs: body, face, hat, gun, and the visuals of whatever ails them.
+//! Blobs: body, face, hat, gun, and the visuals of whatever ails them. Menus and the HUD show the
+//! same ones as [`Portrait`]s.
 
 use super::brush::*;
 use super::bullets::kind_color;
+use super::faces::{self, Mood};
+use super::flair::{self, Motion};
+use super::hats::{self, Craft};
 use super::theme::*;
 use crate::fx::particles::{Kind, Particle, Particles, Rng};
 use crate::view::PlayerView;
@@ -10,17 +14,16 @@ use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::*;
 use tumblefire_core::stats::Stats;
 
-/// Number of distinct [`PlayerLook::face`]s and [`PlayerLook::hat`]s; larger values wrap.
-pub const FACES: u8 = 6;
-/// Hat 0 is no hat.
-pub const HATS: u8 = 9;
-
 /// What a blob looks like regardless of what it is doing.
 #[derive(Clone, Copy)]
 pub struct Look {
     pub color: Color,
     pub face: u8,
     pub hat: u8,
+    pub pattern: u8,
+    pub trail: u8,
+    pub pop: u8,
+    pub pose: u8,
     pub gun: Gun,
     /// See the card.
     pub moons: u8,
@@ -40,24 +43,75 @@ impl Look {
     pub fn new(entry: &RosterEntry) -> Self {
         let color = player_color(entry);
         let s = Stats::from_cards(&entry.cards);
-        let gun = Gun {
+        Self { moons: s.moons, ..Self::plain(entry.look, color, Gun::new(&s, color)) }
+    }
+    fn plain(look: PlayerLook, color: Color, gun: Gun) -> Self {
+        let PlayerLook { color: _, face, hat, pattern, trail, pop, pose } = look.known();
+        Self { color, face, hat, pattern, trail, pop, pose, gun, moons: 0 }
+    }
+}
+
+impl Gun {
+    fn new(s: &Stats, color: Color) -> Self {
+        Self {
             length: (20.0 + (s.bullet_speed - 31.0) * 0.45).clamp(12.0, 36.0),
             calibre: (s.bullet_radius * PIXELS_PER_METRE * 1.05).clamp(5.0, 15.0),
             barrels: if s.pellets > 1 { 2 } else { 1 },
             rapid: s.fire_interval < 0.19 || s.burst > 0,
             accent: kind_color(s.bullet_kind, color),
-        };
-        Self {
-            color,
-            face: entry.look.face % FACES,
-            hat: entry.look.hat % HATS,
-            gun,
-            moons: s.moons,
         }
     }
 }
 
+/// A blob for looking at, around the origin and with a radius of [`Portrait::R`].
+#[derive(Clone, Copy)]
+pub struct Portrait {
+    pub look: PlayerLook,
+    /// Where the eyes look; length up to 1.
+    pub gaze: Vector2,
+    /// Positive = flat.
+    pub squash: f32,
+    pub tilt: f32,
+    pub dead: bool,
+    pub blink: bool,
+    /// Direction of the gun, if it should be there.
+    pub gun: Option<f32>,
+    /// How long it has been celebrating, if it is.
+    pub cheer: Option<f32>,
+    pub time: f32,
+}
+
+impl Portrait {
+    pub const R: f32 = 30.0;
+
+    pub fn paint(&self, b: &mut Brush, glow: &mut Brush) {
+        let color = rgb(PLAYER_COLORS[self.look.color as usize % PLAYER_COLORS.len()]);
+        let color = if self.dead { mix(color, rgb(0x5b5472), 0.7) } else { color };
+        let look = Look::plain(self.look, color, Gun::new(&Stats::default(), color));
+        let blob = Blob {
+            // Whoever draws this has the ground in mind already.
+            pos: v2(0.0, -self.squash.max(0.0) * Self::R),
+            gaze: Some(self.gaze),
+            squash: (self.squash, 0.0),
+            turn: self.tilt,
+            dead: self.dead,
+            blink: if self.blink { 0.0 } else { 1.0 },
+            aim: self.gun.unwrap_or(0.0),
+            armed: self.gun.is_some(),
+            happy: self.cheer.is_some(),
+            cheer: self.cheer.unwrap_or(0.0),
+            radius: Self::R,
+            alive: true,
+            age: self.time,
+            since_spawn: 9.0,
+            ..Blob::new(self.look.color, look)
+        };
+        blob.paint(&mut Brush::default(), b, glow);
+    }
+}
+
 /// How a blob is animated right now. Positions are in arena pixels.
+#[derive(Clone, Copy)]
 pub struct Blob {
     pub look: Look,
     pub pos: Vector2,
@@ -76,6 +130,15 @@ pub struct Blob {
     /// Squeezed-shut eyes, seconds left.
     wince: f32,
     pub happy: bool,
+    /// For how long.
+    pub cheer: f32,
+    /// Tilt of a portrait.
+    turn: f32,
+    /// Where it looks, unless along the gun.
+    gaze: Option<Vector2>,
+    armed: bool,
+    /// Knocked out, but still shown.
+    dead: bool,
     recoil: f32,
     /// Vertical squash (positive = flat) and its speed.
     squash: (f32, f32),
@@ -112,6 +175,11 @@ impl Blob {
             flash: 0.0,
             wince: 0.0,
             happy: false,
+            cheer: 0.0,
+            turn: 0.0,
+            gaze: None,
+            armed: true,
+            dead: false,
             recoil: 0.0,
             squash: (0.0, 0.0),
             hat_lean: 0.0,
@@ -127,6 +195,7 @@ impl Blob {
     pub fn respawned(&mut self) {
         (self.since_spawn, self.squash, self.hp_trail) = (0.0, (-0.3, 0.0), 1.0);
         (self.flash, self.wince, self.happy) = (0.0, 0.0, false);
+        self.cheer = 0.0;
     }
 
     pub fn update(&mut self, p: &PlayerView, flipped: bool, dt: f32, rng: &mut Rng) {
@@ -150,6 +219,7 @@ impl Blob {
         self.flipped += (turn - self.flipped).clamp(-dt * 6.0, dt * 6.0);
         self.age += dt;
         self.since_spawn += dt;
+        self.cheer = if self.happy { self.cheer + dt } else { 0.0 };
         self.flash = (self.flash - dt * 6.0).max(0.0);
         self.wince = (self.wince - dt).max(0.0);
         self.recoil = (self.recoil - dt * 7.0).max(0.0);
@@ -204,6 +274,11 @@ impl Blob {
     /// Particles of ongoing effects.
     pub fn emit(&self, dt: f32, ps: &mut Particles) {
         let (r, pos) = (self.radius, self.pos);
+        flair::trail(ps, self.look.trail, pos, self.vel, r, self.look.color, self.age, dt);
+        if self.happy {
+            let at = pos + flair::motion(self.look.pose, self.cheer).offset * r;
+            flair::celebrate(ps, self.look.pose, at, r, dt);
+        }
         let mut now = |per_second: f32| ps.rng.chance(per_second, dt);
         let has = |f| self.status.contains(f);
         let (poison, fire, slow, regen) = (
@@ -283,6 +358,20 @@ impl Blob {
     }
 
     pub fn paint(&self, shadow: &mut Brush, b: &mut Brush, glow: &mut Brush) {
+        if !self.happy {
+            return self.paint_as(shadow, b, glow, Motion::default());
+        }
+        let m = flair::motion(self.look.pose, self.cheer);
+        let up = if self.flipped > 0.5 { -1.0 } else { 1.0 };
+        let mut me = *self;
+        me.pos += m.offset * (self.radius * up);
+        me.squash.0 += m.squash;
+        me.turn += m.tilt;
+        flair::backlight(b, glow, self.look.pose, me.pos, self.radius, self.cheer);
+        me.paint_as(shadow, b, glow, m);
+    }
+
+    fn paint_as(&self, shadow: &mut Brush, b: &mut Brush, glow: &mut Brush, motion: Motion) {
         let (pos, r, t) = (self.pos, self.radius, self.age);
         let has = |f| self.status.contains(f);
 
@@ -296,7 +385,7 @@ impl Blob {
         }
         let tilt = self.flipped * PI;
         let stand = pos - dir(tilt - PI / 2.0) * (q.max(0.0) * r);
-        let base = Xf::at(stand).rotate(tilt).scale(1.0 + q * 0.8, 1.0 - q);
+        let base = Xf::at(stand).rotate(tilt + self.turn).scale(1.0 + q * 0.8, 1.0 - q);
         let body = base
             .rotate(along - tilt)
             .scale(stretch, 1.0 / stretch)
@@ -330,14 +419,9 @@ impl Blob {
         let inner = 1.0 - 3.6 / r;
         b.oval(&body, zero, v2(inner, inner), darker(color, 0.2));
         b.oval(&body, v2(-0.05, -0.08), v2(inner - 0.09, inner - 0.1), color);
-        // freckles roll with the body
-        let patch = darker(color, 0.13);
-        for (i, (at, size)) in
-            [(0.62, 0.15), (0.68, 0.1), (0.55, 0.19), (0.7, 0.12)].iter().enumerate()
-        {
-            let a = self.rot + i as f32 * 1.7 + hash(self.seed) * TAU;
-            b.oval(&body, dir(a) * *at, v2(*size, *size), patch);
-        }
+        // What is painted on it rolls with it.
+        let painted = body.rotate(self.rot);
+        flair::paint_pattern(b, &painted, r, self.look.pattern, color, self.seed, t);
         b.oval(&body.rotate(-0.7), v2(0.0, -0.72), v2(0.3, 0.11), fade(lighter(color, 0.75), 0.85));
         if has(StatusFlags::SLOWED) {
             for i in 0..5 {
@@ -350,8 +434,10 @@ impl Blob {
 
         // The face stays upright, unlike the hat.
         self.paint_face(b, &body.rotate(-tilt), line);
-        self.paint_hat(b, &base, q, line);
-        self.paint_gun(b, line);
+        self.paint_hat(b, &base, q, line, motion.hat);
+        if self.armed {
+            self.paint_gun(b, line);
+        }
 
         // --- around it
         if has(StatusFlags::STUNNED) {
@@ -392,248 +478,29 @@ impl Blob {
     }
 
     fn paint_face(&self, b: &mut Brush, body: &Xf, line: Color) {
-        let t = self.age;
-        let look = dir(self.aim);
-        let c = v2(look.x * 0.24, look.y * 0.2 - 0.08);
-        let has = |f| self.status.contains(f);
-        let panic = self.hp < 0.3;
-        let wince = self.wince > 0.0;
-        let falling = self.vel.y > 800.0;
-        let shiver = if panic { (t * 38.0).sin() * 0.02 } else { 0.0 };
-        let c = c + v2(shiver, 0.0);
-        let ink = rgb(INK);
-
-        // (offset, size) of the eyes
-        let eyes: &[(f32, f32)] = match self.look.face {
-            1 => &[(0.0, 1.45)],
-            3 => &[(-0.31, 1.2), (0.33, 0.8)],
-            _ => &[(-0.32, 1.0), (0.32, 1.0)],
+        let mood = Mood {
+            look: self.gaze.unwrap_or(dir(self.aim)),
+            time: self.age,
+            closed: self.blink < 0.1,
+            wince: self.wince > 0.0,
+            panic: self.hp < 0.3,
+            happy: self.happy,
+            stunned: self.status.contains(StatusFlags::STUNNED),
+            angry: self.status.contains(StatusFlags::ENRAGED) || self.recoil > 0.05,
+            gasp: self.vel.y > 800.0 || self.since_spawn < 0.4,
+            dead: self.dead,
         };
-        let closed = self.blink < 0.1;
-        for (i, &(x, size)) in eyes.iter().enumerate() {
-            let at = c + v2(x, 0.0);
-            let grow = if panic { 1.15 } else { 1.0 };
-            let (w, h) = (0.25 * size * grow, 0.31 * size * grow);
-            let side = if i == 0 && eyes.len() > 1 { 1.0 } else { -1.0 };
-            if wince {
-                // > <
-                let tip = body.p(at + v2(0.13 * side, 0.0));
-                let w = self.radius * 0.13;
-                b.line(body.p(at + v2(-0.13 * side, -0.15)), tip, w, ink);
-                b.line(body.p(at + v2(-0.13 * side, 0.15)), tip, w, ink);
-                continue;
-            }
-            if self.happy {
-                let arch: Vec<_> = (0..=8)
-                    .map(|k| {
-                        let a = PI + k as f32 * PI / 8.0;
-                        body.p(at + v2(a.cos() * 0.19 * size, a.sin() * 0.2 + 0.08))
-                    })
-                    .collect();
-                b.polyline(&arch, self.radius * 0.12, ink);
-                continue;
-            }
-            if closed {
-                let y = v2(0.0, 0.04);
-                b.line(
-                    body.p(at + y - v2(w * 0.9, 0.0)),
-                    body.p(at + y + v2(w * 0.9, 0.0)),
-                    4.0,
-                    ink,
-                );
-                continue;
-            }
-            let edge = 2.6 / self.radius;
-            b.oval(body, at, v2(w + edge, h + edge), line);
-            b.oval(body, at, v2(w, h), Color::WHITE);
-            if has(StatusFlags::STUNNED) {
-                // spirals
-                let coil: Vec<_> = (0..14)
-                    .map(|k| body.p(at + dir(k as f32 * 0.9 + t * 9.0) * (0.017 * k as f32 * size)))
-                    .collect();
-                b.polyline(&coil, 2.4, ink);
-                continue;
-            }
-            let pupil = (if panic { 0.085 } else { 0.145 }) * size;
-            let shift = v2(look.x * (w - pupil * 0.75), look.y * (h - pupil * 0.75)) * 0.92;
-            b.oval(body, at + shift, v2(pupil, pupil * 1.12), ink);
-            b.oval(
-                body,
-                at + shift + v2(-0.3, -0.4) * pupil,
-                v2(pupil, pupil) * 0.36,
-                Color::WHITE,
-            );
-            // Eyelids: sleepy, or angry brows.
-            if self.look.face == 2 && !panic {
-                let lid = [
-                    v2(-w - edge, -h - edge),
-                    v2(w + edge, -h - edge),
-                    v2(w + edge, -0.03),
-                    v2(-w - edge, -0.03),
-                ];
-                let lid = lid.map(|p| body.p(at + p));
-                let eye: Vec<_> = circle_points(v2(0.0, 0.0), 20.0)
-                    .iter()
-                    .map(|p| body.p(at + v2(p.x * (w + edge), p.y * (h + edge)) / 20.0))
-                    .collect();
-                b.poly(&clip(&eye, &lid), darker(self.look.color, 0.22));
-                b.line(lid[3], lid[2], 3.0, line);
-            }
-            if has(StatusFlags::ENRAGED) || self.look.face == 5 || self.recoil > 0.05 {
-                let (a, z) =
-                    (at + v2(-w * side * 1.1, -h * 1.15), at + v2(w * side * 1.1, -h * 0.55));
-                b.line(body.p(a), body.p(z), self.radius * 0.13, ink);
-            }
-        }
-
-        // --- mouth
-        let m = c + v2(look.x * 0.05, 0.47);
-        let curve = |from: f32, to: f32, rx: f32, ry: f32| -> Vec<Vector2> {
-            (0..=8)
-                .map(|k| {
-                    let a = from + (to - from) * k as f32 / 8.0;
-                    body.p(m + v2(a.cos() * rx, a.sin() * ry))
-                })
-                .collect()
-        };
-        let stroke = self.radius * 0.09;
-        if panic && !self.happy {
-            // wobbly line
-            let wave: Vec<_> = (0..=10)
-                .map(|k| {
-                    let x = k as f32 / 10.0 * 2.0 - 1.0;
-                    body.p(m + v2(x * 0.24, (x * 9.0 + t * 22.0).sin() * 0.045))
-                })
-                .collect();
-            b.polyline(&wave, stroke, ink);
-        } else if wince || falling || self.since_spawn < 0.4 {
-            b.oval(body, m + v2(0.0, 0.02), v2(0.13, 0.16), ink);
-            b.oval(body, m + v2(0.0, 0.1), v2(0.07, 0.06), rgb(0xe8637a));
-        } else if self.happy || self.look.face == 4 {
-            // open grin
-            let mut grin = curve(0.0, PI, 0.25, 0.23);
-            grin = grin.into_iter().map(|p| p - body.vec(v2(0.0, 0.07))).collect();
-            b.poly(&grin, ink);
-            let teeth = [v2(-0.17, -0.06), v2(0.17, -0.06), v2(0.15, 0.0), v2(-0.15, 0.0)];
-            b.poly(&teeth.map(|p| body.p(m + p)), Color::WHITE);
-        } else if self.look.face == 5 {
-            b.polyline(&curve(PI * 1.15, PI * 1.85, 0.2, 0.12), stroke, ink);
-        } else {
-            b.polyline(&curve(PI * 0.12, PI * 0.88, 0.2, 0.13), stroke, ink);
-            if self.look.face == 3 {
-                let fang = [v2(0.03, 0.1), v2(0.13, 0.08), v2(0.09, 0.21)];
-                b.poly(&fang.map(|p| body.p(m + p)), Color::WHITE);
-            }
-        }
-        // cheeks
-        if matches!(self.look.face, 0 | 4) {
-            for x in [-0.52, 0.52] {
-                b.oval(body, c + v2(x, 0.33), v2(0.11, 0.07), fade(rgb(0xff5a6e), 0.45));
-            }
-        }
+        faces::paint(b, body, self.radius, self.look.face, self.look.color, line, mood);
     }
 
-    fn paint_hat(&self, b: &mut Brush, base: &Xf, squash: f32, line: Color) {
+    /// `off`: how far it has been thrown, in radii.
+    fn paint_hat(&self, b: &mut Brush, base: &Xf, squash: f32, line: Color, off: f32) {
         let r = self.radius;
+        let hop = (-squash * 0.3).max(0.0) + (self.vel.y / 6000.0).clamp(0.0, 0.18) + off;
         // Local units: blob radii; the hat sits on the origin.
-        let hop = (-squash * 0.3).max(0.0) + (self.vel.y / 6000.0).clamp(0.0, 0.18);
-        let xf = base.shift(v2(0.0, -r * (0.8 + hop))).rotate(-self.hat_lean).scale(r, r);
-        let edge = 3.0 / r;
-        let part = |b: &mut Brush, pts: &[Vector2], c: Color| {
-            b.poly(&xf.all(&inset(pts, -edge)), line);
-            b.poly(&xf.all(pts), c);
-        };
-        let gold = rgb(0xffcf3f);
-        match self.look.hat {
-            1 => {
-                // party cone
-                let cone = [v2(-0.42, 0.1), v2(0.0, -1.0), v2(0.42, 0.1)];
-                part(b, &cone, rgb(0xff5fa2));
-                for (y, h) in [(-0.6, 0.13), (-0.2, 0.13)] {
-                    let stripe =
-                        [v2(-1.0, y), v2(1.0, y - 0.16), v2(1.0, y - 0.16 + h), v2(-1.0, y + h)];
-                    b.poly(&xf.all(&clip(&stripe, &cone)), rgb(0xffe27a));
-                }
-                b.oval(&xf, v2(0.0, -1.0), v2(0.18, 0.18), line);
-                b.oval(&xf, v2(0.0, -1.0), v2(0.12, 0.12), Color::WHITE);
-            }
-            2 => {
-                // crown
-                let (w, h) = (0.5, 0.36);
-                for grow in [edge, 0.0] {
-                    let c = if grow > 0.0 { line } else { gold };
-                    b.poly(&xf.all(&rect_points(v2(0.0, 0.0), v2(w + grow, 0.13 + grow))), c);
-                    for i in -1..=1 {
-                        let x = i as f32 * w * 0.68;
-                        let tip = v2(x, -h - grow * 1.6);
-                        let spike = [v2(x - 0.17 - grow, 0.0), tip, v2(x + 0.17 + grow, 0.0)];
-                        b.poly(&xf.all(&spike), c);
-                    }
-                }
-                for i in -1..=1 {
-                    let c = if i == 0 { rgb(0xff4f6e) } else { rgb(0x4fc3ff) };
-                    b.oval(&xf, v2(i as f32 * 0.32, 0.0), v2(0.07, 0.07), c);
-                }
-            }
-            3 => {
-                // top hat
-                let felt = rgb(0x3a3350);
-                part(b, &rect_points(v2(0.0, -0.36), v2(0.36, 0.42)), felt);
-                b.poly(&xf.all(&rect_points(v2(0.0, -0.1), v2(0.36, 0.09))), rgb(0xff5a5a));
-                part(b, &rounded(&rect_points(v2(0.0, 0.05), v2(0.62, 0.07)), 0.0), felt);
-            }
-            4 => {
-                // propeller beanie
-                let dome: Vec<_> =
-                    (0..=10).map(|i| dir(PI + i as f32 * PI / 10.0) * 0.5 + v2(0.0, 0.1)).collect();
-                part(b, &dome, rgb(0x4fc3ff));
-                let wedge = [v2(-0.17, 0.1), v2(0.0, -0.4), v2(0.17, 0.1)];
-                b.poly(&xf.all(&clip(&wedge, &dome)), rgb(0xffe27a));
-                b.line(xf.p(v2(0.0, -0.4)), xf.p(v2(0.0, -0.58)), 4.0, line);
-                let spin = (self.age * (10.0 + self.vel.length() * 0.03)).sin() * 0.5;
-                b.line(xf.p(v2(-spin, -0.6)), xf.p(v2(spin, -0.6)), 9.0, line);
-                b.line(xf.p(v2(-spin, -0.6)), xf.p(v2(spin, -0.6)), 5.0, rgb(0xff5a5a));
-            }
-            5 => {
-                // horns
-                for s in [-1.0, 1.0] {
-                    let horn = [v2(s * 0.3, 0.12), v2(s * 0.62, 0.22), v2(s * 0.74, -0.42)];
-                    part(b, &horn, rgb(0xf3e6cf));
-                }
-            }
-            6 => {
-                // halo
-                let y = -0.42 + 0.04 * (self.age * 3.0).sin();
-                let ring: Vec<_> = (0..20)
-                    .map(|i| dir(i as f32 * TAU / 20.0))
-                    .map(|d| xf.p(v2(d.x * 0.46, y + d.y * 0.13)))
-                    .collect();
-                b.stroke(&ring, 9.0, line, true);
-                b.stroke(&ring, 5.0, rgb(0xffe98a), true);
-            }
-            7 => {
-                // antennae
-                for s in [-1.0, 1.0] {
-                    let bob = 0.05 * (self.age * 6.0 + s).sin() - self.hat_lean * 0.3;
-                    let tip = v2(s * 0.42 + bob, -0.55);
-                    b.line(xf.p(v2(s * 0.2, 0.15)), xf.p(tip), 5.0, line);
-                    b.oval(&xf, tip, v2(0.17, 0.17), line);
-                    b.oval(&xf, tip, v2(0.11, 0.11), rgb(0x8dff7a));
-                }
-            }
-            8 => {
-                // little pot plant
-                let leaf = |s: f32| [v2(0.0, -0.3), v2(s * 0.3, -0.72), v2(s * 0.42, -0.42)];
-                part(b, &leaf(-1.0), rgb(0x59c26a));
-                part(b, &leaf(1.0), rgb(0x7be36b));
-                part(
-                    b,
-                    &[v2(-0.3, -0.3), v2(0.3, -0.3), v2(0.22, 0.12), v2(-0.22, 0.12)],
-                    rgb(0xd9774a),
-                );
-            }
-            _ => {}
-        }
+        let xf = base.shift(v2(0.0, -r * (0.8 + hop))).rotate(off * 2.0 - self.hat_lean);
+        let mut craft = Craft { b, xf: xf.scale(r, r), r, line, t: self.age };
+        hats::paint(&mut craft, self.look.hat, self.hat_lean, self.vel.length());
     }
 
     fn paint_gun(&self, b: &mut Brush, line: Color) {

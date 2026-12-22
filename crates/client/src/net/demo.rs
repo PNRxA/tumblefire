@@ -247,7 +247,7 @@ impl Demo {
                     self.dead.push(id);
                 }
                 if at(1.2) {
-                    let look = PlayerLook { color: 6, face: 3, hat: 2 };
+                    let look = PlayerLook { color: 6, face: 3, hat: 2, ..Default::default() };
                     let (id, name) = (200, "Mochi".to_string());
                     let entry = RosterEntry::new(id, name, look);
                     self.roster.push(entry.clone());

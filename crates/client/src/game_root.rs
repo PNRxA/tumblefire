@@ -9,6 +9,7 @@ use crate::app::{Flow, Remedy, Stage, Target};
 use crate::arena::{self, Arena};
 use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
+use crate::career::{Career, Outcome as Feat};
 use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::{self, Change, Couch, Device, Outcome, Place, Status};
 use crate::cues::Cues;
@@ -16,6 +17,7 @@ use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, Scenario};
 use crate::session::{News, Session};
 use crate::settings::{self, Settings};
+use crate::tutorial::Wish;
 use crate::ui::controls::Capture;
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{self, Action, Page, SeatView, Ui};
@@ -32,6 +34,7 @@ use tumblefire_core::protocol::*;
 use tumblefire_core::room::RoomConfig;
 
 const SETTINGS_FILE: &str = "user://settings.cfg";
+const STATS_FILE: &str = "user://profile.cfg";
 /// A connection that lasted this long was fine.
 const SETTLED: f64 = 10.0;
 /// Time for the audio thread to let go of everything before the process ends.
@@ -65,6 +68,9 @@ pub struct GameRoot {
     audio: Option<Audio>,
     arena: Option<Arena>,
     cues: Cues,
+    career: Career,
+    /// The lesson is being offered.
+    inviting: bool,
     /// Seconds until changed settings are written.
     save_in: Option<f64>,
     /// `--screen`, until it has been opened.
@@ -97,6 +103,8 @@ impl INode2D for GameRoot {
             audio: None,
             arena: None,
             cues: Cues::default(),
+            career: Career::default(),
+            inviting: false,
             save_in: None,
             screen: None,
             window: (false, true),
@@ -127,6 +135,18 @@ impl INode2D for GameRoot {
             let ctx = self.ui().ctx.clone();
             window.signals().close_requested().connect(move || ctx.act(Action::Quit));
         }
+        let (career, book, problem) = Career::open(&args, user_path(STATS_FILE));
+        if let Some(problem) = problem {
+            godot_warn!("stats: {problem}");
+        }
+        self.career = career;
+        {
+            let mut shared = self.ui().ctx.shared.borrow_mut();
+            shared.extra.book = book;
+            let tab = args.tab.unwrap_or(0);
+            let e = &mut shared.extra;
+            (e.codex, e.wardrobe, e.profile) = (tab, tab, tab);
+        }
         self.screen = args.screen;
         for n in 0..args.couch.map_or(0, |n| n as i32) {
             self.couch.claim();
@@ -148,10 +168,14 @@ impl INode2D for GameRoot {
         }
 
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
-        let in_game =
-            matches!(self.screen, Some(Page::Pause | Page::CouchPause | Page::Scoreboard));
+        let in_game = matches!(
+            self.screen,
+            Some(Page::Pause | Page::CouchPause | Page::Scoreboard | Page::Graduated)
+        );
         let start = match &self.args.connect {
             _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
+            _ if self.args.tutorial => Some(Target::Tutorial),
+            _ if self.args.practice => Some(Target::Practice),
             _ if self.args.local => Some(Target::Offline),
             Some(url) => Some(Target::Server { url: url.clone(), room }),
             None if in_game => Some(Target::Demo(Scenario::Round)),
@@ -159,7 +183,14 @@ impl INode2D for GameRoot {
         };
         match start {
             Some(target) => self.start(target),
-            None => self.open_requested_page(),
+            None => {
+                let new = !self.ui().ctx.shared.borrow().settings.welcomed;
+                if new && !self.args.automated() {
+                    self.inviting = true;
+                    self.ui().open(Page::Welcome);
+                }
+                self.open_requested_page();
+            }
         }
         self.update_music();
     }
@@ -251,6 +282,9 @@ impl INode2D for GameRoot {
         }
         if self.save_in.is_some() {
             self.save_settings();
+        }
+        if let Some(ui) = &self.ui {
+            self.career.save_now(&ui.ctx.shared.borrow().extra.book);
         }
         // Lets go of Godot objects while there still is a Godot.
         self.input.reset_cursor();
@@ -409,13 +443,15 @@ impl GameRoot {
             _ => String::new(),
         };
         let seed = godot::classes::Time::singleton().get_ticks_usec();
-        self.room = Some(LocalRoom::new(RoomConfig { seed, ..Default::default() }));
+        let config = self.career.prepare(&target, seed);
+        let config = config.unwrap_or(RoomConfig { seed, ..Default::default() });
+        self.room = Some(LocalRoom::new(config));
         let first = self.couch.first();
         let net = self.backend(first, &target).expect("the room is empty");
         self.couch.set_status(first, Status::Connecting);
         let mut session = Session::new(first, net, self.args.autoplay);
         let wanted = self.ui().ctx.shared.borrow().settings.prediction;
-        session.predict = wanted && !self.args.no_prediction;
+        session.predict = wanted && !self.args.no_prediction && target != Target::Practice;
         self.session = Some(session);
         self.ui().ctx.shared.borrow_mut().target = description;
         self.ui().reset(Some(Page::Connecting));
@@ -425,12 +461,15 @@ impl GameRoot {
     fn backend(&self, slot: usize, target: &Target) -> Option<Box<dyn Backend>> {
         let hello = |room| {
             let ui = self.ui.as_ref().expect("created in ready");
-            let profile = ui.ctx.shared.borrow().settings.profiles[slot].clone();
+            let shared = ui.ctx.shared.borrow();
+            let profile = shared.settings.profiles[slot].clone();
+            // Only what has been unlocked.
+            let look = shared.extra.book.seats[slot].dress(profile.look);
             let name = self.args.name.clone().filter(|_| slot == self.couch.first());
             Hello {
                 version: PROTOCOL_VERSION,
                 name: name.unwrap_or(profile.name),
-                look: profile.look,
+                look,
                 room,
                 rejoin: self.flow.rejoin(slot),
                 spectate: false,
@@ -438,7 +477,12 @@ impl GameRoot {
         };
         Some(match target {
             Target::Offline if let Some(demo) = arena::demo::Demo::from_args() => Box::new(demo),
-            Target::Offline => Box::new(self.room.as_ref()?.join(hello(RoomSelector::Quick))?),
+            Target::Offline | Target::Tutorial => {
+                Box::new(self.room.as_ref()?.join(hello(RoomSelector::Quick))?)
+            }
+            Target::Practice => {
+                Box::new(self.career.range.as_ref()?.join(hello(RoomSelector::Quick))?)
+            }
             Target::Demo(scenario) => Box::new(Demo::new(hello(RoomSelector::Quick), *scenario)),
             Target::Server { url, room } => {
                 let remote = Box::new(Remote::connect(url.clone(), hello(room.clone())));
@@ -455,11 +499,15 @@ impl GameRoot {
             self.leave_arena();
         }
         self.room = None;
+        self.career.leave();
         self.errors.clear();
         self.boards.clear();
         self.couch.disconnect();
         let mut shared = self.ui().ctx.shared.borrow_mut();
         (shared.hud, shared.owner) = (None, None);
+        let e = &mut shared.extra;
+        (e.coach, e.range) = (None, None);
+        e.summaries.clear();
     }
 
     /// Everybody's connection is gone.
@@ -507,6 +555,7 @@ impl GameRoot {
                     self.couch.set_status(slot, Status::In);
                     self.errors.remove(&slot);
                     if fresh {
+                        self.career.welcome(&welcome);
                         let shared = self.ui().ctx.shared.clone();
                         let hud = &mut shared.borrow_mut().hud;
                         match hud {
@@ -570,6 +619,23 @@ impl GameRoot {
             hud.set_states(states.into_iter());
             std::mem::take(&mut hud.sounds)
         };
+        let feats = {
+            let shared = self.ui().ctx.shared.clone();
+            let mut shared = shared.borrow_mut();
+            let session = self.session.as_ref().expect("still there");
+            self.career.observe(&mut shared, session, &events, &private, dt)
+        };
+        for feat in feats {
+            match feat {
+                Feat::Sound(id) => self.audio().play_ui(id),
+                Feat::Wish(Wish::Opponent) => {
+                    let host = self.ui().ctx.shared.borrow().hud.as_ref().and_then(|h| h.hosting());
+                    let level = BotLevel::Beginner;
+                    self.send(host.unwrap_or(0), Some(ClientMsg::AddBot { level, team: None }));
+                }
+                Feat::Wish(Wish::Finish(_)) => self.ui().open(Page::Graduated),
+            }
+        }
         events.extend(private.into_iter().map(|e| e.1));
         self.update_arena(&events, dt);
         // The same thing happening to several people is not louder.
@@ -651,6 +717,14 @@ impl GameRoot {
             self.couch.hold(heard.device, true);
         }
         let owner = self.ui().ctx.shared.borrow().owner;
+        if self.ui().page().is_some() && owner.is_none_or(|o| o == slot) {
+            let turn = match heard.pressed {
+                Some(Source::Button(pad::LB)) => -1,
+                Some(Source::Button(pad::RB)) => 1,
+                _ => 0,
+            };
+            self.ui().ctx.shared.borrow_mut().extra.turn += turn;
+        }
         if owner.is_some_and(|o| o != slot) {
             return true; // It is not their menu.
         }
@@ -660,7 +734,7 @@ impl GameRoot {
         let shuffle = heard.pressed == Some(Source::Button(pad::Y));
         if shuffle && self.ui().page() == Some(Page::Menu) {
             let shared = self.ui().ctx.shared.clone();
-            shared.borrow_mut().settings.profiles[slot].look = ui::shuffled_look();
+            ui::shuffle(&mut shared.borrow_mut(), slot);
             self.perform(Action::Sound("ui_click"));
             self.perform(Action::ProfileChanged);
         }
@@ -740,6 +814,14 @@ impl GameRoot {
         let couch = !self.couch.solo();
         self.ui().ctx.shared.borrow_mut().owner = slot.filter(|_| couch);
         let small = couch && slot.is_some();
+        if self.career.range.is_some() {
+            // One page for all, where everybody can change their own things.
+            self.ui().ctx.shared.borrow_mut().owner = None;
+            if let Some(slot) = slot {
+                self.ui().ctx.shared.borrow_mut().selected = slot;
+            }
+            return self.ui().open(Page::Range);
+        }
         self.ui().open(if small { Page::CouchPause } else { Page::Pause });
     }
 
@@ -787,6 +869,40 @@ impl GameRoot {
             Action::Sound("") => {}
             Action::Sound(id) => self.audio().play_ui(id),
             Action::PlayOffline => self.start(Target::Offline),
+            Action::Tutorial => self.start(Target::Tutorial),
+            Action::Practice => self.start(Target::Practice),
+            Action::Range(order) => {
+                if let Some(range) = &self.career.range {
+                    range.order(order);
+                    // The world is on hold, but this should be seen.
+                    for _ in 0..3 {
+                        self.poll(0.03);
+                    }
+                }
+            }
+            Action::ResetStats => {
+                let shared = self.ui().ctx.shared.clone();
+                let mut s = shared.borrow_mut();
+                let who = s.selected;
+                s.extra.book.seats[who].reset();
+                s.extra.notice = "Done. A fresh start!".into();
+                self.career.soon();
+            }
+            Action::ExportStats => {
+                let shared = self.ui().ctx.shared.clone();
+                let mut s = shared.borrow_mut();
+                let path = copy_path();
+                s.extra.notice = match s.extra.book.save(&path) {
+                    Ok(()) => format!("Saved as {path}"),
+                    Err(e) => format!("Cannot write {path}: {e}"),
+                };
+            }
+            Action::ImportStats => {
+                let shared = self.ui().ctx.shared.clone();
+                let mut s = shared.borrow_mut();
+                let extra = &mut s.extra;
+                extra.notice = self.career.import(&mut extra.book, &copy_path());
+            }
             Action::PlayOnline(room) => {
                 let url = self.server();
                 self.start(Target::Server { url, room });
@@ -931,7 +1047,11 @@ impl GameRoot {
             return;
         }
         for (slot, device) in seats {
-            if self.input.just(device, Deed::Scores, &controls)
+            if let Some(tutorial) = &mut self.career.tutorial {
+                if self.input.just(device, Deed::Scores, &controls) {
+                    tutorial.skip();
+                }
+            } else if self.input.just(device, Deed::Scores, &controls)
                 && let Device::Pad(n) = device
                 && !self.boards.remove(&n)
             {
@@ -1081,6 +1201,7 @@ impl GameRoot {
                 && self.input.held(s.device, Deed::Scores, &controls)
         };
         let show_board = playing
+            && self.career.tutorial.is_none()
             && (self.couch.seats().any(holding)
                 || !self.boards.is_empty()
                 || self.args.screen == Some(Page::Scoreboard));
@@ -1116,6 +1237,15 @@ impl GameRoot {
             s.reticles = reticles;
             s.seats = seats;
             s.free_pads = free_pads;
+        }
+        let sound = self.career.update(&mut shared.borrow_mut(), dt);
+        if let Some(id) = sound {
+            self.audio().play_ui(id);
+        }
+        if self.inviting && self.ui().page() != Some(Page::Welcome) {
+            self.inviting = false;
+            shared.borrow_mut().settings.welcomed = true;
+            self.save_in = Some(0.0);
         }
         self.ui().update(dt);
     }
@@ -1195,8 +1325,20 @@ impl GameRoot {
     }
 }
 
+fn user_path(file: &str) -> String {
+    ProjectSettings::singleton().globalize_path(file).to_string()
+}
 fn settings_path() -> String {
-    ProjectSettings::singleton().globalize_path(SETTINGS_FILE).to_string()
+    user_path(SETTINGS_FILE)
+}
+/// Where copies of the stats go: somewhere people find them.
+fn copy_path() -> String {
+    use godot::classes::os::SystemDir;
+    let folder = Os::singleton().get_system_dir(SystemDir::DOCUMENTS).to_string();
+    if folder.is_empty() || !std::path::Path::new(&folder).is_dir() {
+        return user_path("user://tumblefire-stats.cfg");
+    }
+    format!("{folder}/tumblefire-stats.cfg")
 }
 
 /// Also returns whether they should be saved.

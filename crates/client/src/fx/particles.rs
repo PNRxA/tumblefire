@@ -1,6 +1,7 @@
 //! A fixed-size pool of short-lived specks, simulated and drawn on the CPU.
 
 use crate::arena::brush::*;
+use crate::arena::faces::heart_points;
 use godot::builtin::{Color, Vector2};
 use std::f32::consts::TAU;
 
@@ -34,6 +35,9 @@ pub enum Kind {
     Flake,
     /// Googly eye without an owner.
     Eye,
+    Heart,
+    /// The musical kind.
+    Note,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -272,6 +276,26 @@ impl Particles {
                     solid.circle(p.pos, r, c);
                     solid.circle(p.pos + dir(p.rot) * r * 0.45, r * 0.45, Color::BLACK);
                 }
+                Kind::Heart => {
+                    let c = fade(c, 3.0 - 3.0 * t);
+                    solid.star(
+                        p.pos,
+                        &heart_points(p.pos, r + 2.2),
+                        darker(c, 0.6),
+                        darker(c, 0.6),
+                    );
+                    solid.star(p.pos, &heart_points(p.pos, r), c, c);
+                }
+                Kind::Note => {
+                    let c = fade(c, 3.0 - 3.0 * t);
+                    let dark = darker(c, 0.75);
+                    let stem =
+                        [v2(0.42, 0.6), v2(0.42, -1.0), v2(1.0, -0.6)].map(|q| p.pos + q * r);
+                    for (grow, c) in [(2.2, dark), (0.0, c)] {
+                        solid.circle(p.pos + v2(0.0, 0.65) * r, r * 0.48 + grow, c);
+                        solid.polyline(&stem, r * 0.26 + 2.0 * grow, c);
+                    }
+                }
                 Kind::Flake => {
                     for i in 0..3 {
                         let arm = dir(p.rot + i as f32 * TAU / 6.0) * r;
@@ -310,7 +334,7 @@ mod tests {
         use Kind::*;
         let kinds = [
             Dot, Spark, Smoke, Shard, Goo, Ring, GlowRing, Glow, Flame, Star, Plus, Bubble, Flake,
-            Eye,
+            Eye, Heart, Note,
         ];
         ps.burst(CAPACITY * 2, |rng| {
             let at = rng.dir() * 100.0;
