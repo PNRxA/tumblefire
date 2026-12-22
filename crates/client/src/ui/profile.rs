@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 use tumblefire_core::maps;
-use tumblefire_core::protocol::{Mode, PlayerLook};
+use tumblefire_core::protocol::{Mode, Phase, PlayerLook};
 
 const TITLES: [&str; 3] = ["OVERVIEW", "UNLOCKS", "MATCHES"];
 const BODY: Rect2 = rect(110.0, 236.0, 1700.0, 740.0);
@@ -489,7 +489,10 @@ pub fn celebrate(pen: &mut Pen, s: &Shared, stages: &mut Stages) {
     let come = back_out(age / 0.4).min(smooth((PARTY - age) / 0.3)).max(0.0);
     let look = s.settings.profiles[*seat].look;
     let w = 620.0;
-    pen.at(v2(W / 2.0, H - 150.0 + 260.0 * (1.0 - come)), 0.0, V2::ONE, |pen| {
+    // Below the podium, next to the table of results.
+    let over = s.hud.as_ref().is_some_and(|h| h.phase.phase == Phase::MatchEnd);
+    let at = if over { v2(520.0, H - 72.0) } else { v2(W / 2.0, H - 150.0) };
+    pen.at(at + v2(0.0, 260.0 * (1.0 - come)), 0.0, V2::ONE, |pen| {
         for i in 0..18u32 {
             let a = i as f32 / 18.0 * TAU + age * 0.5;
             let far = 60.0 + 300.0 * smooth(age / 0.7) * (0.7 + 0.3 * hash(i));
