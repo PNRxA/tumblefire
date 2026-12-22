@@ -141,6 +141,8 @@ pub struct HudState {
     pub states: BTreeMap<PlayerId, PlayerState>,
     /// Joined mid-round and has not been in the arena yet.
     never_spawned: bool,
+    /// Catch-up cards still to come, as far as the player has been told.
+    catch_up_known: u8,
     /// Died in warmup, back soon.
     respawning: bool,
     /// For the audio system; taken once per frame.
@@ -168,6 +170,7 @@ impl HudState {
             round_winner: None,
             states: BTreeMap::new(),
             never_spawned: true,
+            catch_up_known: 0,
             respawning: false,
             sounds: vec![],
         };
@@ -387,11 +390,15 @@ impl HudState {
                     o.left = left; // a repeat
                     return;
                 }
-                let first = self.offer.as_ref().is_none_or(|o| !o.offer.catch_up);
-                if offer.catch_up && first && !self.picking_fullscreen() {
-                    let n = offer.more as u32 + 1;
-                    let s = if n == 1 { "" } else { "s" };
-                    self.toast(ToastKind::Cards, None, format!("{n} catch-up card{s} for you!"));
+                if offer.catch_up {
+                    // Offers come one by one; one announcement is enough.
+                    let n = offer.more.saturating_add(1);
+                    if n > self.catch_up_known && self.phase.phase != Phase::CardPick {
+                        let s = if n == 1 { "" } else { "s" };
+                        let text = format!("{n} catch-up card{s} for you!");
+                        self.toast(ToastKind::Cards, None, text);
+                    }
+                    self.catch_up_known = offer.more;
                 }
                 self.offer =
                     Some(Offer { offer: offer.clone(), total: left, left, age: 0.0, chosen: None });
@@ -420,6 +427,7 @@ impl HudState {
                     r.cards.clear();
                 }
                 self.damage.clear();
+                self.catch_up_known = 0;
                 self.result = None;
                 self.offer = None;
                 self.pickers.clear();
@@ -648,6 +656,7 @@ mod tests {
         h.apply(&offer(2, true, 0));
         h.apply(&GameEvent::CardPicked { id: 1, card: CardId(1), auto: false });
         assert_eq!(h.offer.as_ref().unwrap().offer.offer_id, 2);
+        assert_eq!(h.toasts.len(), 1, "announced once");
         // It survives the start of the next round.
         h.apply(&phase(Phase::Countdown, 3));
         assert!(h.offer.is_some());

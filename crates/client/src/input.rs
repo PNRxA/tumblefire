@@ -142,11 +142,13 @@ pub enum Pressed {
     Click(i32, i32),
     /// Right stick of a gamepad, in percent.
     Stick(i32, i32),
+    /// Keys of a keyboard, one after the other: letters and digits.
+    Type(String),
 }
 
 impl Press {
     /// `1.5:game_pause,2:click@960x500,3:+game_right,4:+stick@80x-60`: what to press, and when. They are
-    /// released shortly after, or never with a `+`.
+    /// released shortly after, or never with a `+`. `4:type@ABCD` types.
     pub fn parse(script: &str) -> Option<Vec<Self>> {
         let mut out = vec![];
         for step in script.split(',') {
@@ -154,6 +156,7 @@ impl Press {
             let at: f64 = at.parse().ok()?;
             let (hold, what) = what.strip_prefix('+').map_or((false, what), |w| (true, w));
             let what = match what.split_once('@') {
+                Some(("type", text)) => Pressed::Type(text.into()),
                 Some((kind, place)) => {
                     let (x, y) = place.split_once('x')?;
                     let (x, y) = (x.parse().ok()?, y.parse().ok()?);
@@ -184,6 +187,18 @@ pub fn simulate(press: &Press) {
             e.set_action(name.as_str());
             e.set_pressed(press.down);
             input.parse_input_event(&e);
+        }
+        Pressed::Type(text) => {
+            for c in text.chars().filter(char::is_ascii_alphanumeric) {
+                let mut e = InputEventKey::new_gd();
+                // Godot's key codes for these are their (upper case) character codes.
+                let key = Key::from_ord(c.to_ascii_uppercase() as i32);
+                e.set_physical_keycode(key);
+                e.set_keycode(key);
+                e.set_unicode(c as u32);
+                e.set_pressed(press.down);
+                input.parse_input_event(&e);
+            }
         }
         &Pressed::Stick(x, y) => {
             for (axis, value) in [(JoyAxis::RIGHT_X, x), (JoyAxis::RIGHT_Y, y)] {
