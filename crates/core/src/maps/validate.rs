@@ -44,6 +44,35 @@ pub mod limits {
     /// Half the width of a portal, m, and the least distance between its ends.
     pub const PORTAL_HALF: std::ops::RangeInclusive<f32> = 0.7..=3.0;
     pub const PORTAL_GAP: f32 = 2.0;
+    pub const CANNONS: usize = 8;
+    /// Seconds between shots, swing to either side in radians, and speed, m/s.
+    pub const CANNON_PERIOD: std::ops::RangeInclusive<f32> = 0.8..=6.0;
+    pub const CANNON_SWING: std::ops::RangeInclusive<f32> = 0.0..=1.6;
+    pub const CANNON_POWER: std::ops::RangeInclusive<f32> = 8.0..=36.0;
+    pub const BEAMS: usize = 12;
+    pub const BEAM_LENGTH: std::ops::RangeInclusive<f32> = 0.5..=48.0;
+    /// Seconds on, and off unless it is always on. The latter leaves room for the warning.
+    pub const BEAM_ON: std::ops::RangeInclusive<f32> = 0.3..=20.0;
+    pub const BEAM_OFF: std::ops::RangeInclusive<f32> = 1.0..=20.0;
+    /// Either way, rad/s.
+    pub const BEAM_SPIN: f32 = 2.0;
+    pub const BEAM_DAMAGE: std::ops::RangeInclusive<f32> = 1.0..=200.0;
+    pub const MAGNETS: usize = 6;
+    pub const MAGNET_RADIUS: std::ops::RangeInclusive<f32> = 1.0..=12.0;
+    /// Either way, m/s^2.
+    pub const MAGNET_PULL: std::ops::RangeInclusive<f32> = 4.0..=45.0;
+    /// Seconds between changes, unless it is 0.
+    pub const MAGNET_FLIP: std::ops::RangeInclusive<f32> = 1.0..=20.0;
+    pub const PLATES: usize = 8;
+    pub const PLATE_HOLD: std::ops::RangeInclusive<f32> = 0.0..=15.0;
+    pub const PLATE_TRAVEL: std::ops::RangeInclusive<f32> = 0.2..=5.0;
+    /// Platforms per button.
+    pub const DOORS: usize = 6;
+    /// Most that they do on their way, m/s.
+    pub const DOOR_SPEED: f32 = 16.0;
+    pub const BRICK_HP: std::ops::RangeInclusive<f32> = 1.0..=2000.0;
+    /// Seconds until a broken block is back, unless it is 0.
+    pub const BRICK_BACK: std::ops::RangeInclusive<f32> = 1.0..=30.0;
     pub const POLY_POINTS: usize = 12;
     /// Postcard, uncompressed.
     pub const ENCODED_BYTES: usize = 8 * 1024;
@@ -72,6 +101,10 @@ pub enum MapPart {
     Spawn(usize),
     Zone(usize),
     Portal(usize),
+    Cannon(usize),
+    Beam(usize),
+    Magnet(usize),
+    Plate(usize),
 }
 
 /// Displays as e.g. "prop 3: the density must be between 0.1 and 10". Counts from 1 there.
@@ -93,6 +126,10 @@ impl fmt::Display for MapError {
             MapPart::Spawn(i) => ("spawn point", i),
             MapPart::Zone(i) => ("zone", i),
             MapPart::Portal(i) => ("portal", i),
+            MapPart::Cannon(i) => ("cannon", i),
+            MapPart::Beam(i) => ("laser", i),
+            MapPart::Magnet(i) => ("magnet", i),
+            MapPart::Plate(i) => ("button", i),
         };
         write!(f, "{what} {}: {}", i + 1, self.problem)
     }
@@ -215,6 +252,10 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
         ("spawn points", def.spawns.len(), MAX_SPAWNS),
         ("zones", def.zones.len(), ZONES),
         ("portals", def.portals.len(), PORTALS),
+        ("cannons", def.cannons.len(), CANNONS),
+        ("lasers", def.beams.len(), BEAMS),
+        ("magnets", def.magnets.len(), MAGNETS),
+        ("buttons", def.plates.len(), PLATES),
     ] {
         at_most(what, n, max).map_err(map)?;
     }
@@ -233,6 +274,13 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
             if let Some(c) = s.crumble {
                 within("time until it crumbles", c.delay, CRUMBLE_DELAY)?;
                 within("time until it is back", c.gone, CRUMBLE_GONE)?;
+            }
+            if let Some(b) = s.brick {
+                within("health", b.hp, BRICK_HP)?;
+                or_never("time until it is back", b.back, BRICK_BACK)?;
+                if s.motion.is_some() || s.crumble.is_some() {
+                    return Err("breakable blocks can neither move nor crumble".into());
+                }
             }
             s.motion.as_ref().map_or(Ok(()), |m| motion(def, m))
         };
@@ -290,10 +338,87 @@ pub fn validate(def: &MapDef) -> Result<(), MapError> {
         };
         check().map_err(on(MapPart::Portal(i)))?;
     }
+    for (i, c) in def.cannons.iter().enumerate() {
+        let check = || {
+            place(def, c.pos)?;
+            angle(c.facing)?;
+            within("swing", c.swing, CANNON_SWING)?;
+            within("time between shots", c.period, CANNON_PERIOD)?;
+            within("phase", c.phase, 0.0..=1.0)?;
+            within("power", c.power, CANNON_POWER)
+        };
+        check().map_err(on(MapPart::Cannon(i)))?;
+    }
+    for (i, b) in def.beams.iter().enumerate() {
+        let check = || {
+            place(def, b.from)?;
+            place(def, b.to)?;
+            within("length", b.from.distance(b.to), BEAM_LENGTH)?;
+            within("time it is on", b.on, BEAM_ON)?;
+            or_never("time it is off", b.off, BEAM_OFF)?;
+            within("phase", b.phase, 0.0..=1.0)?;
+            within("spin", b.spin, -BEAM_SPIN..=BEAM_SPIN)?;
+            within("damage", b.damage, BEAM_DAMAGE)
+        };
+        check().map_err(on(MapPart::Beam(i)))?;
+    }
+    for (i, m) in def.magnets.iter().enumerate() {
+        let check = || {
+            place(def, m.pos)?;
+            within("radius", m.radius, MAGNET_RADIUS)?;
+            within("strength", m.pull.abs(), MAGNET_PULL)?;
+            or_never("time between changes", m.flip, MAGNET_FLIP)?;
+            within("phase", m.phase, 0.0..=1.0)
+        };
+        check().map_err(on(MapPart::Magnet(i)))?;
+    }
+    for i in 0..def.plates.len() {
+        plate(def, i).map_err(on(MapPart::Plate(i)))?;
+    }
     spawns(def)?;
     let size = encode(def).len();
     if size > ENCODED_BYTES {
         return Err(map(format!("the map is too big: {size} bytes, at most {ENCODED_BYTES}")));
+    }
+    Ok(())
+}
+
+/// Like [`within`], but 0 is fine as well.
+fn or_never(what: &str, v: f32, range: RangeInclusive<f32>) -> Check {
+    if v == 0.0 { Ok(()) } else { within(what, v, range) }
+}
+
+fn plate(def: &MapDef, index: usize) -> Check {
+    let p = &def.plates[index];
+    place(def, p.pos)?;
+    angle(p.rot)?;
+    within("width", p.half.x * 2.0, 0.1..=6.0)?;
+    within("height", p.half.y * 2.0, 0.1..=6.0)?;
+    within("time it stays down", p.hold, PLATE_HOLD)?;
+    within("time its platforms take", p.travel, PLATE_TRAVEL)?;
+    at_most("platforms on one button", p.doors.len(), DOORS)?;
+    if p.doors.is_empty() {
+        return Err("it does nothing".into());
+    }
+    let others = def.plates[..index].iter().flat_map(|p| &p.doors);
+    let mut taken: Vec<u16> = others.map(|d| d.piece).collect();
+    for d in &p.doors {
+        let n = d.piece as usize + 1;
+        let Some(s) = def.statics.get(d.piece as usize) else {
+            return Err(format!("there is no platform {n}"));
+        };
+        if taken.contains(&d.piece) {
+            return Err(format!("another button already moves platform {n}"));
+        }
+        taken.push(d.piece);
+        if s.motion.is_some() || s.crumble.is_some() || s.brick.is_some() {
+            return Err(format!("platform {n} moves, crumbles or breaks by itself"));
+        }
+        place(def, s.pos + d.offset)?;
+        // Halfway it is one and a half times as fast as on average.
+        if d.offset.length() * 1.5 / p.travel > DOOR_SPEED {
+            return Err(format!("platform {n} moves too fast"));
+        }
     }
     Ok(())
 }

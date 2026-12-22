@@ -1,13 +1,13 @@
 //! Maps as text, to paste into a chat.
 //!
-//! `TFM1-` followed by unpadded base64url of the zlib-compressed postcard encoding of a
+//! `TFM2-` followed by unpadded base64url of the zlib-compressed postcard encoding of a
 //! [`MapDef`]. The digit goes up when that encoding changes, so that old texts are recognised.
 
 use super::validate::{MapError, limits, validate};
 use crate::protocol::{MapDef, decode, encode};
 use std::fmt;
 
-const PREFIX: &str = "TFM1-";
+const PREFIX: &str = "TFM2-";
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,7 +116,7 @@ mod tests {
     fn damaged_codes_are_refused() {
         let text = encode_share(&crate::maps::all().remove(0));
         assert_eq!(decode_share("hello"), Err(ShareError::NotAMap));
-        assert_eq!(decode_share(&text.replacen('1', "2", 1)), Err(ShareError::OtherVersion));
+        assert_eq!(decode_share(&text.replacen('2', "3", 1)), Err(ShareError::OtherVersion));
         assert_eq!(decode_share(&text[..text.len() - 9]), Err(ShareError::Damaged));
         for i in (5..text.len()).step_by(7) {
             let mut bytes = text.clone().into_bytes();

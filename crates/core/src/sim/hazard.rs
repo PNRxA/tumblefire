@@ -20,7 +20,7 @@ const BARREL_IMPACT_SPEED: f32 = 14.0;
 const LAVA_BURN: f32 = 9.0;
 /// Ticks between two hits on something that stays in a hazard.
 const LAVA_INTERVAL: u32 = 12;
-const BLADE_INTERVAL: u32 = 30;
+pub(super) const BLADE_INTERVAL: u32 = 30;
 const SQUEEZE_INTERVAL: u32 = 12;
 /// Sudden death damage per second right away, and how much it grows per second spent outside.
 const SQUEEZE_DPS: f32 = 14.0;
@@ -148,6 +148,12 @@ impl Sim {
                     }
                 }
                 _ => {}
+            }
+            if let (Tag::Prop(p), Tag::Static(i)) | (Tag::Static(i), Tag::Prop(p)) = (tag_a, tag_b)
+            {
+                let body = if matches!(tag_a, Tag::Prop(_)) { body_a } else { body_b };
+                let momentum = self.world.bodies[body].mass() * speed;
+                self.ram_brick(i, momentum, speed, self.prop_culprit(p));
             }
             for tag in [tag_a, tag_b] {
                 if let Tag::Prop(id) = tag {

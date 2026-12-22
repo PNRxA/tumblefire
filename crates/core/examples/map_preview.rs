@@ -59,13 +59,26 @@ fn draw(sim: &Sim) -> String {
         Theme::Lagoon => ("#10283f", "#7a6a58"),
         Theme::Orbit => ("#0b0e22", "#76809c"),
         Theme::Cloudtop => ("#8fc7ee", "#c79a6b"),
+        Theme::Carnival => ("#1d1a45", "#b8433f"),
+        Theme::Candy => ("#f3a9c4", "#a86a4e"),
+        Theme::Fungus => ("#0f2a2c", "#5d5a78"),
+        Theme::Playroom => ("#e2c79a", "#4f7fc4"),
     };
     let mut svg = String::new();
+    let half = map.half_size;
+    let (x, y) = (-half.x - 1.5, -half.y - 1.5);
+    let (w, h) = (-2.0 * x, -2.0 * y);
     let _ = writeln!(
         svg,
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-17.5 -10.5 35 21' width='1400' height='840'>\
-         <rect x='-17.5' y='-10.5' width='35' height='21' fill='#111'/>\
-         <rect x='-16' y='-9' width='32' height='18' fill='{sky}'/>"
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='{x} {y} {w} {h}' width='{}' height='{}'>\
+         <rect x='{x}' y='{y}' width='{w}' height='{h}' fill='#111'/>\
+         <rect x='{}' y='{}' width='{}' height='{}' fill='{sky}'/>",
+        w * 40.0,
+        h * 40.0,
+        -half.x,
+        -half.y,
+        half.x * 2.0,
+        half.y * 2.0,
     );
     for z in &map.zones {
         let (fill, arrow) = match z.kind {
@@ -101,7 +114,9 @@ fn draw(sim: &Sim) -> String {
             Surface::Ice => "#d8f3ff",
             Surface::Rubber => "#ff5fa8",
         };
-        let edge = if s.crumble.is_some() {
+        let edge = if s.brick.is_some() {
+            "stroke='#fff' stroke-width='.08' stroke-dasharray='.4 .1'"
+        } else if s.crumble.is_some() {
             "stroke='#fc3' stroke-width='.1' stroke-dasharray='.1 .2'"
         } else if s.one_way {
             "stroke='#fff' stroke-width='.06' stroke-dasharray='.25 .15'"
@@ -124,6 +139,39 @@ fn draw(sim: &Sim) -> String {
             let along = Vec2::from_angle(e.facing + std::f32::consts::FRAC_PI_2) * p.half;
             path(&mut svg, e.pos - along, e.pos + along, color);
             path(&mut svg, e.pos, e.pos + Vec2::from_angle(e.facing) * 0.8, color);
+        }
+    }
+    for m in &map.magnets {
+        let color = if m.pull * m.strength_at(time) > 0.0 { "#e53" } else { "#39f" };
+        let ring = format!("fill='{color}' fill-opacity='.13' stroke='{color}' stroke-width='.05'");
+        shape(&mut svg, &Shape::Ball { radius: m.radius }, m.pos, 0.0, &ring);
+        shape(&mut svg, &Shape::Ball { radius: 0.4 }, m.pos, 0.0, &format!("fill='{color}'"));
+    }
+    for b in &map.beams {
+        let (from, to) = b.ends_at(time);
+        path(&mut svg, from, to, if b.lit(time) { "#f33" } else { "#933" });
+    }
+    for c in &map.cannons {
+        let style = "fill='#445' stroke='#fc3' stroke-width='.1'";
+        shape(&mut svg, &Shape::Ball { radius: CannonDef::REACH }, c.pos, 0.0, style);
+        for turn in [-0.87, 0.0, 0.87] {
+            // Where its shots go.
+            let mut vel = Vec2::from_angle(c.facing + c.swing * turn) * c.power;
+            let mut at = c.pos;
+            for _ in 0..24 {
+                let next = at + vel * 0.05;
+                vel.y += 28.0 * 0.05;
+                path(&mut svg, at, next, "#fc3");
+                at = next;
+            }
+        }
+    }
+    for p in &map.plates {
+        shape(&mut svg, &Shape::Box { half: p.half }, p.pos, p.rot, "fill='#ff3'");
+        for d in &p.doors {
+            let s = &map.statics[d.piece as usize];
+            path(&mut svg, s.pos, s.pos + d.offset, "#ff3");
+            shape(&mut svg, &s.shape, s.pos + d.offset, s.rot, "fill='#ff3' fill-opacity='.2'");
         }
     }
     for p in &map.bounce_pads {
@@ -171,11 +219,13 @@ fn draw(sim: &Sim) -> String {
     let _ = writeln!(
         svg,
         "<rect x='{}' y='{}' width='{}' height='{}' fill='none' stroke='#f0f' stroke-width='.04' stroke-dasharray='.3'/>\
-         <text x='-15.7' y='-8.2' font-size='.7' fill='#fff' stroke='#000' stroke-width='.02'>{}</text></svg>",
+         <text x='{}' y='{}' font-size='.7' fill='#fff' stroke='#000' stroke-width='.02'>{}</text></svg>",
         -safe.x,
         -safe.y,
         safe.x * 2.0,
         safe.y * 2.0,
+        0.3 - half.x,
+        0.8 - half.y,
         map.name
     );
     svg

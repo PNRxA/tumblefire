@@ -5,6 +5,7 @@
 use crate::Vec2;
 use crate::math::vec2;
 use crate::protocol::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// What a bot needs to know about the rules and the state of the round.
@@ -43,7 +44,7 @@ pub struct Arena<'a> {
 
 /// A placed shape, drifting at constant velocity (good enough for a second or two).
 pub struct Solid<'a> {
-    shape: &'a Shape,
+    shape: Cow<'a, Shape>,
     pub pos: Vec2,
     pub vel: Vec2,
     sin_cos: (f32, f32),
@@ -67,8 +68,8 @@ pub struct Touch {
 }
 
 impl<'a> Solid<'a> {
-    fn new(shape: &'a Shape, pos: Vec2, rot: f32) -> Self {
-        let reach = match shape {
+    fn new(shape: Cow<'a, Shape>, pos: Vec2, rot: f32) -> Self {
+        let reach = match &*shape {
             Shape::Ball { radius } => *radius,
             Shape::Box { half } => half.length(),
             Shape::Poly { points } => points.iter().map(|p| p.length()).fold(0.0, f32::max),
@@ -87,10 +88,10 @@ impl<'a> Solid<'a> {
     }
 
     fn scripted(shape: &'a Shape, pos: Vec2, rot: f32, motion: Option<MotionDef>, t: f32) -> Self {
-        let Some(m) = motion else { return Self::new(shape, pos, rot) };
+        let Some(m) = motion else { return Self::new(Cow::Borrowed(shape), pos, rot) };
         let (now, rot_now) = m.pose(pos, rot, t);
         let (soon, _) = m.pose(pos, rot, t + 0.4);
-        let mut solid = Self::new(shape, now, rot_now);
+        let mut solid = Self::new(Cow::Borrowed(shape), now, rot_now);
         solid.vel = (soon - now) * (1.0 / 0.4);
         solid.moving = true;
         solid
@@ -104,9 +105,22 @@ impl<'a> Solid<'a> {
             return None;
         }
         let (s, c) = self.sin_cos;
-        let (dist, n) = signed_distance(self.shape, vec2(d.x * c + d.y * s, d.y * c - d.x * s));
+        let (dist, n) = signed_distance(&self.shape, vec2(d.x * c + d.y * s, d.y * c - d.x * s));
         (dist < near).then(|| (dist, vec2(n.x * c - n.y * s, n.x * s + n.y * c)))
     }
+}
+
+/// Lasers count as hazards from a while before they go on. Spinning ones are taken to be where they
+/// will be in a moment.
+fn beam<'a>(b: &BeamDef, t: f32) -> Option<Solid<'a>> {
+    if matches!(b.phase_at(t), BeamPhase::Off(left) if left > BeamDef::WARNING + 0.3) {
+        return None;
+    }
+    let (from, to) = b.ends_at(t + 0.15);
+    let shape = Shape::rect(from.distance(to), BeamDef::HALF * 2.0);
+    let mut solid = Solid::new(Cow::Owned(shape), from.lerp(to, 0.5), (to - from).angle());
+    solid.moving = b.spin != 0.0;
+    Some(solid)
 }
 
 /// Distance and outward normal in the shape's own frame.
@@ -180,7 +194,7 @@ impl<'a> Arena<'a> {
             .collect();
         // Chains are too thin and wobbly to stand on or hide behind.
         for (state, def) in props.filter(|(_, d)| d.kind != PropKind::ChainLink) {
-            let mut solid = Solid::new(&def.shape, state.pos.get(), state.rot.get());
+            let mut solid = Solid::new(Cow::Borrowed(&def.shape), state.pos.get(), state.rot.get());
             solid.prop = true;
             solids.push(solid);
         }
@@ -189,6 +203,7 @@ impl<'a> Arena<'a> {
             .hazards
             .iter()
             .map(|h| Solid::scripted(&h.shape, h.pos, h.rot, h.motion, t))
+            .chain(map.def.beams.iter().filter_map(|b| beam(b, t)))
             .collect();
         Self { map, tick, closing, players, bullets, solids, hazards, brief: Brief::default() }
     }
@@ -198,19 +213,38 @@ impl<'a> Arena<'a> {
         self
     }
 
-    /// Leaves out platforms that have crumbled. Call it right after `new`.
-    pub fn without_crumbled(mut self, crumbles: &[CrumbleState]) -> Self {
+    /// Leaves out platforms that are gone, and puts those that buttons move where they are. Call it
+    /// right after `new`.
+    pub fn with_state(
+        mut self,
+        crumbles: &[CrumbleState],
+        plates: &[PlateState],
+        bricks: &[BrickState],
+    ) -> Self {
+        for state in plates {
+            let Some(plate) = self.map.def.plates.get(state.index as usize) else { continue };
+            let soon = if state.down > 0 { state.open + 12 } else { state.open.saturating_sub(12) };
+            for door in &plate.doors {
+                let Some(solid) = self.solids.get_mut(door.piece as usize) else { continue };
+                let now = plate.shift(door, state.open as f32);
+                solid.pos += now;
+                solid.vel = (plate.shift(door, soon as f32) - now) * (1.0 / 0.2);
+                solid.moving = true;
+            }
+        }
         let mut index = 0;
         self.solids.retain(|_| {
             index += 1;
-            !crumbles.iter().any(|c| c.gone && c.index as usize == index - 1)
+            let gone = crumbles.iter().filter(|c| c.gone).map(|c| c.index);
+            let broken = bricks.iter().filter(|b| b.hp.is_zero()).map(|b| b.index);
+            !gone.chain(broken).any(|i| i as usize == index - 1)
         });
         self
     }
 
     /// What zones do to a blob at `p`, `t` seconds from now.
     pub fn ambience(&self, p: Vec2, radius: f32, t: f32) -> Ambience {
-        if self.map.def.zones.is_empty() {
+        if self.map.def.calm() {
             return Ambience { push: Vec2::ZERO, gravity: 1.0, water: 0.0 };
         }
         self.map.def.ambience(p, radius, self.map.time_at(self.tick as f64) + t)

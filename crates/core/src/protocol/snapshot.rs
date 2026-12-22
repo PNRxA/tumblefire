@@ -22,6 +22,30 @@ pub struct Snapshot {
     pub gadgets: Vec<GadgetState>,
     /// Crumbling platforms that are not in their normal state.
     pub crumbles: Vec<CrumbleState>,
+    /// Buttons that are not simply up.
+    pub plates: Vec<PlateState>,
+    /// Breakable blocks that are not whole.
+    pub bricks: Vec<BrickState>,
+}
+
+/// See [`PlateDef`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlateState {
+    pub index: u8,
+    /// Ticks for which it stays down; 0 = it is up.
+    pub down: u16,
+    /// Ticks into the way of its platforms, see [`PlateDef::shift`].
+    pub open: u16,
+}
+
+/// See [`StaticDef::brick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrickState {
+    pub index: u16,
+    /// Share of its health; 0 = it is gone.
+    pub hp: QFrac,
+    /// Until it is back.
+    pub ticks: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +176,8 @@ bitflags::bitflags! {
         /// A card-granted damage-absorbing shield (unlike the spawn shield, it can be broken).
         const SHIELDED = 1 << 6;
         const LOW_GRAVITY = 1 << 7;
+        /// Takes more damage from everybody.
+        const MARKED = 1 << 8;
     }
 }
 
@@ -204,6 +230,13 @@ bitflags::bitflags! {
         const FUSE = 1 << 19;
         /// Grows on the way.
         const SWELLING = 1 << 20;
+        /// Does not fly straight.
+        const WOBBLY = 1 << 21;
+        /// Jumps on to somebody else.
+        const ARCING = 1 << 22;
+        const MARKING = 1 << 23;
+        /// Good for friends.
+        const KIND = 1 << 24;
     }
 }
 

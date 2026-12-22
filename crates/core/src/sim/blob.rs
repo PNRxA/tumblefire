@@ -1,5 +1,6 @@
 use super::damage::{Afflictions, BASE_MASS, Effects, Explosion};
 use super::*;
+use rand::RngExt;
 use rapier2d::parry::shape::Ball;
 use std::sync::Arc;
 
@@ -17,6 +18,15 @@ const GLIDE_SPEED: f32 = 3.0;
 const SWIM_DEPTH: f32 = 0.35;
 const SWIM_SPEED: f32 = 0.8;
 const SWIM_LOCKOUT_TICKS: u32 = 16;
+/// Slower than this is standing still, m/s.
+const STILL_SPEED: f32 = 1.5;
+/// What is left of the damage of gamblers' other shots.
+const UNLUCKY: f32 = 0.2;
+/// Allies get this many times the health that goes to oneself.
+const ALLY_CARE: f32 = 3.0;
+const SHIELD_SECONDS: f32 = 1.0;
+/// How close and how far things may be to be reeled in to, m.
+const TOW_RANGE: (f32, f32) = (1.6, 15.0);
 /// Pause after which the next shot counts as rested.
 const REST_TICKS: u32 = crate::ticks(1.2);
 /// Own speed for the full bonus on bullet damage, m/s.
@@ -93,6 +103,8 @@ pub struct Blob {
     ram_from: Tick,
     pub(super) treat_from: Tick,
     pub(super) swap_from: Tick,
+    /// When a hit may put a bullet back into the magazine.
+    pub(super) pocket_from: Tick,
     /// Volleys still to come from the last trigger pull, and ticks until the next.
     pub(super) burst_left: u8,
     pub(super) burst_wait: u32,
@@ -145,6 +157,7 @@ impl Blob {
             ram_from: 0,
             treat_from: 0,
             swap_from: 0,
+            pocket_from: 0,
             burst_left: 0,
             burst_wait: 0,
             burst_power: 1.0,
@@ -500,6 +513,11 @@ impl Sim {
                 bonus += blob.stats.rested_shot;
             }
             bonus += blob.stats.momentum * (vel.length() / MOMENTUM_SPEED).min(1.0);
+            let still = blob.grounded && (vel - blob.ground_vel).length() < STILL_SPEED;
+            bonus += if still { blob.stats.still_damage } else { 0.0 };
+            bonus += if blob.airborne > COYOTE_TICKS { blob.stats.air_damage } else { 0.0 };
+            // One has just gone from the magazine.
+            bonus += if blob.ammo + 1 == blob.stats.magazine { blob.stats.first_shot } else { 0.0 };
         }
         if fire {
             recoil = Vec2::from_angle(blob.aim) * -blob.stats.recoil;
@@ -521,6 +539,9 @@ impl Sim {
             pulse = true;
             blob.spare_pulse = crate::ticks(blob.stats.pulse_cooldown * 2.0);
         }
+        if pulse && blob.stats.pulse_reload && blob.refill() {
+            self.events.push(GameEvent::ReloadFinished { id });
+        }
         if pulse && blob.stats.pulse_dash > 0.0 {
             let dash = Vec2::from_angle(blob.aim) * blob.stats.pulse_dash;
             body.set_linvel(dash.into(), true);
@@ -535,7 +556,18 @@ impl Sim {
         }
         if fire {
             self.shove(id, recoil);
-            self.shoot(id, pos, aim, &Shot { stats: stats.clone(), damage: power, size });
+            let mut shot = Shot { stats: stats.clone(), damage: power, size };
+            if stats.gamble > 0.0 {
+                let lucky = self.rng.random_bool(0.5);
+                shot.damage *= if lucky { 1.0 + stats.gamble } else { UNLUCKY };
+                shot.size *= if lucky { 1.35 } else { 0.8 };
+            }
+            self.shoot(id, pos, aim, &shot);
+            let hp = self.blobs[&id].hp;
+            if stats.toll > 0.0 && hp > 2.0 {
+                let toll = stats.toll.min(hp - 1.0);
+                self.damage_blob(id, toll, None, DamageKind::Toll, Vec2::from_angle(aim));
+            }
         }
         if pulse {
             self.pulse(id, pos, aim, &stats);
@@ -598,6 +630,8 @@ impl Sim {
                     }
                     let damage = stats.pulse_damage;
                     self.damage_blob(other, damage, Some(id), DamageKind::Pulse, dir);
+                    let chill = Afflictions { slow: stats.pulse_chill, ..Default::default() };
+                    self.afflict(other, chill, Some(id));
                 }
                 Some(Tag::Prop(prop)) => {
                     let impulse = push * body.mass().min(BASE_MASS * 3.0);
@@ -605,7 +639,7 @@ impl Sim {
                     if let Some(prop) = self.props.get_mut(&prop) {
                         prop.touched_by = Some((id, self.tick));
                     }
-                    self.damage_prop(prop, stats.pulse_damage, Some(id));
+                    self.damage_prop(prop, stats.pulse_damage * stats.wreck, Some(id));
                 }
                 _ => {}
             }
@@ -637,8 +671,44 @@ impl Sim {
             let life = crate::ticks(DECOY_SECONDS);
             self.place_gadget(GadgetKind::Decoy, id, pos, stats.radius, life, stats.decoy);
         }
+        self.care(id, pos, stats.pulse_radius, stats.pulse_heal, stats.pulse_shield);
+        if stats.pulse_tow > 0.0 {
+            self.tow(id, pos, stats.pulse_tow);
+        }
         if stats.pulse_crate {
             self.launch_crate(id, pos, Vec2::from_angle(aim), stats);
+        }
+    }
+
+    /// Good things for oneself and, more so, for allies nearby.
+    pub(super) fn care(&mut self, id: PlayerId, pos: Vec2, reach: f32, heal: f32, shield: f32) {
+        if heal <= 0.0 && shield <= 0.0 {
+            return;
+        }
+        let near = |other: &PlayerId| {
+            *other == id
+                || self.truce.allies(id, *other)
+                    && self.blob_pos(*other).is_some_and(|p| p.distance(pos) < reach + 0.5)
+        };
+        let ids: Vec<PlayerId> = self.blobs.keys().copied().filter(near).collect();
+        for other in ids {
+            self.heal_blob(other, heal * if other == id { 1.0 } else { ALLY_CARE });
+            if let Some(blob) = self.blobs.get_mut(&other).filter(|b| b.alive()) {
+                blob.effects.raise_shield(shield, SHIELD_SECONDS);
+            }
+        }
+    }
+
+    /// Reels somebody in to the closest ally or loose thing.
+    fn tow(&mut self, id: PlayerId, pos: Vec2, speed: f32) {
+        let allies = self.blobs.keys().filter(|&&other| self.truce.allies(id, other));
+        let allies = allies.filter(|other| self.blobs[other].alive());
+        let places = allies.filter_map(|&other| self.blob_pos(other));
+        let props = self.props.keys().filter_map(|&prop| self.prop_pos(prop));
+        let far = |p: &Vec2| p.distance(pos);
+        let close = places.chain(props).filter(|p| (TOW_RANGE.0..TOW_RANGE.1).contains(&far(p)));
+        if let Some(to) = close.min_by(|a, b| far(a).total_cmp(&far(b))) {
+            self.yank(id, to, speed);
         }
     }
 
@@ -666,7 +736,7 @@ impl Sim {
     /// After the physics step: what is the blob touching?
     pub(super) fn sense_blob(&mut self, id: PlayerId) {
         let Some(pos) = self.blob_pos(id) else { return };
-        let gravity = self.ambience(pos, self.blobs[&id].stats.radius).gravity;
+        let gravity = self.felt(id, pos, self.blobs[&id].stats.radius).gravity;
         let down = if gravity < 0.0 { -1.0 } else { 1.0 };
         let statics = &self.map.def.statics;
         let blob = self.blobs.get_mut(&id).expect("id from keys");
@@ -772,7 +842,7 @@ impl Sim {
         }
         let share = |v: f32, (lo, hi): (f32, f32)| ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
         let on_top = n.y * down < -0.5;
-        let (stomp, ram) = (blob.stats.stomp, blob.stats.ram);
+        let (stomp, ram, prickle) = (blob.stats.stomp, blob.stats.ram, blob.stats.prickle);
         // Only our own share of the speed counts, or being hit would hurt the other one.
         let speed = -blob.vel.dot(n);
         let hard = if speed > RAM_SPEED.0 { 0.3 + 0.7 * share(speed, RAM_SPEED) } else { 0.0 };
@@ -786,6 +856,8 @@ impl Sim {
             (stomp * (0.5 + 0.5 * share(fallen, STOMP_SPEED)), Vec2 { x: 0.0, y: down })
         } else if ram > 0.0 && hard > 0.0 {
             (ram * hard, -n)
+        } else if prickle > 0.0 && !self.truce.allies(id, other) {
+            (prickle, -n)
         } else {
             return;
         };

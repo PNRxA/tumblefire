@@ -98,6 +98,34 @@ pub const ICONS: &[&str] = &[
     "twin",
     "well",
     "yawn",
+    "bee",
+    "butter",
+    "cactus",
+    "campfire",
+    "cart",
+    "cling",
+    "coin",
+    "couch",
+    "cow",
+    "curtain",
+    "drum",
+    "envelope",
+    "flower",
+    "foil",
+    "hug",
+    "ledger",
+    "mask",
+    "mullet",
+    "note",
+    "penguin",
+    "plane",
+    "pocket",
+    "rope",
+    "shoe",
+    "soap",
+    "ticket",
+    "umbrella",
+    "wreck",
 ];
 
 pub fn get(id: CardId) -> Option<&'static CardDef> {
@@ -544,6 +572,130 @@ pub static CARDS: &[CardDef] = cards! {
             s.magazine += 1;
             s.pulse_radius *= 1.1;
         }
+
+    // ---- with friends, or without ----
+    74 Common "Group Hug", "hug", 0xff9ec2, x 2;
+        "Consent was implied.";
+        [+ "Pulse gives you 12 health", + "Allies in range get three times that"];
+        |s| { s.pulse_heal += 12.0; }
+    75 Uncommon "Umbrella Policy", "umbrella", 0x8fb8ff, x 2;
+        "Covers everything except acts of you.";
+        [+ "Pulse shields you against 16 damage", + "Allies in range as well"];
+        |s| { s.pulse_shield += 16.0; }
+    76 Common "Tow Rope", "rope", 0xd9b26f, x 2;
+        "Attached to the nearest mistake.";
+        [+ "Pulse reels you in to the nearest ally or loose thing", + "-20% pulse cooldown"];
+        |s| { s.pulse_tow += 17.0; s.pulse_cooldown *= 0.8; }
+    77 Uncommon "Campfire Stories", "campfire", 0xffa04d, x 2;
+        "And then the crate said: I AM the floor.";
+        [+ "Regain 2.5 health per second, always", + "Allies within 4 m get three times that"];
+        |s| { s.aura += 2.5; }
+    78 Common "Get Well Card", "envelope", 0xffc9d6, x 2;
+        "Signed by everyone. Delivered at speed.";
+        [+ "+20% damage", + "Bullets give allies 15 health instead"];
+        |s| { s.damage *= 1.2; s.ally_heal += 15.0; }
+
+    // ---- when and how one shoots ----
+    79 Common "Air Mail", "plane", 0x9fd8ff, x 2;
+        "No signature required on landing.";
+        [+ "+40% damage for shots fired in mid-air"];
+        |s| { s.air_damage += 0.4; }
+    80 Common "Couch Cannon", "couch", 0xb58cff, x 2;
+        "Peak performance, horizontally.";
+        [+ "+60% damage for shots fired standing still"];
+        |s| { s.still_damage += 0.6; }
+    81 Common "Mullet", "mullet", 0xc98a5a, x 2;
+        "Business in front, bullets in the back.";
+        [+ "+1 bullet out of the back of your gun", + "+15% damage", + "-50% recoil"];
+        |s| { s.back_shots += 1; s.damage *= 1.15; s.recoil *= 0.5; }
+    82 Common "Drunk Bee", "bee", 0xffd23f, x 2;
+        "It knows where it is going. Roughly.";
+        [+ "+35% damage", + "+30% bullet size", - "Bullets weave about"];
+        |s| { s.damage *= 1.35; s.bullet_radius *= 1.3; s.wobble += 5.0; }
+    83 Uncommon "Cow Launcher", "cow", 0xf2ece0, x 2;
+        "The cows are fine. The cows are up there.";
+        [+ "Hits throw people upwards at 6 m/s", + "+15% damage"];
+        |s| { s.lift += 6.0; s.damage *= 1.15; }
+    84 Uncommon "Butterfingers", "butter", 0xffe58a, x 2;
+        "Theirs, not yours. For once.";
+        [+ "Hits knock 1 bullet out of their gun", + "+10% damage"];
+        |s| { s.fumble += 1; s.damage *= 1.1; }
+    85 Uncommon "Pickpocket", "pocket", 0x7fb2a0, x 1;
+        "It was falling out anyway.";
+        [+ "Hits put a bullet back into your gun", + "+1 ammo"];
+        |s| { s.pickpocket = true; s.magazine = s.magazine.saturating_add(1); }
+    86 Common "Demolition Permit", "wreck", 0xff8a3d, x 2;
+        "Stamped, dated, on fire.";
+        [+ "x3 damage to props and breakable blocks", + "+15% damage"];
+        |s| { s.wreck *= 3.0; s.damage *= 1.15; }
+    87 Common "Welding Mask", "mask", 0x8d9bb5, x 2;
+        "Now you can stare at it.";
+        [+ "-50% damage from lava, saws, spikes and lasers", + "+20% health"];
+        |s| { s.hazard_taken *= 0.5; s.max_hp *= 1.2; }
+    88 Common "Tin Foil Hat", "foil", 0xc9d3e6, x 1;
+        "They laughed. Then the magnets came on.";
+        [+ "Wind, magnets and odd gravity leave you alone", + "+25% health"];
+        |s| { s.aloof = true; s.max_hp *= 1.25; }
+    89 Uncommon "Frequent Flyer", "ticket", 0x6fd0e8, x 2;
+        "Your seat is also a flotation cannon.";
+        [
+            + "Pads, portals and cannons fill your gun",
+            + "They also give you 2.5 s of fury",
+            + "+15% speed"
+        ];
+        |s| { s.travel_frenzy += 2.5; s.speed *= 1.15; }
+
+    // ---- bad ideas ----
+    90 Rare "Coin Flip", "coin", 0xffd700, x 1;
+        "Heads you win. Tails, also somebody wins.";
+        [+ "Half of your shots do 2.4 times the damage", - "The other half does a fifth"];
+        |s| { s.gamble += 1.4; }
+    91 Rare "Self-Checkout", "cart", 0xff6b6b, x 2;
+        "Unexpected organ in the bagging area.";
+        [+ "+60% damage", - "Every shot costs you 3 health"];
+        |s| { s.damage *= 1.6; s.toll += 3.0; }
+
+    // ---- tricks ----
+    92 Uncommon "Drum Solo", "drum", 0xe86f9e, x 1;
+        "Nobody asked. Everybody ducked.";
+        [+ "Pulse fills your gun", + "-10% pulse cooldown"];
+        |s| { s.pulse_reload = true; s.pulse_cooldown *= 0.9; }
+    93 Uncommon "Static Cling", "cling", 0xa5b8ff, x 2;
+        "Shocking what sticks to people.";
+        [+ "Hits jump to somebody close for 40% of the damage", + "+10% damage"];
+        |s| { s.arc += 0.4; s.damage *= 1.1; }
+    94 Uncommon "Sticky Note", "note", 0xfff07a, x 2;
+        "KICK ME, but in nice handwriting.";
+        [+ "Whoever you hit takes 25% more damage for 3 s", + "From everybody"];
+        |s| { s.mark += 0.25; }
+    95 Common "Cactus Hug", "cactus", 0x6fbf5a, x 2;
+        "Free hugs. No refunds.";
+        [+ "Touching somebody does 18 damage", + "+15% health"];
+        |s| { s.prickle += 18.0; s.max_hp *= 1.15; }
+    96 Common "Late Bloomer", "flower", 0xff8fd8, x 2;
+        "Give it a minute. Then duck.";
+        [+ "+35% damage", + "Bullets keep speeding up", - "-50% bullet speed"];
+        |s| { s.damage *= 1.35; s.accelerate += 1.6; s.bullet_speed *= 0.5; }
+    97 Common "Opening Act", "curtain", 0xd94f5c, x 2;
+        "The rest of the show is just reloading.";
+        [+ "+90% damage for the first bullet in the magazine"];
+        |s| { s.first_shot += 0.9; }
+    98 Uncommon "Cold Shoulder", "penguin", 0x9fe8ff, x 2;
+        "It is not you. It is also you.";
+        [+ "Pulse slows whoever it hits by 45%", + "+20% pulse size"];
+        |s| { s.pulse_chill += 0.45; s.pulse_radius *= 1.2; }
+    99 Uncommon "Wet Soap", "soap", 0xbfe6ff, x 2;
+        "Clean getaway. Very clean.";
+        [+ "15% of bullets slide right off you"];
+        |s| { s.slippery += 0.15; }
+    100 Common "Old Score", "ledger", 0xc7a27c, x 2;
+        "Kept in a little book. In pen.";
+        [+ "+45% damage to whoever last hurt you"];
+        |s| { s.grudge += 0.45; }
+    101 Common "Low Blow", "shoe", 0xe0785a, x 2;
+        "Technically still inside the rules.";
+        [+ "+50% damage to anybody below 40% health"];
+        |s| { s.finisher += 0.5; }
 };
 
 #[cfg(test)]

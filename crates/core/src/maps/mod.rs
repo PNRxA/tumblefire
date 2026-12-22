@@ -1,9 +1,10 @@
-//! Built-in maps. All are 32 x 18 m around the origin with y pointing down, and have something to
+//! Built-in maps. All but one (which is tall) are 32 x 18 m around the origin with y pointing down, and have something to
 //! stand on inside the box that sudden death leaves ([`MapDef::FINAL_HALF_SIZE`]).
 //!
 //! `cargo run -p tumblefire-core --example map_preview -- out_dir` draws them all.
 
 mod build;
+mod contraptions;
 mod share;
 mod validate;
 
@@ -37,6 +38,14 @@ pub fn all() -> Vec<MapDef> {
         the_pier(),
         topsy_turvy(),
         low_tide(),
+        contraptions::big_top(),
+        contraptions::toy_soldiers(),
+        contraptions::sugar_rush(),
+        contraptions::night_shift(),
+        contraptions::spore_score(),
+        contraptions::pressing_matters(),
+        contraptions::polar_opposites(),
+        contraptions::tea_for_two(),
     ]
 }
 
@@ -437,7 +446,7 @@ mod tests {
     #[test]
     fn maps_are_well_formed() {
         let maps = all();
-        assert_eq!(maps.len(), 14);
+        assert_eq!(maps.len(), 22);
         for map in maps {
             let name = &map.name;
             assert_eq!(validate_fully(&map), Ok(()), "{name}");

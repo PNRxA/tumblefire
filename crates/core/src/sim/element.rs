@@ -61,11 +61,20 @@ impl Sim {
         self.map.def.ambience(pos, radius, self.map.time_at(self.tick as f64))
     }
 
+    /// The same for a blob, which may have a card for that.
+    pub(super) fn felt(&self, id: PlayerId, pos: Vec2, radius: f32) -> Ambience {
+        let mut a = self.ambience(pos, radius);
+        if self.blobs.get(&id).is_some_and(|b| b.stats.aloof) {
+            (a.push, a.gravity) = (Vec2::ZERO, 1.0);
+        }
+        a
+    }
+
     pub(super) fn surroundings(&self, id: PlayerId) -> Surroundings {
         let blob = &self.blobs[&id];
         let pos = self.blob_pos(id).unwrap_or_default();
         let stats = &blob.stats;
-        let a = self.ambience(pos, stats.radius);
+        let a = self.felt(id, pos, stats.radius);
         let weight = GRAVITY * stats.gravity_scale;
         let lift = BLOB_BUOYANCY / stats.density.sqrt().clamp(0.8, 1.5);
         let mut out = Surroundings {
@@ -78,6 +87,7 @@ impl Sim {
         for g in self.gadgets.values().filter(|g| g.owner != id) {
             let d = g.pos - pos;
             match g.kind {
+                GadgetKind::Well if stats.aloof => {}
                 GadgetKind::Well => out.accel += well_pull(d, g.radius) * (1.0 - stats.sturdy),
                 GadgetKind::Molasses if d.length() < g.radius => out.pace *= MOLASSES_PACE,
                 _ => {}
@@ -94,7 +104,7 @@ impl Sim {
             .filter(|g| g.kind == GadgetKind::Well)
             .map(|g| (g.pos, g.radius))
             .collect();
-        if self.map.def.zones.is_empty() && wells.is_empty() {
+        if self.map.def.calm() && wells.is_empty() {
             return;
         }
         let time = self.map.time_at(self.tick as f64);
@@ -105,6 +115,9 @@ impl Sim {
             let a = self.map.def.ambience(pos, (area.maxs.y - area.mins.y) / 2.0, time);
             let lift = buoyancy(&prop.def);
             let mut accel = a.push;
+            if prop.def.material == Material::Metal {
+                accel += self.map.def.magnetism(pos, time);
+            }
             accel.y += GRAVITY * (a.gravity - 1.0) - GRAVITY * a.gravity * lift * a.water;
             for &(at, radius) in &wells {
                 accel += well_pull(at - pos, radius);
@@ -135,7 +148,7 @@ impl Sim {
     }
 
     pub(super) fn steer_by_zones(&self, b: &mut Bullet) -> f32 {
-        if self.map.def.zones.is_empty() {
+        if self.map.def.calm() {
             return 1.0;
         }
         let a = self.ambience(b.pos, b.radius);
@@ -288,7 +301,7 @@ impl Sim {
         }
     }
 
-    fn occupied(&self, platform: RigidBodyHandle) -> bool {
+    pub(super) fn occupied(&self, platform: RigidBodyHandle) -> bool {
         let c = &self.world.colliders[self.world.bodies[platform].colliders()[0]];
         self.blobs.values().filter_map(|b| b.body).any(|body| {
             let b = &self.world.colliders[self.world.bodies[body].colliders()[0]];
@@ -303,7 +316,12 @@ impl Sim {
             return;
         }
         c.gone = !solid;
-        let collider = self.world.bodies[c.body].colliders()[0];
+        let body = c.body;
+        self.enable_platform(body, solid);
+    }
+
+    pub(super) fn enable_platform(&mut self, body: RigidBodyHandle, solid: bool) {
+        let collider = self.world.bodies[body].colliders()[0];
         self.world.colliders[collider].set_enabled(solid);
         // Whatever slept on it has to notice.
         for prop in self.props.values() {

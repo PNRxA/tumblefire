@@ -307,6 +307,34 @@ pub enum GameEvent {
         id: PropId,
         ticks: u8,
     },
+    /// A cannon shoots somebody, or `None` for something.
+    CannonFired {
+        cannon: u8,
+        id: Option<PlayerId>,
+    },
+    /// A button goes down or comes up again.
+    PlateSwitched {
+        plate: u8,
+        down: bool,
+    },
+    /// `index` is into [`MapDef::statics`], as in the next one.
+    BrickBroken {
+        index: u16,
+        by: Option<PlayerId>,
+    },
+    BrickBack {
+        index: u16,
+    },
+    /// A spark jumps from one victim to the next.
+    Arced {
+        from: QVec,
+        to: QVec,
+    },
+    /// A bullet slid off somebody without doing anything.
+    Slipped {
+        id: PlayerId,
+        pos: QVec,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +379,10 @@ pub enum DamageKind {
     SuddenDeath,
     /// Ran into or landed on by another blob.
     Ram,
+    /// A [`BeamDef`].
+    Laser,
+    /// The price of one's own shots.
+    Toll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

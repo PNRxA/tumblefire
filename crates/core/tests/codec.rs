@@ -159,6 +159,12 @@ fn events() {
         GameEvent::VoteEnded { target: 2, result: VoteResult::TimedOut },
         GameEvent::Teleported { id: None, portal: 1, end: 0 },
         GameEvent::Swapped { a: 1, from_a: pos, b: 2, from_b: pos },
+        GameEvent::CannonFired { cannon: 1, id: Some(2) },
+        GameEvent::PlateSwitched { plate: 1, down: true },
+        GameEvent::BrickBroken { index: 300, by: None },
+        GameEvent::BrickBack { index: 300 },
+        GameEvent::Arced { from: pos, to: pos },
+        GameEvent::Slipped { id: 1, pos },
     ];
     server_round_trip(ServerMsg::Events(EventBatch { tick: 1234, events }));
 }
@@ -241,6 +247,8 @@ fn snapshot_size_budget() {
             })
             .collect(),
         crumbles: (0..6).map(|index| CrumbleState { index, gone: true, ticks: 200 }).collect(),
+        plates: (0..3).map(|index| PlateState { index, down: 900, open: 300 }).collect(),
+        bricks: (0..12).map(|index| BrickState { index, hp: 0.5.into(), ticks: 500 }).collect(),
     };
     let size = encode(&ServerMsg::Snapshot(snapshot)).len();
     println!("worst-case snapshot: {size} bytes, {} kB/s", size * 30 / 1000);
