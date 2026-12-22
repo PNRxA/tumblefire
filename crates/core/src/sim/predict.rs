@@ -134,6 +134,12 @@ impl Sim {
         Some(c.shape().distance_to_point(c.position(), at.into(), true))
     }
 
+    /// The share of a straight way that a bullet can go without hitting anything but blobs.
+    pub fn clear_path(&self, from: Vec2, way: Vec2, radius: f32) -> f32 {
+        let blobs: Vec<Tag> = self.blobs.keys().map(|&id| Tag::Blob(id)).collect();
+        self.sweep(from, way, 1.0, radius, &blobs).map_or(1.0, |hit| hit.1.clamp(0.0, 1.0))
+    }
+
     /// Where something that is at `at` at time `from` (on the map's clock) is at time `to`, if it
     /// sticks to whatever moving platform it touches. Fades out with the distance to that.
     pub fn carried(&self, at: Vec2, radius: f32, from: f32, to: f32) -> Vec2 {
@@ -150,7 +156,7 @@ impl Sim {
             let gap = shape.distance_to_local_point(local, true) - radius;
             let grip = 1.0 - ((gap - CARRY.0) / (CARRY.1 - CARRY.0)).clamp(0.0, 1.0);
             if grip > 0.0 {
-                out = out + (Vec2::from(pose(to) * local) - at) * grip;
+                out += (Vec2::from(pose(to) * local) - at) * grip;
             }
         }
         out

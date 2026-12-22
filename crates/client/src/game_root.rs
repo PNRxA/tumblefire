@@ -17,7 +17,8 @@ use crate::settings::Settings;
 use crate::ui::state::{HudState, ToastKind};
 use crate::ui::{Action, Page, Ui};
 use godot::classes::{
-    DisplayServer, INode2D, InputEvent, Node2D, Os, ProjectSettings, display_server, window,
+    CanvasLayer, DisplayServer, INode2D, InputEvent, Label, Node2D, Os, ProjectSettings,
+    display_server, window,
 };
 use godot::global::Error;
 use godot::prelude::*;
@@ -48,6 +49,8 @@ pub struct GameRoot {
     /// Window settings in effect, to only touch what changed.
     window: (bool, bool),
     elapsed: f64,
+    /// `--net-debug`, and the time of its last line in the log.
+    net_debug: Option<(Gd<Label>, f64)>,
     base: Base<Node2D>,
 }
 
@@ -67,6 +70,7 @@ impl INode2D for GameRoot {
             screen: None,
             window: (false, true),
             elapsed: 0.0,
+            net_debug: None,
             base,
         }
     }
@@ -86,6 +90,15 @@ impl INode2D for GameRoot {
         self.screen = args.screen;
         self.args = args;
         self.apply_settings();
+        if self.args.net_debug {
+            let mut layer = CanvasLayer::new_alloc();
+            layer.set_layer(100);
+            let mut label = Label::new_alloc();
+            label.set_position(Vector2::new(20.0, 1010.0));
+            layer.add_child(&label);
+            self.base_mut().add_child(&layer);
+            self.net_debug = Some((label, 0.0));
+        }
 
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
         let in_game = matches!(self.screen, Some(Page::Pause | Page::Scoreboard));
@@ -129,6 +142,14 @@ impl INode2D for GameRoot {
         }
         self.hotkeys();
         self.update_ui(dt);
+        if let (Some((label, logged)), Some(session)) = (&mut self.net_debug, &self.session) {
+            let text = session.diagnosis();
+            label.set_text(&text);
+            if self.elapsed - *logged >= 1.0 {
+                *logged = self.elapsed;
+                godot_print!("[net] {}", text.replace('\n', "; "));
+            }
+        }
         self.audio().update(dt);
         if let Some(left) = &mut self.save_in {
             *left -= dt;
@@ -157,6 +178,7 @@ impl INode2D for GameRoot {
         self.ui = None;
         self.audio = None;
         self.arena = None;
+        self.net_debug = None;
     }
 }
 
@@ -228,6 +250,9 @@ impl GameRoot {
         }
         if let Some(arena) = &mut self.arena {
             arena.set_shake(s.shake);
+        }
+        if let Some(session) = &mut self.session {
+            session.predict = s.prediction && !self.args.no_prediction;
         }
 
         let want = (s.fullscreen, s.vsync);
@@ -304,7 +329,10 @@ impl GameRoot {
                 (net, text)
             }
         };
-        self.session = Some(Session::new(net, self.args.autoplay));
+        let mut session = Session::new(net, self.args.autoplay);
+        let wanted = self.ui().ctx.shared.borrow().settings.prediction;
+        session.predict = wanted && !self.args.no_prediction;
+        self.session = Some(session);
         self.ui().ctx.shared.borrow_mut().target = description;
         self.ui().reset(Some(Page::Connecting));
     }

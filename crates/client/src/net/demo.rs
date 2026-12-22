@@ -394,6 +394,10 @@ impl Backend for Demo {
         }
         out
     }
+
+    fn now(&self) -> Option<f64> {
+        self.local.now()
+    }
 }
 
 #[cfg(test)]

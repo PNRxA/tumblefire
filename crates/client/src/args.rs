@@ -28,6 +28,10 @@ pub struct Args {
     pub press: Vec<Press>,
     /// `--lag=80,20`: pretend that the server is far away (see [`Lag`]).
     pub lag: Option<Lag>,
+    /// `--no-prediction`: show the own blob only as the server reports it.
+    pub no_prediction: bool,
+    /// `--net-debug`: numbers about connection and prediction, on screen and in the log.
+    pub net_debug: bool,
     /// `--autoplay`: generate input instead of reading the devices.
     pub autoplay: bool,
 }
@@ -55,6 +59,14 @@ impl Args {
                 }
                 "--autoplay" => {
                     out.autoplay = true;
+                    true
+                }
+                "--no-prediction" => {
+                    out.no_prediction = true;
+                    true
+                }
+                "--net-debug" => {
+                    out.net_debug = true;
                     true
                 }
                 "--connect" => set(&mut out.connect, value),
@@ -101,10 +113,18 @@ mod tests {
 
     #[test]
     fn parses_and_reports() {
-        let input = ["--connect=ws://a:1", "--autoplay", "--shot-after=2.5", "--quit-after=x", "?"];
+        let input = [
+            "--connect=ws://a:1",
+            "--lag=80,20",
+            "--autoplay",
+            "--shot-after=2.5",
+            "--quit-after=x",
+            "?",
+        ];
         let (args, errors) = Args::parse(input.map(String::from));
         assert_eq!(args.connect.as_deref(), Some("ws://a:1"));
         assert!(args.autoplay && !args.local);
+        assert_eq!(args.lag, Lag::parse("80,20"));
         assert_eq!((args.shot_after, args.quit_after), (Some(2.5), None));
         assert_eq!(errors.len(), 2);
     }

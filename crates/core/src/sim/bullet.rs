@@ -178,7 +178,7 @@ impl Sim {
     }
 
     /// First thing a ball hits on its way: what, when, and the surface normal.
-    fn sweep(
+    pub(super) fn sweep(
         &self,
         pos: Vec2,
         vel: Vec2,

@@ -4,7 +4,7 @@
 //! * [`app`] - the state machine: menu, connecting, playing, connection lost.
 //! * [`session`] - one stay in a room, from [`net`] (a server, an in-process room, or a scripted
 //!   demo) to [`view`] (what the client knows, and what to show right now), with [`predict`]
-//!   showing the local blob without delay.
+//!   and [`shots`] showing the local blob and its bullets without delay.
 //! * [`arena`] - drawing the world and everything that happens in it, with the help of [`fx`]
 //!   (particles, camera shake, stains).
 //! * [`audio`] - playing sounds and music; [`cues`] - which ones, when.
@@ -26,6 +26,7 @@ mod net;
 mod predict;
 mod session;
 mod settings;
+mod shots;
 mod ui;
 mod view;
 

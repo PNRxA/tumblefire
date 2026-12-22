@@ -119,11 +119,15 @@ struct Shown {
     seq: u32,
     since: f64,
     predicted: bool,
+    /// The player's own.
+    bullets: Vec<Vec2>,
 }
 
 struct Played {
     /// Mean time to digest a snapshot, microseconds.
     micros: f32,
+    /// How far behind the newest snapshot the rest of the arena is, in ticks, per frame.
+    behind: Vec<f64>,
     shown: Vec<Option<Shown>>,
     truth: BTreeMap<Tick, (Option<Vec2>, u32)>,
     knocks: Vec<Tick>,
@@ -182,6 +186,7 @@ fn play(case: &Case, link: Link) -> Played {
     let mut shown = vec![];
     let mut seq = 0;
     let mut micros = 0.0;
+    let mut behind = vec![];
     for _ in 0..(case.seconds * link.fps) as u32 {
         physics += dt;
         while physics >= DT as f64 {
@@ -198,18 +203,29 @@ fn play(case: &Case, link: Link) -> Played {
         session.poll(dt);
         session.advance(dt);
         let mine = session.frame.players.iter().find(|p| p.state.id == me && p.state.alive());
-        shown.push(mine.map(|p| Shown {
-            pos: p.pos,
-            tick: session.frame.own_tick,
-            seq,
-            since: physics / DT as f64,
-            predicted: session.predictor.as_ref().is_some_and(|p| p.trusted()),
+        shown.push(mine.map(|p| {
+            Shown {
+                pos: p.pos,
+                tick: session.frame.own_tick,
+                seq,
+                since: physics / DT as f64,
+                predicted: session.predictor.as_ref().is_some_and(|p| p.trusted()),
+                bullets: session
+                    .frame
+                    .bullets
+                    .iter()
+                    .filter(|b| b.state.owner == me)
+                    .map(|b| b.pos)
+                    .collect(),
+            }
         }));
+        behind.extend(session.view.as_ref().map(|v| v.behind()));
         micros += session.predictor.as_ref().map_or(0.0, |p| p.stats.micros);
     }
     let mut w = world.borrow_mut();
     Played {
         micros: micros / shown.len() as f32,
+        behind,
         shown,
         truth: std::mem::take(&mut w.truth),
         knocks: std::mem::take(&mut w.knocks),
@@ -392,9 +408,9 @@ fn cases() -> Vec<Case> {
     out.push(dash);
 
     let mut shot = flat();
-    shot.spawns = vec![vec2(-3.0, 5.4), vec2(8.0, 5.4)];
+    shot.spawns = vec![vec2(-3.0, 5.4), vec2(8.0, 5.4)]; // I get the last one
     let mut shot = case("being shot", shot, |t| roll(swing(t, 60) * 0.5));
-    shot.other = Some(|t| roll(0.0).press(Buttons::FIRE, t % 60 < 3).aim(vec2(-3.0, 5.2)));
+    shot.other = Some(|t| roll(0.0).press(Buttons::FIRE, t % 60 < 3).aim(vec2(8.0, 5.2)));
     out.push(shot);
     let mut company = case("bumping into someone", flat(), |t| roll(swing(t, 80)));
     company.map.spawns = vec![vec2(-3.0, 5.4), vec2(3.0, 5.4)];
@@ -473,7 +489,171 @@ fn taps() -> [Case; 2] {
     ]
 }
 
+/// Bullets that were not where one could have flown from in the previous frame, neither from the
+/// blob nor from the place of another one: how many, of how many shown.
+fn bullet_jumps(played: &Played) -> (usize, usize) {
+    let (mut jumps, mut all) = (0, 0);
+    for pair in played.shown.windows(2) {
+        let [Some(a), Some(b)] = pair else { continue };
+        for at in &b.bullets {
+            all += 1;
+            let near = |from: &Vec2| from.distance(*at) < 0.8;
+            jumps += !(a.bullets.iter().any(near) || a.pos.distance(*at) < 1.6) as usize;
+        }
+    }
+    (jumps, all)
+}
+
 const LINKS: [&str; 4] = ["0", "30,8", "80,20,120", "150,30"];
+
+/// One of [`cases`].
+fn situation(name: &str) -> Case {
+    cases().into_iter().find(|c| c.name == name).expect("case name")
+}
+
+#[test]
+fn online_there_is_no_delay_either() {
+    for lag in LINKS {
+        for tap in taps() {
+            let ms = play(&tap, link(lag)).reaction(REST);
+            assert!(ms < 17.0, "{} at {lag}: {ms} ms", tap.name);
+        }
+    }
+    let tap = &taps()[0];
+    let without = play(tap, Link { predict: false, ..link("80,20") }).reaction(REST);
+    assert!(without > 160.0, "{without} ms without prediction");
+}
+
+/// Nobody else is involved, so the client can know exactly what will happen.
+#[test]
+fn own_movement_is_predicted_exactly() {
+    for lag in ["0", "30,8", "80,20", "150,30"] {
+        for name in [
+            "run and turn",
+            "run, stop, run",
+            "jump around",
+            "wall jumps",
+            "moving platform",
+            "lift",
+            "bounce pad",
+            "own recoil",
+            "pulse dash",
+        ] {
+            let Feel { error, jerk, .. } = play(&situation(name), link(lag)).feel();
+            assert!(error[1] < 0.02, "{name} at {lag}: {error:?}");
+            assert!(jerk[0] < 0.05, "{name} at {lag}: {jerk:?}");
+        }
+    }
+}
+
+#[test]
+fn wobbly_things_are_predicted_well() {
+    for name in
+        ["push crates", "seesaw", "rope bridge", "rope swing", "ice", "bumping into someone"]
+    {
+        let played = play(&situation(name), link("80,20"));
+        let Feel { error, jerk, .. } = played.feel();
+        assert!(error[0] < 0.05 && error[1] < 0.2, "{name}: {error:?}");
+        assert!(jerk[0] < 0.15, "{name}: {jerk:?}");
+        assert_eq!(played.share(|s| !s.predicted), 0.0, "{name}");
+    }
+}
+
+#[test]
+fn knocks_are_absorbed() {
+    let played = play(&situation("being shot"), link("80,20"));
+    assert!(played.knocks.len() >= 5);
+    let Feel { error, calm, jerk, .. } = played.feel();
+    assert!(error[1] > 0.1, "nobody can know that in advance: {error:?}");
+    assert!(calm[1] < 0.02, "no trace of it later: {calm:?}");
+    assert!(jerk[0] < 0.25, "{jerk:?}");
+}
+
+#[test]
+fn predictions_do_not_drift() {
+    let case = Case { seconds: 180.0, ..situation("jump around") };
+    let played = play(&case, link("80,20"));
+    let Feel { error, .. } = played.feel();
+    assert!(error[2] < 0.05, "{error:?}");
+    let ticks = played.truth.keys().last().unwrap();
+    let used = played.truth[ticks].1;
+    assert!(ticks - used < 20, "inputs pile up: {used} at {ticks}");
+}
+
+/// The connection stalls for 120 ms every few seconds. Nothing can be right during that.
+#[test]
+fn hiccups_pass() {
+    let Feel { error, trail, .. } = play(&situation("run and turn"), link("80,20,120")).feel();
+    assert!(error[0] < 0.1 && error[2] < 1.6, "{error:?}");
+    assert!(trail[0] < 0.3, "{trail:?}");
+}
+
+#[test]
+fn every_map_is_fine() {
+    for case in matches() {
+        let played = play(&case, link("80,20"));
+        let Feel { error, calm, .. } = played.feel();
+        assert!(error[0] < 0.3, "{}: {error:?}", case.name);
+        assert!(calm[0] < 0.08, "{}: {calm:?}", case.name);
+        assert!(played.share(|s| !s.predicted) < 0.1, "{}", case.name);
+        // Generous, since tests share the machine.
+        assert!(played.micros < 3000.0, "{}: {} us per snapshot", case.name, played.micros);
+    }
+}
+
+#[test]
+fn bullets_leave_at_once_and_fly_on() {
+    let case = situation("own recoil");
+    let played = play(&case, link("80,20"));
+    assert!(played.shown.iter().flatten().any(|s| !s.bullets.is_empty()));
+    let first = |f: &dyn Fn(&Shown) -> bool| {
+        played.shown.iter().position(|s| s.as_ref().is_some_and(f)).unwrap()
+    };
+    // The trigger is pulled from the start, but there is no arena in the first moments.
+    let second = first(&|s| s.seq >= 180);
+    let frames =
+        played.shown[second..].iter().position(|s| !s.as_ref().unwrap().bullets.is_empty());
+    assert!(frames.unwrap() <= 1, "{frames:?}");
+    let (jumps, all) = bullet_jumps(&played);
+    assert!(all > 500 && jumps * 200 < all, "{jumps} of {all}");
+}
+
+#[test]
+fn others_are_hardly_late() {
+    for (lag, limit) in [("0", 30.0), ("30,8", 40.0), ("80,20", 50.0)] {
+        let behind = play(&situation("run and turn"), link(lag)).behind;
+        let settled = &behind[120..];
+        let mean = settled.iter().sum::<f64>() / settled.len() as f64 / 0.06;
+        assert!(mean < limit, "{mean} ms at {lag}");
+        let late = settled.iter().filter(|b| **b < 0.0).count();
+        assert!(late * 40 < settled.len(), "{late} at {lag}");
+    }
+}
+
+#[test]
+fn offline_there_is_no_delay() {
+    let hello = Hello {
+        version: PROTOCOL_VERSION,
+        name: "Me".into(),
+        look: PlayerLook::default(),
+        room: RoomSelector::Quick,
+    };
+    let config = RoomConfig { bot_fill: 0, maps: vec![flat()], ..Default::default() };
+    let mut session = Session::new(Box::new(crate::net::Local::new(hello, config)), false);
+    let frame = |session: &mut Session, axis: f32| {
+        let seq = session.next_seq();
+        session.send(ClientMsg::Input(roll(axis).input(seq)));
+        session.poll(DT as f64);
+        session.advance(DT as f64);
+        session.my_position()
+    };
+    session.poll(0.0);
+    for _ in 0..REST {
+        frame(&mut session, 0.0);
+    }
+    let rest = session.my_position();
+    assert!(frame(&mut session, 1.0).x > rest.x + 0.01, "moves in the frame of the key press");
+}
 
 #[test]
 #[ignore = "prints a report"]
@@ -484,6 +664,21 @@ fn feel_report() {
         println!("\n==== {lag} ms one way");
         for tap in taps() {
             println!("{}: moves after {:.0} ms", tap.name, play(&tap, link).reaction(REST));
+        }
+        let shooting = cases().into_iter().find(|c| c.name == "own recoil").unwrap();
+        let played = play(&shooting, link);
+        let (jumps, all) = bullet_jumps(&played);
+        println!("{jumps} jumps in {all} sightings of own bullets");
+        for (every, fps) in [(2, 60.0), (1, 60.0), (2, 144.0), (2, 30.0)] {
+            let p = play(&shooting, Link { every, fps, ..link });
+            let (settled, n) = (&p.behind[(2.0 * fps) as usize..], p.behind.len() as f64);
+            let mean = settled.iter().sum::<f64>() / settled.len() as f64 / 0.06;
+            let late = settled.iter().filter(|b| **b < 0.0).count() as f64 / n * 100.0;
+            println!(
+                "{} snapshots/s, {fps} fps: others {mean:.0} ms behind the newest, late {late:.1}% of the time, {:.1} kB/s",
+                60 / every,
+                p.bytes_per_second / 1000.0
+            );
         }
         print(&cases(), link);
         print(&matches(), link);

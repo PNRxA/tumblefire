@@ -28,7 +28,8 @@
 //! **Falling back.** If corrections stay large for a while, the blob goes back to being shown
 //! like everybody else, until they have calmed down: late is better than shaky.
 
-use crate::view::{Frame, PropView};
+use crate::shots::Shots;
+use crate::view::{Frame, PropView, View};
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::{Discriminant, discriminant};
 use tumblefire_core::cards::CardId;
@@ -44,7 +45,7 @@ const MAX_AHEAD: u32 = 45;
 /// Corrections fade by this factor per second: e^-25, so two thirds are gone after 45 ms.
 const FADE: f32 = 25.0;
 /// Corrections beyond this are not smoothed, m.
-const TELEPORT: f32 = 3.0;
+const TELEPORT: f32 = 6.0;
 /// Mean correction per snapshot at which prediction is given up and resumed, m, and the time
 /// over which the mean is taken, in snapshots.
 const STRAIN_LIMIT: f32 = 0.2;
@@ -87,6 +88,8 @@ pub struct Predictor {
     prop_offsets: BTreeMap<PropId, Place>,
     /// Where the blob was last shown, and whether that was a prediction.
     shown: Option<Place>,
+    predicted: bool,
+    /// Corrections are small enough.
     trusted: bool,
     enabled: bool,
     strain: f32,
@@ -97,6 +100,7 @@ pub struct Predictor {
     reported: Tick,
     /// Predicted earlier and to be left out when the server reports them.
     expected: VecDeque<(Tick, Discriminant<GameEvent>)>,
+    shots: Shots,
     pub stats: Diagnostics,
 }
 
@@ -144,12 +148,14 @@ impl Predictor {
             offset: Default::default(),
             prop_offsets: BTreeMap::new(),
             shown: None,
+            predicted: false,
             trusted: true,
             enabled: true,
             strain: 0.0,
             events: vec![],
             reported: 0,
             expected: VecDeque::new(),
+            shots: Shots::default(),
             stats: Diagnostics::default(),
         };
         p.fill();
@@ -195,6 +201,11 @@ impl Predictor {
         Some(self.target()? as f64 - 1.0 + self.fraction() as f64)
     }
 
+    /// How far the present is ahead of the newest snapshot, in ticks.
+    pub fn ahead(&self) -> Option<f64> {
+        Some(self.present()? - self.newest.as_ref()?.tick as f64)
+    }
+
     // ---------------------------------------------------------------- simulation
 
     /// Call for each input sent, i.e. once per tick.
@@ -231,6 +242,7 @@ impl Predictor {
             let me = self.me;
             for event in events.into_iter().filter(|e| predictable(e, me)) {
                 self.expected.push_back((tick, discriminant(&event)));
+                self.shots.fire(&self.sim, tick, &event, self.offset.0);
                 self.events.push(event);
             }
         }
@@ -247,6 +259,7 @@ impl Predictor {
         let clock = std::time::Instant::now();
         let before = self.newest.replace(snapshot.clone());
 
+        self.shots.snapshot(snapshot, self.me);
         while self.sent.front().is_some_and(|s| s.seq <= snapshot.ack_seq) {
             self.used = self.sent.pop_front().expect("just seen");
         }
@@ -357,6 +370,7 @@ impl Predictor {
                     self.active = false;
                     self.past.clear();
                     self.prop_offsets.clear();
+                    self.shots.clear();
                 }
                 GameEvent::PropSpawned { id, def } => self.sim.add_prop(*id, def.clone()),
                 _ => {}
@@ -368,12 +382,15 @@ impl Predictor {
         let (me, tick) = (self.me, batch.tick);
         batch.events.retain(|event| {
             let kind = discriminant(event);
-            let hit = self
-                .expected
-                .iter()
-                .position(|e| e.1 == kind && e.0.abs_diff(tick) <= MATCH_TICKS)
-                .filter(|_| predictable(event, me));
-            hit.and_then(|i| self.expected.remove(i)).is_none()
+            let same = |e: &(Tick, _)| e.1 == kind && e.0.abs_diff(tick) <= MATCH_TICKS;
+            let hit = self.expected.iter().position(same).filter(|_| predictable(event, me));
+            let Some((predicted, _)) = hit.and_then(|i| self.expected.remove(i)) else {
+                return true;
+            };
+            if let GameEvent::ShotFired { .. } = event {
+                self.shots.confirm(predicted, tick);
+            }
+            false
         });
     }
 
@@ -405,7 +422,12 @@ impl Predictor {
 
     /// Replaces what the view has about the local blob, and whatever it touches. The frame has to
     /// be of the map the newest snapshot is of.
-    pub fn apply(&mut self, frame: &mut Frame, map: &MapInstance) {
+    pub fn apply(&mut self, frame: &mut Frame, view: &View, dt: f64) {
+        self.place_all(frame, &view.map);
+        self.shots.show(view, frame, dt);
+    }
+
+    fn place_all(&mut self, frame: &mut Frame, map: &MapInstance) {
         let shown = self.shown.take();
         if map.started != self.sim.map().started {
             return;
@@ -432,12 +454,11 @@ impl Predictor {
         };
         let place = self.place().filter(|_| self.active && trust);
         let base = place.unwrap_or((p.pos, p.rot));
-        if trust != self.trusted || !self.active {
+        self.trusted = trust;
+        if place.is_some() != std::mem::replace(&mut self.predicted, place.is_some()) {
             // The other kind of picture takes over from where the blob is now.
-            let was = shown.unwrap_or(base);
             self.offset = Default::default();
-            shift(&mut self.offset, apart(was, base));
-            self.trusted = trust;
+            shift(&mut self.offset, apart(shown.unwrap_or(base), base));
         }
         (p.pos, p.rot) = (base.0 + self.offset.0, base.1 + self.offset.1);
         self.shown = Some((p.pos, p.rot));
@@ -484,7 +505,7 @@ impl Predictor {
 
 /// Adds a correction to an offset. Large ones are not worth hiding.
 fn shift(offset: &mut Place, by: Place) {
-    offset.0 = offset.0 + by.0;
+    offset.0 += by.0;
     offset.1 = turn(0.0, offset.1 + by.1);
     if offset.0.length() > TELEPORT {
         *offset = Default::default();

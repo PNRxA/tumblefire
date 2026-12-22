@@ -127,6 +127,12 @@ pub struct BulletView {
     pub pos: Vec2,
     pub vel: Vec2,
 }
+/// What is known about a bullet at some time.
+pub enum Track {
+    Flying(BulletView),
+    Ended,
+    Unknown,
+}
 pub struct PropView {
     pub state: PropState,
     pub pos: Vec2,
@@ -229,9 +235,10 @@ impl View {
         passed
     }
 
-    /// How far behind the newest snapshots things are shown, in ticks.
-    pub fn delay(&self) -> f64 {
-        self.arrivals.delay
+    /// How far behind the newest snapshot things are shown, in ticks. Negative while it is
+    /// overdue.
+    pub fn behind(&self) -> f64 {
+        self.snapshots.back().map_or(0.0, |s| s.tick as f64 - self.render_tick)
     }
 
     fn run_clock(&mut self, dt: f64, now: Option<f64>) {
@@ -382,6 +389,45 @@ impl View {
             bullets: self.bullets(a, b),
             props: props.collect(),
         }
+    }
+
+    /// One bullet at any time that is not long past. Beyond what is known, it flies straight on.
+    pub fn track(&self, id: BulletId, at: f64) -> Track {
+        let mut state = None;
+        let mut before: Option<(f64, Vec2)> = None;
+        let mut after: Option<(f64, Vec2)> = None;
+        let mut add = |tick: Tick, pos: Vec2| {
+            let point = (tick as f64, pos);
+            if point.0 <= at {
+                if before.is_none_or(|b| b.0 <= point.0) {
+                    before = Some(point);
+                }
+            } else if after.is_none_or(|a| a.0 > point.0) {
+                after = Some(point);
+            }
+        };
+        for w in self.waypoints.iter().filter(|w| w.bullet == id) {
+            if w.last && w.tick as f64 <= at {
+                return Track::Ended;
+            }
+            add(w.tick, w.pos);
+        }
+        for s in &self.snapshots {
+            if let Some(b) = s.bullets.iter().find(|b| b.id == id) {
+                if state.is_none() || s.tick as f64 <= at {
+                    state = Some(*b);
+                }
+                add(s.tick, b.pos.get());
+            }
+        }
+        let Some(state) = state else { return Track::Unknown };
+        let vel = state.vel.get();
+        let pos = match (before, after) {
+            (Some(a), Some(b)) => a.1.lerp(b.1, ((at - a.0) / (b.0 - a.0)) as f32),
+            (Some(a), None) | (None, Some(a)) => a.1 + vel * ((at - a.0) as f32 * DT),
+            (None, None) => return Track::Unknown,
+        };
+        Track::Flying(BulletView { state, pos, vel })
     }
 
     /// Bullets are fast and rarely live long, so they follow the points where events say they

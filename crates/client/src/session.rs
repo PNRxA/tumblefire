@@ -4,9 +4,9 @@
 use crate::net::{Backend, NetEvent};
 use crate::predict::Predictor;
 use crate::view::{Frame, View};
-use tumblefire_core::Vec2;
 use tumblefire_core::bots::{Autopilot, BotLevel};
 use tumblefire_core::protocol::*;
+use tumblefire_core::{DT, Vec2};
 
 pub struct Session {
     net: Box<dyn Backend>,
@@ -129,7 +129,7 @@ impl Session {
         if let Some(predictor) = &mut self.predictor {
             predictor.enable(self.predict);
             predictor.advance(dt);
-            predictor.apply(&mut self.frame, &view.map);
+            predictor.apply(&mut self.frame, view, dt);
             events.extend(predictor.take_events());
         }
         events
@@ -145,6 +145,27 @@ impl Session {
     pub fn next_seq(&mut self) -> u32 {
         self.seq += 1;
         self.seq
+    }
+
+    /// How connection and prediction are doing, in a few words.
+    pub fn diagnosis(&self) -> String {
+        let behind = self.view.as_ref().map_or(0.0, |v| v.behind()) * DT as f64 * 1000.0;
+        let ping = self.ping.map_or("-".into(), |p| format!("{p:.0}"));
+        let mut out = format!("ping {ping} ms, others {behind:.0} ms behind the newest snapshot");
+        if let Some(p) = &self.predictor {
+            let ahead = p.ahead().map_or("-".into(), |t| format!("{:.0}", t * DT as f64 * 1000.0));
+            let d = p.stats;
+            out += &format!(
+                "\nyou {ahead} ms ahead of it{}, corrected by {:.3} m (lately up to {:.2} m), \
+                 {} ticks replayed in {:.2} ms",
+                if p.trusted() { "" } else { " (NOT TRUSTED)" },
+                d.correction,
+                d.worst,
+                d.replayed,
+                d.micros / 1000.0,
+            );
+        }
+        out
     }
 
     /// Where the player's blob is shown (or was last).
