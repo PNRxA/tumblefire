@@ -167,6 +167,15 @@ mod tests {
         let steps = Press::parse("1:pad1:game_fire,2:shot@/tmp/a.png").unwrap();
         assert_eq!(steps[0].what, Pressed::Action("game_fire".into()));
         assert_eq!(steps[2].what, Pressed::Shot("/tmp/a.png".into()));
+
+        // For the editor
+        let steps = Press::parse("1:drag@0x0>40x80@shift,+0.5:key@ctrl+z").unwrap();
+        assert_eq!(steps[0].what, Pressed::Mouse(1, (0, 0), [true, false, false]));
+        assert_eq!(steps[2].what, Pressed::Drag((20, 40), [true, false, false]));
+        assert!(steps[5].what == Pressed::Mouse(1, (40, 80), [true, false, false]));
+        assert!(!steps[5].down && steps[6].at > steps[5].at + 0.4);
+        assert_eq!(steps[6].what, Pressed::Key('Z' as i32, [false, true, false]));
+        assert!(Press::parse("1:drag@0x0").is_none() && Press::parse("1:key@hyper+z").is_none());
         assert!(Press::parse("1:pad0:a").is_none() && Press::parse("1:foo:a").is_none());
     }
 

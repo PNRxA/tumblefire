@@ -140,6 +140,7 @@ fn cell(i: usize, scroll: usize) -> Option<Rect2> {
 }
 
 /// A picture with a name. Returns what `Im::act` does.
+#[allow(clippy::too_many_arguments)]
 fn card(
     pen: &mut Pen,
     im: &mut Im,
@@ -261,7 +262,7 @@ fn own(desk: &mut Desk, pen: &mut Pen) {
             desk.studio.map(&key, || lib.open(&e.id).ok());
         }
         let chosen = desk.shelf.picked.as_ref() == Some(&e.id);
-        let chip = Some(Desk::state_of(e)).filter(|_| e.state != State::Ready);
+        let chip = (e.state != State::Ready).then(|| Desk::state_of(e));
         let picture = desk.studio.pictures.get(&key);
         if card(pen, &mut desk.im, id(("map", &e.id)), r, picture, &e.name, chosen, chip) {
             desk.shelf.picked = Some(e.id.clone());

@@ -435,7 +435,7 @@ impl Editor {
                 let x = map.spawns[i].x + by.x;
                 shift.x = self.round(x) - x;
             }
-            by = by + shift;
+            by += shift;
             // Things that stand on the floor should do so afterwards.
             let loose = |i: &Item| match *i {
                 Item::Prop(p) => !base.joints.iter().any(|j| model::holds(j).any(|h| h == p)),

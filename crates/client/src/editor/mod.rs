@@ -44,7 +44,7 @@ use desk::{Ask, Desk, Screen, Typing};
 use godot::classes::control::MouseFilter;
 use godot::classes::{
     CanvasLayer, Control, FileDialog, InputEvent, InputEventJoypadButton, InputEventJoypadMotion,
-    InputEventKey, InputEventMouseButton, InputEventMouseMotion, LineEdit, file_dialog,
+    InputEventKey, InputEventMouseButton, InputEventMouseMotion, LineEdit, Os, file_dialog, os,
 };
 use godot::global::{Key, KeyModifierMask, MouseButton};
 use godot::prelude::*;
@@ -90,6 +90,8 @@ impl Workshop {
         files.set_use_native_dialog(true);
         files.add_filter_ex(&format!("*.{}, *.txt", library::EXTENSION)).description("Maps").done();
         root.add_child(&files);
+        let documents = Os::singleton().get_system_dir(os::SystemDir::DOCUMENTS);
+        files.set_current_dir(&documents);
         let chosen: Rc<RefCell<Option<(PathBuf, bool)>>> = Rc::default();
         let (c, me) = (chosen.clone(), files.clone());
         files.signals().file_selected().connect(move |path| {

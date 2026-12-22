@@ -158,6 +158,7 @@ impl Im {
     // ------------------------------------------------------------ widgets
 
     /// The toy button, with contents drawn by `face` around the middle. `on`: stays down.
+    #[allow(clippy::too_many_arguments)]
     pub fn toy(
         &mut self,
         pen: &mut Pen,
