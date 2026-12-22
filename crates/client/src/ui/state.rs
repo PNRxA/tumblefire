@@ -45,6 +45,8 @@ pub enum ToastKind {
     Leave,
     Info,
     Cards,
+    /// Cheated death.
+    Life,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -409,6 +411,9 @@ impl HudState {
             }
             GameEvent::Damaged { id, source: Some(source), amount, .. } if source != id => {
                 *self.damage.entry(*source).or_default() += *amount as u32;
+            }
+            GameEvent::Revived { id, .. } => {
+                self.toast(ToastKind::Life, Some(self.who(*id)), "used a spare life");
             }
             GameEvent::Died { id, killer, cause, respawn_ticks, .. } => {
                 if self.feed.len() >= FEED_MAX {

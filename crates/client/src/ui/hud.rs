@@ -229,6 +229,7 @@ fn toasts(pen: &mut Pen, hud: &HudState) {
             ToastKind::Join => ("plus", GREEN),
             ToastKind::Leave => ("cross", GREY),
             ToastKind::Info => ("star", BLUE),
+            ToastKind::Life => ("life", YELLOW),
             ToastKind::Cards => ("cards", ORANGE),
         };
         pen.faded(alpha, |pen| {
@@ -776,7 +777,8 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
         let owned = stacks(&p.cards);
         let gap = (430.0 / owned.len().max(1) as f32).min(48.0);
         for (k, &(id, n)) in owned.iter().enumerate() {
-            cards::chip(pen, id, v2(x + 1060.0 + gap * k as f32, cy), 40.0, n);
+            let size = (gap - 3.0).min(40.0);
+            cards::chip(pen, id, v2(x + 1060.0 + gap * k as f32, cy), size, n);
         }
     }
     if mine.is_empty() {
@@ -787,7 +789,8 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let step = ((r.size.x - 80.0) / mine.len() as f32).min(230.0);
     for (i, &(id, n)) in mine.iter().enumerate() {
         let cx = x + 40.0 + step * i as f32;
-        cards::chip(pen, id, v2(cx + 28.0, top + 72.0), 56.0, n);
+        let size = (step - 4.0).min(56.0);
+        cards::chip(pen, id, v2(cx + 28.0, top + 72.0), size, n);
         let style = display(22.0, rgb(CREAM)).left();
         if step > 150.0 {
             for (j, line) in

@@ -525,7 +525,7 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 const CONTROLS: [(&str, &str, &str); 9] = [
     ("Roll", "A / D or arrows", "Left stick"),
     ("Jump, wall jump", "W or Space", "A or LB"),
-    ("Drop down", "S", "Stick down"),
+    ("Slam, drop through", "S or Down", "Stick down"),
     ("Aim and fire", "Mouse, left button", "Right stick, RT"),
     ("Pulse", "Right button", "LT or RB"),
     ("Reload", "R", "X"),
@@ -787,14 +787,30 @@ fn build_view(pen: &mut Pen, r: Rect2, owned: &[tumblefire_core::cards::CardId])
         let hint = "Losing a round has its upsides: losers pick a card.";
         pen.text(hint, mid + v2(0.0, 66.0), body(24.0, rgb(GREY)));
     }
-    let (columns, gap) = (2, 18.0);
-    let w = (r.size.x - 80.0 - gap) / columns as f32;
+    // Up to ten cards in detail; beyond that, icons and names.
+    let detailed = owned_stacks.len() <= 10;
+    let (columns, gap) = if detailed { (2, 18.0) } else { (4, 12.0) };
+    let w = (r.size.x - 80.0 - gap * (columns - 1) as f32) / columns as f32;
     let rows = owned_stacks.len().div_ceil(columns);
-    let h = ((r.size.y - 230.0) / rows.max(1) as f32 - gap).min(104.0);
+    let h =
+        ((r.size.y - 230.0) / rows.max(1) as f32 - gap).min(if detailed { 104.0 } else { 72.0 });
     for (i, &(id, n)) in owned_stacks.iter().enumerate() {
         let x = 40.0 + (i % columns) as f32 * (w + gap);
         let y = 74.0 + (i / columns) as f32 * (h + gap);
-        cards::row(pen, id, rect(x, y, w, h), n, 0.0);
+        if detailed {
+            cards::row(pen, id, rect(x, y, w, h), n, 0.0);
+            continue;
+        }
+        let size = h.min(56.0);
+        cards::chip(pen, id, v2(x + size / 2.0, y + h / 2.0), size, n);
+        let style = display((h * 0.34).min(21.0), rgb(CREAM)).left();
+        let room = w - size - 14.0;
+        let lines = pen.wrap(cards::card_name(id), room, style);
+        let top = y + h / 2.0 - (lines.len() - 1) as f32 * style.size * 0.6;
+        for (j, line) in lines.iter().enumerate() {
+            let at = v2(x + size + 12.0, top + j as f32 * style.size * 1.2);
+            pen.text_fit(line, at, room, style);
+        }
     }
     let s = Stats::from_cards(owned);
     let base = Stats::default();

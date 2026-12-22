@@ -230,7 +230,7 @@ fn describe(e: tungstenite::Error) -> String {
     match e {
         tungstenite::Error::Io(e) => format!("connection lost ({})", plain(&e)),
         tungstenite::Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
-            "connection lost".into()
+            "the connection to the server was lost".into()
         }
         e => format!("connection lost: {e}"),
     }

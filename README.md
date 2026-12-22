@@ -15,12 +15,16 @@ scripts/run-client.sh --connect=ws://127.0.0.1:7777 --name=Ada
 ```
 
 A/D or arrows roll, W/Space jumps (also off walls), mouse aims, left button fires, right button
-pulses, R reloads.
+pulses, R reloads, 1-4 emote, Tab shows the scores, Esc pauses. Gamepads work too; see the settings page.
 
 | Client option | |
 |---|---|
-| `--connect=ws://host:port` | play on a server (default: offline) |
-| `--local` | force offline |
+| (none) | main menu |
+| `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
+| `--local` | straight into an offline game |
+| `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `pause` or `scoreboard` |
+| `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | generate input |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |

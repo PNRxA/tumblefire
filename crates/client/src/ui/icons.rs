@@ -9,6 +9,9 @@ use tumblefire_core::protocol::DamageKind;
 /// mapped to a glyph.
 const WORDS: &[(&str, &str)] = &[
     ("magnet", "magnet"),
+    ("armor", "armor"),
+    ("speed", "speed"),
+    ("star", "star"),
     ("boomerang", "boomerang"),
     ("burst", "burst"),
     ("crate", "crate"),
@@ -496,6 +499,15 @@ pub fn glyph(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color
             );
             pen.line(v2(-0.2, -0.35) * s, v2(0.1, -0.35) * s, s * 0.09, hole);
         }),
+        // sheet of bubble wrap
+        "armor" => {
+            pen.round(Rect2::new(p(-0.88, -0.88), v2(1.76, 1.76) * s), s * 0.22, color);
+            for i in 0..9 {
+                let at = p((i % 3) as f32 * 0.54 - 0.54, (i / 3) as f32 * 0.54 - 0.54);
+                pen.circle(at, s * 0.2, hole);
+                pen.circle(at - v2(0.05, 0.06) * s, s * 0.08, color);
+            }
+        }
         "burst" => {
             for (i, x) in [-0.7, 0.0, 0.7].into_iter().enumerate() {
                 let y = 0.35 - 0.35 * i as f32;
@@ -659,6 +671,12 @@ mod tests {
         assert_eq!(glyph_for("nonsense", "Explosive Rounds"), "bomb");
         assert_eq!(glyph_for("lifebuoy", ""), "life");
         assert_eq!(glyph_for("?", "?"), "star");
+        let mut seen = std::collections::BTreeMap::new();
+        for &icon in tumblefire_core::cards::ICONS {
+            if let Some(other) = seen.insert(glyph_for(icon, ""), icon) {
+                panic!("{icon} looks like {other}");
+            }
+        }
         for c in tumblefire_core::cards::CARDS {
             let drawn = glyph_for(c.icon, "");
             assert!(drawn != "star" || c.icon == "star", "no picture for {:?}", c.icon);

@@ -140,10 +140,12 @@ pub enum Pressed {
     Action(String),
     /// Left mouse button at this place on a 1920x1080 screen.
     Click(i32, i32),
+    /// Right stick of a gamepad, in percent.
+    Stick(i32, i32),
 }
 
 impl Press {
-    /// `1.5:game_pause,2:click@960x500,3:+game_right`: things to press, and when. They are
+    /// `1.5:game_pause,2:click@960x500,3:+game_right,4:+stick@80x-60`: what to press, and when. They are
     /// released shortly after, or never with a `+`.
     pub fn parse(script: &str) -> Option<Vec<Self>> {
         let mut out = vec![];
@@ -151,10 +153,15 @@ impl Press {
             let (at, what) = step.split_once(':')?;
             let at: f64 = at.parse().ok()?;
             let (hold, what) = what.strip_prefix('+').map_or((false, what), |w| (true, w));
-            let what = match what.strip_prefix("click@") {
-                Some(place) => {
+            let what = match what.split_once('@') {
+                Some((kind, place)) => {
                     let (x, y) = place.split_once('x')?;
-                    Pressed::Click(x.parse().ok()?, y.parse().ok()?)
+                    let (x, y) = (x.parse().ok()?, y.parse().ok()?);
+                    match kind {
+                        "click" => Pressed::Click(x, y),
+                        "stick" => Pressed::Stick(x, y),
+                        _ => return None,
+                    }
                 }
                 None => Pressed::Action(what.into()),
             };
@@ -177,6 +184,14 @@ pub fn simulate(press: &Press) {
             e.set_action(name.as_str());
             e.set_pressed(press.down);
             input.parse_input_event(&e);
+        }
+        &Pressed::Stick(x, y) => {
+            for (axis, value) in [(JoyAxis::RIGHT_X, x), (JoyAxis::RIGHT_Y, y)] {
+                let mut e = InputEventJoypadMotion::new_gd();
+                e.set_axis(axis);
+                e.set_axis_value(if press.down { value as f32 / 100.0 } else { 0.0 });
+                input.parse_input_event(&e);
+            }
         }
         &Pressed::Click(x, y) => {
             let at = Vector2::new(x as f32, y as f32);

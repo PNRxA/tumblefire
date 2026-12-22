@@ -97,14 +97,15 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
     let flavour_h = pen.wrap(def.description, face.size.x - 40.0, flavour).len() as f32 * 24.0;
     let top = y + 74.0;
     let mut size = 24.0;
+    let gap = if def.lines.len() > 3 { 2.0 } else { 7.0 };
     let (rows, step) = loop {
         let style = body(size, Color::WHITE);
         let rows: Vec<(Vec<String>, bool)> =
             def.lines.iter().map(|&(t, good)| (pen.wrap(t, width, style), good)).collect();
         let count: usize = rows.iter().map(|(r, _)| r.len()).sum();
         let step = size * 1.18;
-        let gaps = (rows.len() - 1) as f32 * 7.0;
-        if size <= 15.0 || count as f32 * step + gaps + flavour_h + 24.0 < bottom - top {
+        let gaps = (rows.len() - 1) as f32 * gap;
+        if size <= 15.0 || count as f32 * step + gaps + flavour_h + 12.0 < bottom - top {
             break (rows, step);
         }
         size -= 1.0;
@@ -121,7 +122,7 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
             pen.text(line, v2(8.0, at), style);
             at += step;
         }
-        at += 7.0;
+        at += gap;
     }
     let middle = (at - step / 2.0 + bottom) / 2.0;
     pen.paragraph(def.description, v2(0.0, middle), face.size.x - 40.0, flavour);
@@ -208,6 +209,11 @@ pub fn row(pen: &mut Pen, id: CardId, r: Rect2, count: usize, hover: f32) {
         let (mut px, mut line) = (0.0, 0);
         for (text, good) in def.lines {
             let style = body(size, rgb(if *good { 0x8fe57f } else { 0xff8f8f })).left();
+            // Keep it in one piece if the next line has room for that.
+            let whole = pen.width(text, style);
+            if px > 0.0 && px + whole > room && whole <= room {
+                (px, line) = (0.0, line + 1);
+            }
             for word in text.split(' ') {
                 let w = pen.width(word, style);
                 if px > 0.0 && px + w > room {
