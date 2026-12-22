@@ -55,7 +55,11 @@ impl Career {
             None if args.automated() => return (career, Book::default(), None),
             None => career.path = Some(usual),
         }
-        let (book, problem) = Book::load(career.path.as_deref().expect("just set"));
+        let (mut book, problem) = Book::load(career.path.as_deref().expect("just set"));
+        // There may be new goals since then.
+        for seat in &mut book.seats {
+            seat.collect();
+        }
         (career, book, problem)
     }
 

@@ -280,7 +280,7 @@ pub fn readout(pen: &mut Pen, s: &Shared, range: &Setup) {
     for (i, (id, _)) in locals.into_iter().enumerate() {
         let Some(entry) = hud.roster.get(&id) else { continue };
         let m = range.meters.get(&id).copied().unwrap_or_default();
-        let r = rect(W - 20.0 - w, 160.0 + i as f32 * 142.0, w, 130.0);
+        let r = rect(20.0, 160.0 + i as f32 * 142.0, w, 130.0);
         pen.glass(r, 22.0);
         let p = r.position;
         let color = if n > 1 { blob::player_color(entry.look) } else { rgb(YELLOW) };
@@ -296,6 +296,10 @@ pub fn readout(pen: &mut Pen, s: &Shared, range: &Setup) {
             pen.text(&value.to_string(), at, display(26.0, rgb(CREAM)).left());
             pen.text(label, at + v2(0.0, 24.0), body(16.0, rgb(LILAC)).left());
         }
+    }
+    // The same place says that one is about to be back.
+    if n == 1 && hud.sidelined(&hud.locals[0]).is_some() {
+        return;
     }
     let text = "cards, targets, maps";
     let style = body(21.0, rgb(CREAM)).left();

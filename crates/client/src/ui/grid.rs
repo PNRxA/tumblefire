@@ -121,6 +121,12 @@ impl Grid {
                     }
                 } else if index == MouseButton::LEFT {
                     s.dragging = e.is_pressed() && e.get_position().x > r.size.x - BAR;
+                    // A click counts where it is, even if the mouse has not moved before.
+                    let under = under(e.get_position(), s.scroll, size, pitch, spec.columns);
+                    if let Some(i) = under.filter(|&i| e.is_pressed() && i < s.count) {
+                        s.hover = Some(i);
+                        s.selected = i;
+                    }
                 }
                 return;
             }
@@ -179,15 +185,8 @@ impl Grid {
                 st.scroll = target;
             }
             let mouse = me.get_local_mouse_position();
-            let at = mouse + v2(-PAD, st.scroll - PAD);
-            let (x, y) = ((at.x / pitch.x).floor(), (at.y / pitch.y).floor());
-            let inside = me.is_hovered()
-                && !nav()
-                && (0.0..spec.columns as f32).contains(&x)
-                && y >= 0.0
-                && at.x - x * pitch.x <= size.x
-                && at.y - y * pitch.y <= size.y;
-            let hover = inside.then_some(y as usize * spec.columns + x as usize).filter(|&i| i < n);
+            let hover = under(mouse, st.scroll, size, pitch, spec.columns)
+                .filter(|&i| i < n && me.is_hovered() && !nav());
             if hover.is_some() && hover != st.hover {
                 c.act(Action::Sound("ui_hover"));
             }
@@ -266,6 +265,17 @@ impl State {
     }
 }
 
+/// The cell at a place in the grid, none between two of them.
+fn under(at: V2, scroll: f32, size: V2, pitch: V2, columns: usize) -> Option<usize> {
+    let at = at + v2(-PAD, scroll - PAD);
+    let (x, y) = ((at.x / pitch.x).floor(), (at.y / pitch.y).floor());
+    let inside = (0.0..columns as f32).contains(&x)
+        && y >= 0.0
+        && at.x - x * pitch.x <= size.x
+        && at.y - y * pitch.y <= size.y;
+    inside.then_some(y as usize * columns + x as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +302,16 @@ mod tests {
             s.show_selected(size);
             assert_eq!(s.target, target, "{selected}");
         }
+    }
+
+    #[test]
+    fn finds_the_cell_under_the_mouse() {
+        let (size, pitch) = (v2(100.0, 50.0), v2(110.0, 60.0));
+        let at = |x: f32, y: f32, scroll| under(v2(PAD + x, PAD + y), scroll, size, pitch, 3);
+        assert_eq!(at(5.0, 5.0, 0.0), Some(0));
+        assert_eq!(at(225.0, 5.0, 60.0), Some(5));
+        assert_eq!(at(105.0, 5.0, 0.0), None, "between two");
+        assert_eq!(at(335.0, 5.0, 0.0), None, "to the right of all");
+        assert_eq!(at(5.0, -5.0, 0.0), None);
     }
 }

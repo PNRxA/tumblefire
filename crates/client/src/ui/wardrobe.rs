@@ -150,7 +150,7 @@ impl Stage {
                 self.step(look, slot, 1.0 / 60.0);
             }
             if !live && slot == Slot::Pop {
-                self.particles.keep_within(88.0);
+                self.particles.keep_within(130.0);
             }
         } else if live {
             self.step(look, slot, dt());
@@ -158,6 +158,9 @@ impl Stage {
         let k = r / R
             * match slot {
                 Slot::Trail if live => 0.62,
+                // With all of the ring in the cell.
+                Slot::Pop if !live => 0.25,
+                Slot::Pop => 0.6,
                 _ => 0.42,
             };
         let zoom = k * pen.scale();

@@ -303,7 +303,14 @@ fn maps_tab(ctx: &Ctx, root: &Gd<Control>) -> Grid {
         let map = &maps[i];
         let hot = look.hot || (look.selected && nav());
         let r = Rect2::new(V2::ZERO, size);
-        pen.round(r, 20.0, rgb(if hot || look.selected { 0x9a5fe0 } else { NIGHT }));
+        let base = if look.selected {
+            rgb(0x9a5fe0)
+        } else if hot {
+            rgb(PANEL_HI)
+        } else {
+            rgb(NIGHT)
+        };
+        pen.round(r, 20.0, base);
         let picture = rect(7.0, 7.0, size.x - 14.0, size.y - 48.0);
         match pictures.borrow().get(&map.name) {
             Some(texture) => pen.texture(texture, picture),
