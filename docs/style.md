@@ -77,10 +77,26 @@ opaque ones are drawn behind players (`draw_behind` in `fx/particles.rs`). To hu
 the camera: `Finish` does the rest, unless the player has turned on *Reduce screen effects*. If you
 add something that flashes or jumps, ask `finish::calm()` first.
 
-**A hat** is drawn in units of the radius of the blob, in slightly dirty colours, with the line
-that `Craft` hands it. It gets the rim of a sticker by itself.
+**A hat, a pattern, an emote or an icon** is a stencil: a line of text with the outlines of its
+pieces and a letter for the colour of each. `arena/stencil.rs` explains the format; it is cut into
+triangles once and then stamped at any size. Tests check that every one can be cut.
 
-**An icon of a card** is one shape in ink on the scrap of its colour, readable at 24 px.
+- A hat (`arena/hats.rs`, units are hundredths of the radius of the blob): outlined, in the dull
+  colours of `dye`, with halftone on its large pieces and *one* thing that has happened to it: a
+  dent, a patch, a bullet hole. The rim of the sticker goes around it by itself. Pieces that move
+  are stencils of their own.
+- A pattern (`arena/flair.rs`) is a darker or lighter tone of the blob's own colour, never another
+  colour, and happens near the edge: the face covers the middle.
+- An icon (`ui/icons/art.rs`) is solid ink with holes in it, readable at 24 px. Every card has its
+  own; a test says so.
+
+**How rare a card is** shows in the print of its tape, not only in the colour: plain, striped,
+chequered.
+
+**The icon of the game** and the splash are in `ui/brand.rs`; `scripts/brand.sh` makes the files.
+
+Look at everything of a kind side by side with `--proof=<sheet>`: hats, faces, moods, patterns,
+small, crowd, trails, pops, poses, icons, chips, fronts, emotes, symbols or brand.
 
 ## Checking
 

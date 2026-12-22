@@ -86,6 +86,8 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--no-prediction` | show your blob as the server reports it (also in the settings: *Instant controls*) |
 | `--fx-demo[=<map>][,cards\|fresh\|absurd]` | offline match on a map with one of everything, plus staged effects; or a real map by name, on which `cards`, `fresh` and `absurd` hand out a few, the newest or far too many cards (all options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
+| `--proof=<sheet>` | everything of one kind side by side: hats, card icons ... (see `ui/proofs.rs`) |
+| `--brand=<directory>` | save the pictures for the icons and the splash; `scripts/brand.sh` does the rest |
 | `--quit-after=<s>` | quit after this long |
 
 With `TUMBLEFIRE_LOG_AUDIO=1` in the environment, the client logs every sound it plays.

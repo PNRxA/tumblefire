@@ -4,6 +4,7 @@ use crate::input::Press;
 use crate::net::{Lag, Scenario};
 use crate::ui::Page;
 use crate::ui::lobby::Tab;
+use crate::ui::proofs;
 use crate::ui::rules::set_by_name;
 use tumblefire_core::protocol::RoomSettings;
 use tumblefire_core::room::{BotSpec, RoomConfig};
@@ -33,6 +34,10 @@ pub struct Args {
     /// `--maps-dir=<path>`: where the maps are that were made in the editor. By default, scripted
     /// runs start with none, in a directory of their own.
     pub maps_dir: Option<String>,
+    /// `--proof=<sheet>`: show everything of one kind on one sheet (see [`proofs`]).
+    pub proof: Option<String>,
+    /// `--brand=<directory>`: save the pictures for icons there.
+    pub brand: Option<String>,
     /// `--name=...`
     pub name: Option<String>,
     /// `--room=CODE`
@@ -135,6 +140,10 @@ impl Args {
                 "--lag" => set(&mut out.lag, value.as_deref().and_then(Lag::parse)),
                 "--profile" => set(&mut out.profile, value),
                 "--tab" => set(&mut out.tab, value.as_deref().and_then(|v| v.parse().ok())),
+                "--proof" => {
+                    set(&mut out.proof, value.filter(|v| proofs::SHEETS.contains(&v.as_str())))
+                }
+                "--brand" => set(&mut out.brand, value),
                 "--editor-map" => set(&mut out.editor_map, value),
                 "--maps-dir" => set(&mut out.maps_dir, value),
                 "--name" => set(&mut out.name, value),

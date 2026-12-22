@@ -11,7 +11,7 @@ use std::f32::consts::{PI, TAU};
 use tumblefire_core::protocol::look::FACES;
 
 pub const NAMES: [&str; FACES as usize] = [
-    "Sunny",
+    "Gritted",
     "Cyclops",
     "Sleepy",
     "Wonky",
@@ -165,6 +165,10 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
         let grow = if m.panic { 1.15 } else { 1.0 };
         let (w, h) = (0.25 * size * grow, 0.31 * size * grow);
         let bright = if eyes == Visor { rgb(0x6dffb0) } else { ink };
+        // Not to be seen behind what this one wears.
+        if !m.dead && (face == 7 && !m.panic || face == 15 && i == 1) {
+            continue;
+        }
         if m.dead {
             for s in [-1.0, 1.0] {
                 let d = v2(0.14, 0.14 * s) * size;
@@ -290,7 +294,7 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
         }
     }
     if !m.dead {
-        eyewear(b, body, r, face, c);
+        eyewear(b, body, r, face, c, m.panic);
     }
 
     // --- mouth
@@ -332,10 +336,14 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
         let tongue: Vec<_> = (0..16)
             .map(|k| at + v2(0.06, 0.2) + dir(k as f32 * TAU / 16.0) * v2(0.2, 0.13))
             .collect();
-        b.poly(&body.all(&clip(&tongue, &grin)), rgb(TONGUE));
+        // Clipped in pixels, as [`clip`] drops what is too small to see.
+        let within = |b: &mut Brush, pts: &[Vector2], c: Color| {
+            b.poly(&clip(&body.all(pts), &body.all(&grin)), c);
+        };
+        within(b, &tongue, rgb(TONGUE));
         for (x, tall) in [(-0.27, 0.055), (-0.11, 0.08), (0.06, 0.05), (0.26, 0.075)] {
             let tooth = rect_points(at + v2(x, -0.1 + tall), v2(0.068, tall));
-            b.poly(&body.all(&clip(&tooth, &grin)), white);
+            within(b, &tooth, white);
         }
     } else {
         let smile = curve(PI * 0.12, PI * 0.88, v2(0.2, 0.13));
@@ -384,7 +392,7 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
                 b.poly(&body.all(&nose.map(|p| at + p)), rgb(0xff7a96));
             }
             Mouth::Moustache => {
-                let tash = if face == 9 { rgb(0x2a2340) } else { rgb(0x8a4b2a) };
+                let tash = if face == 9 { rgb(0x2a2340) } else { rgb(0xb0602c) };
                 for s in [-1.0, 1.0] {
                     let half = [
                         v2(0.0, -0.13),
@@ -396,7 +404,9 @@ pub fn paint(b: &mut Brush, body: &Xf, r: f32, face: u8, base: Color, m: Mood) {
                         v2(0.0, 0.02),
                     ];
                     let half: Vec<_> = half.iter().map(|p| body.p(at + v2(p.x * s, p.y))).collect();
-                    b.star(body.p(at + v2(s * 0.2, -0.01)), &rounded(&half, 0.05 * r), tash, tash);
+                    let half = rounded(&half, 0.05 * r);
+                    b.stroke(&half, 0.09 * r, ink, true);
+                    b.star(body.p(at + v2(s * 0.2, -0.01)), &half, tash, tash);
                 }
             }
             Mouth::Teeth => {
@@ -471,53 +481,67 @@ fn souvenirs(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2) {
     }
 }
 
-/// What is worn in front of the eyes.
-fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2) {
+/// What is worn in front of the eyes. In a `panic` it slips.
+fn eyewear(b: &mut Brush, body: &Xf, r: f32, face: u8, c: Vector2, panic: bool) {
     let ink = rgb(INK);
-    let ring = |b: &mut Brush, x: f32, size: f32, color: Color| {
+    let ring = |b: &mut Brush, x: f32, size: f32, width: f32, color: Color| {
         let ring: Vec<_> =
             (0..20).map(|i| body.p(c + v2(x, 0.0) + dir(i as f32 * TAU / 20.0) * size)).collect();
-        b.stroke(&ring, 0.08 * r, color, true);
+        b.stroke(&ring, width * r, color, true);
+    };
+    let line = |b: &mut Brush, from: Vector2, to: Vector2, width: f32, color: Color| {
+        b.line(body.p(c + from), body.p(c + to), width * r, color);
     };
     match face {
         7 => {
-            // sunglasses
+            // sunglasses, one side cracked
+            let c = if panic { c + v2(0.0, 0.3) } else { c };
             for s in [-1.0, 1.0] {
                 let lens =
-                    [v2(0.05, -0.2), v2(0.66, -0.2), v2(0.6, 0.13), v2(0.42, 0.22), v2(0.16, 0.18)];
+                    [v2(0.05, -0.22), v2(0.7, -0.24), v2(0.68, 0.1), v2(0.5, 0.28), v2(0.18, 0.24)];
                 let lens: Vec<_> = lens.iter().map(|p| body.p(c + v2(p.x * s, p.y))).collect();
                 b.poly(&rounded(&lens, 0.08 * r), ink);
             }
-            b.line(body.p(c + v2(-0.6, -0.17)), body.p(c + v2(0.6, -0.17)), 0.1 * r, ink);
-            for x in [-0.42, 0.2] {
+            b.line(body.p(c + v2(-0.8, -0.2)), body.p(c + v2(0.8, -0.2)), 0.12 * r, ink);
+            let shine = fade(rgb(EYE), 0.8);
+            for (x, w) in [(-0.46, 0.11), (-0.29, 0.04), (0.2, 0.11)] {
                 let glint =
-                    [v2(x, -0.1), v2(x + 0.1, -0.1), v2(x + 0.02, 0.06), v2(x - 0.06, 0.06)];
-                b.poly(&body.all(&glint.map(|p| c + p)), fade(rgb(EYE), 0.45));
+                    [v2(x, -0.12), v2(x + w, -0.12), v2(x + w - 0.1, 0.12), v2(x - 0.1, 0.12)];
+                b.poly(&body.all(&glint.map(|p| c + p)), shine);
             }
+            let crack = [v2(0.62, -0.12), v2(0.48, 0.0), v2(0.54, 0.06), v2(0.42, 0.18)];
+            b.polyline(&body.all(&crack.map(|p| c + p)), 0.035 * r, shine);
         }
         8 => {
-            for s in [-1.0, 1.0] {
-                ring(b, s * 0.33, 0.35, ink);
-                b.line(
-                    body.p(c + v2(s * 0.68, -0.04)),
-                    body.p(c + v2(s * 0.92, -0.1)),
-                    0.08 * r,
-                    ink,
-                );
+            // glasses, mended in the middle
+            for (width, color) in [(0.17, ink), (0.075, rgb(0xd8443a))] {
+                for s in [-1.0, 1.0] {
+                    line(b, v2(s * 0.74, -0.06), v2(s * 0.94, -0.12), width, color);
+                    ring(b, s * 0.37, 0.37, width, color);
+                }
+            }
+            for (grow, color) in [(0.045, ink), (0.0, rgb(0xf1e9d6))] {
+                let tape = inset(&rect_points(c - v2(0.0, 0.02), v2(0.09, 0.12)), -grow);
+                b.poly(&body.all(&tape), color);
             }
         }
         9 => {
-            ring(b, 0.32, 0.36, ink);
-            ring(b, 0.32, 0.34, rgb(0xffcf3f));
+            let gold = rgb(0xffcf3f);
             let chain = [v2(0.62, 0.16), v2(0.74, 0.4), v2(0.64, 0.62)];
-            b.polyline(&body.all(&chain.map(|p| c + p)), 0.045 * r, rgb(0xffcf3f));
+            for (width, color) in [(0.16, ink), (0.075, gold)] {
+                ring(b, 0.33, 0.37, width, color);
+                b.polyline(&body.all(&chain.map(|p| c + p)), (width - 0.03) * r, color);
+            }
         }
         15 => {
-            // eye patch
+            // an eye patch, stitched on by its owner
             let patch =
-                [v2(0.06, -0.26), v2(0.6, -0.26), v2(0.56, 0.12), v2(0.32, 0.27), v2(0.1, 0.12)];
-            b.line(body.p(c + v2(-0.72, -0.44)), body.p(c + v2(0.86, -0.02)), 0.08 * r, ink);
-            b.poly(&rounded(&body.all(&patch.map(|p| c + p)), 0.1 * r), ink);
+                [v2(0.02, -0.3), v2(0.66, -0.34), v2(0.68, 0.1), v2(0.38, 0.34), v2(0.06, 0.16)];
+            line(b, v2(-0.78, -0.5), v2(0.92, -0.12), 0.09, ink);
+            b.poly(&rounded(&body.all(&patch.map(|p| c + p)), 0.12 * r), ink);
+            for s in [-1.0, 1.0] {
+                line(b, v2(0.36 - 0.1, -0.1 * s), v2(0.36 + 0.1, 0.1 * s), 0.06, rgb(0xc4bba6));
+            }
         }
         _ => {}
     }

@@ -5,7 +5,7 @@ use super::brush::*;
 use super::bullets::kind_color;
 use super::faces::{self, Mood};
 use super::flair::{self, Motion};
-use super::hats::{self, Craft};
+use super::hats::{self, Worn};
 use super::theme::*;
 use crate::fx::particles::{Kind, Particle, Particles, Rng};
 use crate::style::colors;
@@ -420,7 +420,8 @@ impl Blob {
 
         shadow.oval(&body, v2(0.3, 0.42), one, super::terrain::shade());
 
-        self.paint_sticker(b, &base, &body, color);
+        let hat = self.hat(&base, q, motion.hat);
+        self.paint_sticker(b, &base, &body, color, &hat);
         if has(StatusFlags::SLOWED) {
             for i in 0..5 {
                 let a = 0.3 + i as f32 * TAU / 5.0;
@@ -432,9 +433,7 @@ impl Blob {
 
         // The face stays upright, unlike the hat.
         self.paint_face(b, &body.rotate(-tilt));
-        let hat = b.points.len();
-        self.paint_hat(b, &base, q, line, motion.hat);
-        b.wear(hat);
+        hat.paint(b);
         if self.armed {
             self.paint_gun(b, line);
         }
@@ -491,7 +490,7 @@ impl Blob {
 
     /// A die-cut vinyl sticker of something sprayed on a wall: ink, a rim of paper, and paint that
     /// ran. `base` is upright and in pixels, `body` maps the unit circle.
-    fn paint_sticker(&self, b: &mut Brush, base: &Xf, body: &Xf, color: Color) {
+    fn paint_sticker(&self, b: &mut Brush, base: &Xf, body: &Xf, color: Color, hat: &Worn) {
         let zero = v2(0.0, 0.0);
         let r = self.radius;
         // The drips hang straight down whatever the body does.
@@ -508,6 +507,10 @@ impl Blob {
             (0.185, rgb(colors::PAPER_WHITE)),
             (0.045, darker(color, 0.62)),
         ] {
+            // One cut around both.
+            if grow > 0.1 {
+                hat.hull(b, grow + 0.02, c);
+            }
             b.oval(body, zero, v2(1.0 + grow, 1.0 + grow), c);
             for &(a, z, w) in &drips {
                 b.line(a, z, (w + grow) * 2.0 * r, c);
@@ -527,7 +530,7 @@ impl Blob {
         b.oval(body, v2(-0.06, -0.1), v2(0.83, 0.81), color);
         // What is painted on it rolls with it.
         let painted = body.rotate(self.rot);
-        flair::paint_pattern(b, &painted, r, self.look.pattern, color, self.seed, self.age);
+        flair::paint_pattern(b, &painted, r, self.look.pattern, color, self.age);
         self.paint_dots(b, body, darker(color, 0.55));
         // Speckle from the can, and scuffs.
         for i in 0..14 {
@@ -580,13 +583,13 @@ impl Blob {
     }
 
     /// `off`: how far it has been thrown, in radii.
-    fn paint_hat(&self, b: &mut Brush, base: &Xf, squash: f32, line: Color, off: f32) {
+    fn hat(&self, base: &Xf, squash: f32, off: f32) -> Worn {
         let r = self.radius;
         let hop = (-squash * 0.3).max(0.0) + (self.vel.y / 6000.0).clamp(0.0, 0.18) + off;
         // Local units: blob radii; the hat sits on the origin.
         let xf = base.shift(v2(0.0, -r * (0.8 + hop))).rotate(off * 2.0 - self.hat_lean);
-        let mut craft = Craft { b, xf: xf.scale(r, r), r, line, t: self.age };
-        hats::paint(&mut craft, self.look.hat, self.hat_lean, self.vel.length());
+        let speed = self.vel.length();
+        hats::wear(self.look.hat, xf.scale(r, r), r, self.hat_lean, speed, self.age)
     }
 
     fn paint_gun(&self, b: &mut Brush, line: Color) {
@@ -624,7 +627,19 @@ impl Blob {
         for (pts, color) in &parts {
             b.poly(&xf.all(pts), *color);
         }
-        b.poly(&xf.all(&bar(-1.0, 16.0, -h * 0.5 - 1.5, 1.6)), lighter(g.accent, 0.6));
+        // Its shaded side, a scratch, and tape where it came apart.
+        let low = rounded(&bar(-4.0, 19.0, -1.5 + h * 0.62, h * 0.38), 2.0);
+        b.poly(&xf.all(&low), darker(g.accent, 0.3));
+        b.line(xf.p(v2(11.0, -h * 0.3)), xf.p(v2(15.0, h * 0.25)), 1.3, darker(g.accent, 0.55));
+        b.poly(&xf.all(&bar(-2.0, 9.0, -h * 0.5 - 1.5, 1.6)), lighter(g.accent, 0.6));
+        let wrap = [v2(20.5, -4.4), v2(24.5, -4.4), v2(25.5, 1.4), v2(21.5, 1.4)];
+        b.poly(&xf.all(&wrap), rgb(colors::PAPER));
+        // How it looks at whoever is in front of it.
+        for (barrel, _) in parts.iter().filter(|p| p.1 == dark) {
+            let x = barrel[1].x;
+            let (top, foot) = (barrel[1].y + 1.4, barrel[2].y - 1.4);
+            b.line(xf.p(v2(x - 2.0, top)), xf.p(v2(x - 2.0, foot)), 1.8, line);
+        }
         // hand
         let hand = xf.p(v2(3.0, 7.0));
         b.circle(hand, 8.0, line);
