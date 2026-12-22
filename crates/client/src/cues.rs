@@ -1,8 +1,9 @@
-//! Which sounds, announcements and music go with what happens in the game.
+//! Which sounds, announcements and music go with what happens in the game. Stings that belong to
+//! something the interface shows (cards, banners, people coming and going) are played there.
 
 use crate::audio::{Audio, Music};
 use crate::view::{Frame, View};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use tumblefire_core::protocol::*;
 use tumblefire_core::stats::Stats;
 use tumblefire_core::{TICK_RATE, Vec2};
@@ -32,7 +33,6 @@ pub struct Cues {
     not_before: BTreeMap<(&'static str, PlayerId), f64>,
     status: BTreeMap<PlayerId, StatusFlags>,
     pulse_waiting: bool,
-    humans: BTreeSet<PlayerId>,
     /// Where an explosive barrel has just burst.
     barrel: Option<(Vec2, f64)>,
     /// A line for later: when, which, how important.
@@ -122,7 +122,6 @@ impl Cues {
         });
         let lava = view.map.def.hazards.iter().any(|h| h.kind == HazardKind::Lava);
         audio.set_ambience(true, lava);
-        self.humans = view.roster.values().filter(|r| !r.bot).map(|r| r.id).collect();
     }
 
     /// Things that are states rather than events.
@@ -341,13 +340,8 @@ impl Cues {
 
             // ---- people
             GameEvent::PlayerJoined(r) if !r.bot => {
-                audio.play("player_join", None);
                 audio.say("vo_new_challenger", CHATTER);
             }
-            GameEvent::PlayerLeft { id } if self.humans.contains(id) => {
-                audio.play("player_leave", None);
-            }
-
             // ---- match
             GameEvent::PhaseChanged(p) => match p.phase {
                 Phase::Countdown => {
@@ -367,9 +361,7 @@ impl Cues {
                 }
                 _ => {}
             },
-            GameEvent::RoundEnded { winner, .. } => {
-                let won = *winner == Some(view.you);
-                audio.play(if won { "round_win" } else { "round_lose" }, None);
+            GameEvent::RoundEnded { .. } => {
                 if let Some(k) = &mut self.knockouts {
                     k.last = true;
                 }
@@ -382,7 +374,6 @@ impl Cues {
                 audio.play_with("explosion_big", None, 0.7, 0.6);
             }
             GameEvent::MatchEnded { .. } => {
-                // The victory track opens with a fanfare of its own.
                 self.later = Some((self.time + 0.9, "vo_winner", URGENT));
             }
 

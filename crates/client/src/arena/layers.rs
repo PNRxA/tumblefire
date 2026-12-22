@@ -4,7 +4,7 @@ use super::brush::{Brush, fade, rgb};
 use super::theme::INK;
 use godot::builtin::{Color, Rid, Vector2};
 use godot::classes::canvas_item_material::BlendMode;
-use godot::classes::{CanvasItemMaterial, Font, FontVariation, RenderingServer, ThemeDb};
+use godot::classes::{CanvasItemMaterial, Font, RenderingServer, ThemeDb};
 use godot::prelude::*;
 
 /// One mesh on its own canvas item, below everything created after it.
@@ -79,19 +79,10 @@ impl Text {
     const SIZE: f32 = 40.0;
 
     pub fn new() -> Self {
-        // Thicken the engine's default font; it is all there is without shipping one.
-        let font = ThemeDb::singleton().get_fallback_font().map(|base| {
-            let mut bold = FontVariation::new_gd();
-            bold.set_base_font(&base);
-            bold.set_variation_embolden(0.9);
-            bold.upcast()
-        });
+        let font = try_load("res://assets/fonts/LilitaOne-Regular.ttf").ok();
+        let font = font.or_else(|| ThemeDb::singleton().get_fallback_font());
         Self { font, labels: vec![] }
     }
-    pub fn set_font(&mut self, font: Gd<Font>) {
-        self.font = Some(font);
-    }
-
     /// Outlined text, centred horizontally on `pos`, which is on the baseline.
     pub fn label(&mut self, text: &str, pos: Vector2, scale: f32, color: Color) {
         self.labels.push(Label { text: text.into(), pos, scale, color });

@@ -32,7 +32,6 @@ use crate::view::{Frame, View};
 use blob::{Blob, Look};
 use brush::{Brush, PIXELS_PER_METRE, px, v2};
 use bullets::Bullets;
-use godot::classes::Font;
 use godot::prelude::*;
 use layers::{Layer, Text};
 use props::Props;
@@ -60,7 +59,6 @@ pub fn to_world(map: &MapDef, screen: Vector2) -> Vec2 {
     Vec2 { x: p.x, y: p.y }
 }
 /// The opposite of [`to_world`], ignoring camera shake.
-#[allow(dead_code)] // for overlays
 pub fn to_screen(map: &MapDef, world: Vec2) -> Vector2 {
     px(world) * fit(px(map.half_size)) + SCREEN * 0.5
 }
@@ -172,16 +170,9 @@ impl Arena {
         self.blobs.clear();
     }
     /// Strength of camera shake and zoom punches, 0..=1.
-    #[allow(dead_code)] // for the settings screen
     pub fn set_shake(&mut self, scale: f32) {
         self.shake.scale = scale.clamp(0.0, 1.0);
     }
-    /// Font of names and numbers.
-    #[allow(dead_code)] // for whoever ships one
-    pub fn set_font(&mut self, font: Gd<Font>) {
-        self.text.set_font(font);
-    }
-
     /// Shows one frame. `events` are what [`View::advance`] just returned; `local_aim` is the
     /// point in the world under the local player's cursor, which their gun follows without delay.
     pub fn update(

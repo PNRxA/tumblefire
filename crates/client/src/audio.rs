@@ -26,7 +26,6 @@ const DUCKED: f32 = 0.55;
 const STALE_SECONDS: f64 = 1.4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // all of them are settings
 pub enum Bus {
     Master,
     Music,
@@ -49,7 +48,7 @@ impl Bus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // `None` and `Menu` are for the menus
+#[allow(dead_code)] // `None` is for silence on demand
 pub enum Music {
     None,
     Menu,
@@ -149,7 +148,6 @@ impl Audio {
     }
 
     /// Plays a user interface sound by manifest id.
-    #[allow(dead_code)] // for the menus
     pub fn play_ui(&mut self, id: &str) {
         self.play(id, None);
     }
@@ -262,7 +260,6 @@ impl Audio {
     }
 
     /// `linear` is 0..=1.
-    #[allow(dead_code)] // for the settings screen
     pub fn set_volume(&mut self, bus: Bus, linear: f32) {
         let mut server = AudioServer::singleton();
         let index = server.get_bus_index(bus.name());

@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use tumblefire_core::protocol::*;
 
+/// The interface shows the players along the top of the screen; keep labels out from under it.
+const HUD_HEIGHT: f32 = 82.0;
+
 struct Number {
     pos: Vector2,
     vel: Vector2,
@@ -205,7 +208,7 @@ pub fn paint_status(
     let headroom = if blob.look.hat == 0 { 0.0 } else { 16.0 };
     let mut bar = pos - v2(0.0, r + 24.0 + headroom);
     // Below the blob when there is no room above, but not for one that is out of sight anyway.
-    if bar.y < top + 40.0 && pos.y > top {
+    if bar.y < top + HUD_HEIGHT + 22.0 && pos.y > top {
         bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
     }
     let w = if you { 40.0 } else { 33.0 };
@@ -235,7 +238,7 @@ pub fn paint_status(
         let fresh = (1.0 - (blob.since_spawn - 1.6).max(0.0)).clamp(0.0, 1.0);
         let y = name_at.y - 24.0 - (time * 5.0).sin().abs() * (4.0 + 10.0 * fresh);
         let k = 1.0 + 0.9 * fresh;
-        let y = y.max(top + 18.0);
+        let y = y.max(top + HUD_HEIGHT + 14.0);
         let arrow = |grow: f32| {
             [v2(-10.0 - grow, -9.0 - grow), v2(10.0 + grow, -9.0 - grow), v2(0.0, 6.0 + grow * 1.5)]
                 .map(|p| v2(pos.x, y - 8.0 * fresh) + p * k)
@@ -298,8 +301,10 @@ pub fn paint_status(
 /// Points at blobs that are outside the visible area.
 pub fn paint_offscreen(blob: &Blob, half: Vector2, b: &mut Brush) {
     let (p, r) = (blob.pos, blob.radius);
-    let edge =
-        v2(p.x.clamp(-half.x + 46.0, half.x - 46.0), p.y.clamp(-half.y + 46.0, half.y - 46.0));
+    let edge = v2(
+        p.x.clamp(-half.x + 46.0, half.x - 46.0),
+        p.y.clamp(-half.y + HUD_HEIGHT + 46.0, half.y - 46.0),
+    );
     let away = v2((p.x.abs() - half.x - r * 0.3).max(0.0), (p.y.abs() - half.y - r * 0.3).max(0.0));
     if away.length() < 1.0 {
         return;

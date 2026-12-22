@@ -1,40 +1,58 @@
 use super::{Backend, NetEvent};
 use std::error::Error;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tumblefire_core::protocol::*;
-use tungstenite::{Message, WebSocket, http::Uri};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Connector, HandshakeError, Message, WebSocket, http::Uri};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the thread waits for incoming data before looking at outgoing data again; the upper
 /// bound on added input latency.
 const READ_SLICE: Duration = Duration::from_millis(2);
+/// Snapshots arrive all the time, so this much silence means the connection is gone.
+const SILENCE_LIMIT: Duration = Duration::from_secs(8);
+const PING_INTERVAL: Duration = Duration::from_secs(1);
+const DEFAULT_PORT: u16 = 7777;
 
-/// A connection to a dedicated server, serviced by a background thread.
+/// A connection to a dedicated server, serviced by a background thread. Nothing here blocks the
+/// caller, not even dropping it.
 pub struct Remote {
     outgoing: Option<Sender<ClientMsg>>,
     incoming: Receiver<NetEvent>,
     thread: Option<JoinHandle<()>>,
-    connected: bool,
 }
 
 impl Remote {
-    /// Starts connecting to a `ws://host[:port]` URL. Failures surface as [`NetEvent::Closed`].
+    /// Starts connecting to a `ws://host[:port]` or `wss://host[:port]` URL. Failures surface as
+    /// [`NetEvent::Closed`].
     pub fn connect(url: String, hello: Hello) -> Self {
+        Self::connect_with(url, hello, tls_config(bundled_roots()))
+    }
+
+    fn connect_with(url: String, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Self {
         let (outgoing, from_game) = channel();
         let (to_game, incoming) = channel();
         let thread = thread::spawn(move || {
-            let result = open(&url, hello).and_then(|ws| pump(ws, &from_game, &to_game));
+            let result = open(&url, hello, tls).and_then(|ws| pump(ws, &from_game, &to_game));
             let reason = match result {
-                Ok(()) => "connection closed".to_string(),
+                Ok(()) => "the server closed the connection".to_string(),
                 Err(e) => e.to_string(),
             };
             let _ = to_game.send(NetEvent::Closed(reason));
         });
-        Self { outgoing: Some(outgoing), incoming, thread: Some(thread), connected: false }
+        Self { outgoing: Some(outgoing), incoming, thread: Some(thread) }
+    }
+
+    /// The thread sends what is queued, then notices that nobody is listening, and ends.
+    fn hang_up(&mut self) {
+        if let Some(outgoing) = self.outgoing.take() {
+            let _ = outgoing.send(ClientMsg::Leave);
+        }
     }
 }
 
@@ -47,51 +65,102 @@ impl Backend for Remote {
     }
 
     fn poll(&mut self, _dt: f64) -> Vec<NetEvent> {
-        let events: Vec<NetEvent> = self.incoming.try_iter().collect();
-        self.connected |= !events.is_empty();
-        events
+        self.incoming.try_iter().collect()
+    }
+
+    fn shut_down(&mut self) {
+        self.hang_up();
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        self.send(ClientMsg::Leave);
-        self.outgoing = None;
-        // Let the goodbye out, but do not wait for a connection attempt.
-        if let Some(thread) = self.thread.take().filter(|_| self.connected) {
-            let _ = thread.join();
-        }
+        self.hang_up();
     }
 }
 
-type Socket = WebSocket<TcpStream>;
+type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
-fn open(url: &str, hello: Hello) -> Result<Socket, Box<dyn Error>> {
-    let uri: Uri = url.parse()?;
-    if uri.scheme_str() != Some("ws") {
-        // wss would need one of tungstenite's TLS features and a TLS stream here.
-        return Err("only ws:// addresses are supported".into());
+fn bundled_roots() -> rustls::RootCertStore {
+    webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect()
+}
+
+/// Named explicitly, so that no process-wide default needs installing. The alternative, aws-lc,
+/// would add post-quantum key exchange but is much harder to cross-compile.
+#[allow(deprecated)]
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn tls_config(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
+    let provider = Arc::new(crypto_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+fn open(url: &str, hello: Hello, tls: Arc<rustls::ClientConfig>) -> Result<Socket, Box<dyn Error>> {
+    let bad = || format!("\"{url}\" is not a server address. It should look like ws://host:7777");
+    let uri: Uri = url.parse().map_err(|_| bad())?;
+    let default_port = match uri.scheme_str() {
+        Some("ws") => DEFAULT_PORT,
+        Some("wss") => 443,
+        _ => return Err(bad().into()),
+    };
+    let host = uri.host().filter(|h| !h.is_empty()).ok_or_else(bad)?.trim_matches(['[', ']']);
+    let port = uri.port_u16().unwrap_or(default_port);
+    let addrs = (host, port).to_socket_addrs().map_err(|_| format!("cannot find {host}"))?;
+
+    let mut error = format!("cannot find {host}");
+    let mut stream = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => error = format!("cannot reach {host}:{port} ({})", plain(&e)),
+        }
     }
-    let host = uri.host().ok_or("address has no host")?.trim_matches(['[', ']']);
-    let port = uri.port_u16().unwrap_or(7777);
-    let mut last_error = None;
-    let stream = (host, port)
-        .to_socket_addrs()?
-        .find_map(|addr| {
-            TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-                .map_err(|e| last_error = Some(e))
-                .ok()
-        })
-        .ok_or_else(|| match last_error {
-            Some(e) => format!("cannot reach {host}:{port}: {e}"),
-            None => format!("cannot resolve {host}"),
-        })?;
+    let stream = stream.ok_or(error)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-    let (mut ws, _) = tungstenite::client(uri, stream).map_err(|e| e.to_string())?;
+
+    let connector = Some(Connector::Rustls(tls));
+    let result = tungstenite::client_tls_with_config(uri.clone(), stream, None, connector);
+    let (mut ws, _) = result.map_err(|e| match e {
+        HandshakeError::Interrupted(_) => format!("{host}:{port} did not answer in time"),
+        HandshakeError::Failure(tungstenite::Error::Tls(e)) => {
+            format!("no secure connection to {host} ({e})")
+        }
+        // What rustls has to say comes wrapped like this.
+        HandshakeError::Failure(tungstenite::Error::Io(e))
+            if e.kind() == ErrorKind::InvalidData =>
+        {
+            format!("no secure connection to {host} ({e})")
+        }
+        HandshakeError::Failure(tungstenite::Error::Io(e)) => {
+            format!("{host}:{port} did not answer ({})", plain(&e))
+        }
+        HandshakeError::Failure(_) => {
+            format!("whatever runs at {host}:{port} is not a Tumblefire server")
+        }
+    })?;
     ws.send(Message::Binary(encode(&ClientMsg::Hello(hello)).into()))?;
-    ws.get_ref().set_read_timeout(Some(READ_SLICE))?;
+    let tcp = match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s,
+        MaybeTlsStream::Rustls(s) => s.get_ref(),
+        _ => unreachable!("no other TLS library is enabled"),
+    };
+    tcp.set_read_timeout(Some(READ_SLICE))?;
     Ok(ws)
 }
 
@@ -100,10 +169,23 @@ fn pump(
     from_game: &Receiver<ClientMsg>,
     to_game: &Sender<NetEvent>,
 ) -> Result<(), Box<dyn Error>> {
+    // Pinging happens here rather than in the game, whose frame rate would distort the result.
+    let start = Instant::now();
+    let millis = || start.elapsed().as_secs_f32() * 1000.0;
+    let mut next_ping = start;
+    let mut last_heard = start;
     loop {
+        if Instant::now() >= next_ping {
+            next_ping = Instant::now() + PING_INTERVAL;
+            let ping = ClientMsg::Ping { time: millis() as u32 };
+            ws.write(Message::Binary(encode(&ping).into())).map_err(describe)?;
+        }
         loop {
             match from_game.try_recv() {
-                Ok(msg) => ws.write(Message::Binary(encode(&msg).into()))?,
+                Ok(msg) => {
+                    let data = Message::Binary(encode(&msg).into());
+                    ws.write(data).map_err(describe)?;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     // The game let go of us.
@@ -113,16 +195,169 @@ fn pump(
                 }
             }
         }
-        ws.flush()?;
+        ws.flush().map_err(describe)?;
         match ws.read() {
-            Ok(Message::Binary(bytes)) => {
-                let _ = to_game.send(NetEvent::Message(decode(&bytes)?));
+            Ok(message) => {
+                last_heard = Instant::now();
+                if let Message::Binary(bytes) = message {
+                    let msg = decode(&bytes)
+                        .map_err(|_| "the server sent something this version cannot read")?;
+                    let event = match msg {
+                        ServerMsg::Pong { time, .. } => {
+                            NetEvent::Latency((millis() - time as f32).max(0.0))
+                        }
+                        msg => NetEvent::Message(msg),
+                    };
+                    let _ = to_game.send(event);
+                }
             }
-            Ok(_) => {}
             Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                if last_heard.elapsed() > SILENCE_LIMIT {
+                    return Err("the server stopped responding".into());
+                }
+            }
             Err(tungstenite::Error::ConnectionClosed) => return Ok(()),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(describe(e).into()),
         }
+    }
+}
+
+/// For errors after the connection was up.
+fn describe(e: tungstenite::Error) -> String {
+    use tungstenite::error::ProtocolError;
+    match e {
+        tungstenite::Error::Io(e) => format!("connection lost ({})", plain(&e)),
+        tungstenite::Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            "the connection to the server was lost".into()
+        }
+        e => format!("connection lost: {e}"),
+    }
+}
+
+/// Without the "(os error 111)".
+fn plain(e: &io::Error) -> String {
+    match e.kind() {
+        ErrorKind::ConnectionRefused => "nothing is listening there".into(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
+            "the other side hung up".into()
+        }
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => "timed out".into(),
+        ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => "no route to it".into(),
+        ErrorKind::UnexpectedEof => "the other side hung up".into(),
+        _ => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn hello() -> Hello {
+        Hello {
+            version: PROTOCOL_VERSION,
+            name: "Ada".into(),
+            look: PlayerLook::default(),
+            room: RoomSelector::Quick,
+        }
+    }
+
+    fn wait(remote: &mut Remote) -> NetEvent {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(e) = remote.incoming.try_recv() {
+                return e;
+            }
+            assert!(Instant::now() < deadline, "nothing happened");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn failure(url: &str) -> String {
+        match wait(&mut Remote::connect(url.into(), hello())) {
+            NetEvent::Closed(reason) => reason,
+            NetEvent::Latency(_) => panic!("connected"),
+            NetEvent::Message(m) => panic!("{m:?}"),
+        }
+    }
+
+    /// Accepts one connection, answers `Hello` with an error carrying the version, then a ping,
+    /// and expects a goodbye.
+    fn serve(stream: impl io::Read + io::Write) {
+        let mut ws = tungstenite::accept(stream).map_err(|_| "handshake").unwrap();
+        let hello = ws.read().unwrap().into_data();
+        let version = peek_hello_version(&hello).unwrap();
+        let answer = ServerMsg::Error { code: ErrorCode::BadRequest, message: version.to_string() };
+        ws.send(Message::Binary(encode(&answer).into())).unwrap();
+        let ping = decode::<ClientMsg>(&ws.read().unwrap().into_data()).unwrap();
+        let ClientMsg::Ping { time } = ping else { panic!("{ping:?}") };
+        let pong = ServerMsg::Pong { time, tick: 7 };
+        ws.send(Message::Binary(encode(&pong).into())).unwrap();
+        assert_eq!(decode::<ClientMsg>(&ws.read().unwrap().into_data()), Ok(ClientMsg::Leave));
+    }
+
+    #[test]
+    fn failures_read_well() {
+        assert!(failure("example.com").contains("not a server address"));
+        assert!(failure("http://a").contains("not a server address"));
+        assert!(failure("ws://nowhere.invalid").contains("cannot find nowhere.invalid"));
+        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let refused = failure(&format!("ws://127.0.0.1:{free}"));
+        assert!(refused.contains("nothing is listening there"), "{refused}");
+    }
+
+    #[test]
+    fn talks_and_says_goodbye() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || serve(listener.accept().unwrap().0));
+        let mut remote = Remote::connect(url, hello());
+        assert!(matches!(
+            wait(&mut remote),
+            NetEvent::Message(ServerMsg::Error { message, .. })
+                if message == PROTOCOL_VERSION.to_string()
+        ));
+        assert!(matches!(wait(&mut remote), NetEvent::Latency(ms) if ms < 1000.0));
+        drop(remote);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn talks_over_tls_and_checks_certificates() {
+        let issued = rcgen::generate_simple_self_signed(["localhost".to_string()]).unwrap();
+        let cert = issued.cert.der().clone();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+        let provider = Arc::new(crypto_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.into())
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("wss://localhost:{}", listener.local_addr().unwrap().port());
+        let server = thread::spawn(move || {
+            let accept = || {
+                let tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                rustls::StreamOwned::new(tls, listener.accept().unwrap().0)
+            };
+            // The first client does not trust us.
+            assert!(tungstenite::accept(accept()).is_err());
+            serve(accept());
+        });
+
+        let reason = failure(&url);
+        assert!(reason.contains("no secure connection"), "{reason}");
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let mut remote = Remote::connect_with(url, hello(), tls_config(roots));
+        assert!(matches!(wait(&mut remote), NetEvent::Message(ServerMsg::Error { .. })));
+        assert!(matches!(wait(&mut remote), NetEvent::Latency(_)));
+        drop(remote);
+        server.join().unwrap();
     }
 }
