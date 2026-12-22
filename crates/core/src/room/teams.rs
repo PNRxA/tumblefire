@@ -252,7 +252,9 @@ impl Room {
     }
 
     pub(super) fn host_adds_bot(&mut self, host: PlayerId, level: BotLevel, team: Option<u8>) {
-        if self.setup.teams > 0 && team.is_some_and(|t| t >= self.setup.teams) {
+        // The teams may only be on their way, if the host has just changed that.
+        let teams = self.settings.teams;
+        if teams > 0 && team.is_some_and(|t| t >= teams) {
             return self.refuse(host, "there is no such team");
         }
         if self.fighters().count() >= self.settings.max_players as usize
@@ -260,7 +262,7 @@ impl Room {
         {
             return self.refuse(host, "the room is full");
         }
-        let team = team.filter(|_| self.setup.teams > 0);
+        let team = team.filter(|_| teams > 0);
         let id = self.add_bot(level, team, true);
         self.place_newcomer(id, true);
         self.balance_bots(false);
