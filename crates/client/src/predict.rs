@@ -447,6 +447,19 @@ impl Predictor {
             return;
         }
 
+        // Already known to be dead, but shown alive for a moment longer: wait for the end here
+        // rather than slide back to where the past has the blob.
+        let me = self.me;
+        let dead = |s: &Snapshot| s.players.iter().any(|p| p.id == me && !p.alive());
+        if self.predicted
+            && self.newest.as_ref().is_some_and(dead)
+            && let Some(place) = shown
+        {
+            (p.pos, p.rot) = place;
+            self.shown = shown;
+            return;
+        }
+
         let trust = match self.trusted {
             _ if !self.enabled => false,
             true => self.strain < STRAIN_LIMIT,

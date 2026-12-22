@@ -12,6 +12,7 @@ use tumblefire_core::cards::CARDS;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig, Timing};
+use tumblefire_core::stats::Stats;
 use tumblefire_core::{DT, Vec2, maps};
 
 /// What a scripted player does on a tick.
@@ -52,7 +53,21 @@ struct World {
     truth: BTreeMap<Tick, (Option<Vec2>, u32)>,
     /// When somebody else interfered: hits, blasts, pulses.
     knocks: Vec<Tick>,
+    /// What the player's blob did.
+    deeds: Vec<GameEvent>,
     bytes: usize,
+}
+
+/// Things that follow from the player's own input.
+fn is_deed(event: &GameEvent, me: PlayerId) -> bool {
+    match *event {
+        GameEvent::ShotFired { id, .. }
+        | GameEvent::Jumped { id, .. }
+        | GameEvent::PulseUsed { id, .. }
+        | GameEvent::DryFire { id }
+        | GameEvent::ReloadStarted { id, .. } => id == me,
+        _ => false,
+    }
 }
 
 struct Server(Rc<RefCell<World>>);
@@ -88,6 +103,9 @@ impl Backend for Server {
             if w.room.last_events().iter().any(knocked) {
                 w.knocks.push(tick);
             }
+            let me = w.me;
+            let deeds = w.room.last_events().iter().filter(|e| is_deed(e, me));
+            w.deeds.extend(deeds.cloned());
             out.extend(w.room.drain_outbox(w.me));
             if tick.is_multiple_of(w.every) {
                 out.push(ServerMsg::Snapshot(snapshot));
@@ -107,6 +125,8 @@ struct Case {
     other: Option<Script>,
     bots: u8,
     cards: Vec<&'static str>,
+    /// Those of the other player.
+    their_cards: Vec<&'static str>,
     seconds: f64,
 }
 
@@ -131,6 +151,8 @@ struct Played {
     shown: Vec<Option<Shown>>,
     truth: BTreeMap<Tick, (Option<Vec2>, u32)>,
     knocks: Vec<Tick>,
+    /// What the player's blob did, as shown and in truth.
+    deeds: [Vec<GameEvent>; 2],
     /// Ticks for which the consequences of a knock are unknown or being smoothed over.
     shock: f64,
     dt: f64,
@@ -162,9 +184,11 @@ fn play(case: &Case, link: Link) -> Played {
     let me = room.join("Me", PlayerLook::default()).unwrap();
     let other =
         case.other.map(|script| (room.join("Other", PlayerLook::default()).unwrap(), script));
-    for name in &case.cards {
+    let mine = case.cards.iter().map(|name| (me, name));
+    let theirs = other.iter().flat_map(|o| case.their_cards.iter().map(|name| (o.0, name)));
+    for (id, name) in mine.chain(theirs) {
         let card = CARDS.iter().find(|c| c.name == *name).expect("card name").id;
-        room.grant_card(me, card, false);
+        room.grant_card(id, card, false);
     }
     let world = Rc::new(RefCell::new(World {
         room,
@@ -174,6 +198,7 @@ fn play(case: &Case, link: Link) -> Played {
         every: link.every,
         truth: BTreeMap::new(),
         knocks: vec![],
+        deeds: vec![],
         bytes: 0,
     }));
     let net = Laggy::new(Box::new(Server(world.clone())), link.lag);
@@ -187,6 +212,7 @@ fn play(case: &Case, link: Link) -> Played {
     let mut seq = 0;
     let mut micros = 0.0;
     let mut behind = vec![];
+    let mut deeds = vec![];
     for _ in 0..(case.seconds * link.fps) as u32 {
         physics += dt;
         while physics >= DT as f64 {
@@ -201,7 +227,7 @@ fn play(case: &Case, link: Link) -> Played {
             }
         }
         session.poll(dt);
-        session.advance(dt);
+        deeds.extend(session.advance(dt).into_iter().filter(|e| is_deed(e, me)));
         let mine = session.frame.players.iter().find(|p| p.state.id == me && p.state.alive());
         shown.push(mine.map(|p| {
             Shown {
@@ -229,6 +255,7 @@ fn play(case: &Case, link: Link) -> Played {
         shown,
         truth: std::mem::take(&mut w.truth),
         knocks: std::mem::take(&mut w.knocks),
+        deeds: [deeds, std::mem::take(&mut w.deeds)],
         shock: (2.0 * link.lag.one_way + 2.0 * link.lag.jitter + 200.0) * 0.06,
         dt,
         bytes_per_second: w.bytes as f64 / case.seconds,
@@ -348,6 +375,7 @@ fn case(name: &str, map: MapDef, script: Script) -> Case {
         other: None,
         bots: 0,
         cards: vec![],
+        their_cards: vec![],
         seconds: 14.0,
     }
 }
@@ -444,6 +472,7 @@ fn matches() -> Vec<Case> {
         other: None,
         bots: 4,
         cards: vec![],
+        their_cards: vec![],
         seconds: 40.0,
     };
     maps::all().into_iter().map(bots).collect()
@@ -491,14 +520,15 @@ fn taps() -> [Case; 2] {
 
 /// Bullets that were not where one could have flown from in the previous frame, neither from the
 /// blob nor from the place of another one: how many, of how many shown.
-fn bullet_jumps(played: &Played) -> (usize, usize) {
+fn bullet_jumps(played: &Played, speed: f32) -> (usize, usize) {
+    let step = 0.3 + speed * played.dt as f32;
     let (mut jumps, mut all) = (0, 0);
     for pair in played.shown.windows(2) {
         let [Some(a), Some(b)] = pair else { continue };
         for at in &b.bullets {
             all += 1;
-            let near = |from: &Vec2| from.distance(*at) < 0.8;
-            jumps += !(a.bullets.iter().any(near) || a.pos.distance(*at) < 1.6) as usize;
+            let near = |from: &Vec2| from.distance(*at) < step;
+            jumps += !(a.bullets.iter().any(near) || a.pos.distance(*at) < step + 0.8) as usize;
         }
     }
     (jumps, all)
@@ -559,6 +589,27 @@ fn wobbly_things_are_predicted_well() {
     }
 }
 
+/// Falling out of the arena ends beyond its edge, not with a slide back.
+#[test]
+fn ring_outs_do_not_slide_back() {
+    let mut map = flat();
+    map.statics = vec![StaticDef::block(0.0, 7.0, 20.0, 2.0)];
+    let mut case = case("ring out", map, |_| roll(1.0));
+    case.seconds = 9.0;
+    let played = play(&case, link("80,20"));
+    let mut falls = 0;
+    for pair in played.shown.windows(2) {
+        match pair {
+            [Some(a), Some(b)] if a.pos.y > 8.0 && b.pos.y > -4.0 => {
+                assert!(b.pos.y > a.pos.y - 0.05, "{:?} to {:?}", a.pos, b.pos);
+            }
+            [Some(a), None] => falls += (a.pos.y > 9.0) as u32,
+            _ => {}
+        }
+    }
+    assert!(falls >= 2, "{falls}");
+}
+
 #[test]
 fn knocks_are_absorbed() {
     let played = play(&situation("being shot"), link("80,20"));
@@ -614,8 +665,121 @@ fn bullets_leave_at_once_and_fly_on() {
     let frames =
         played.shown[second..].iter().position(|s| !s.as_ref().unwrap().bullets.is_empty());
     assert!(frames.unwrap() <= 1, "{frames:?}");
-    let (jumps, all) = bullet_jumps(&played);
+    let (jumps, all) = bullet_jumps(&played, 31.0);
     assert!(all > 500 && jumps * 200 < all, "{jumps} of {all}");
+}
+
+/// Everything there is to do for twelve seconds, then nothing.
+fn busy(t: Tick) -> Move {
+    if t >= 720 {
+        return roll(0.0);
+    }
+    roll(swing(t, 55))
+        .press(Buttons::JUMP, t % 41 < 16)
+        .press(Buttons::DOWN, t % 97 > 80)
+        .press(Buttons::PULSE, t % 53 == 0)
+        .press(Buttons::FIRE, t % 100 < 80 && (t / 200 % 2 == 0 || t % 9 < 2))
+        .aim(vec2(12.0 * swing(t, 170), if t % 340 < 200 { 4.0 } else { -3.0 }))
+}
+
+/// What is wrong with how a case looks, if anything: the blob moves as predicted (knocks aside),
+/// everything it does happens once, and none of its bullets jumps around or stays behind.
+fn trouble(case: &Case, link: Link) -> Vec<String> {
+    let mut out = vec![];
+    let played = play(case, link);
+    let Feel { calm, .. } = played.feel();
+    if calm[1] > if case.other.is_some() { 0.25 } else { 0.04 } {
+        out.push(format!("off by {calm:?}"));
+    }
+    let kinds: [(&str, fn(&GameEvent) -> bool); 5] = [
+        ("shots", |e| matches!(e, GameEvent::ShotFired { .. })),
+        ("jumps", |e| matches!(e, GameEvent::Jumped { .. })),
+        ("pulses", |e| matches!(e, GameEvent::PulseUsed { .. })),
+        ("clicks", |e| matches!(e, GameEvent::DryFire { .. })),
+        ("reloads", |e| matches!(e, GameEvent::ReloadStarted { .. })),
+    ];
+    for (name, f) in kinds {
+        let [shown, real] = [0, 1].map(|i| played.deeds[i].iter().filter(|e| f(e)).count() as i32);
+        // Being stunned or shoved is news to the client.
+        let slack = if case.their_cards.is_empty() { 1 + real / 25 } else { 2 + real / 8 };
+        if (shown - real).abs() > slack {
+            out.push(format!("{shown} {name} instead of {real}"));
+        }
+    }
+    let left = played.shown.last().unwrap().as_ref().map_or(0, |s| s.bullets.len());
+    if left > 0 {
+        out.push(format!("{left} bullets left behind"));
+    }
+    let owned = case.cards.iter().map(|n| CARDS.iter().find(|c| c.name == *n).unwrap().id);
+    let stats = Stats::from_cards(&owned.collect::<Vec<_>>());
+    let (jumps, all) = bullet_jumps(&played, stats.bullet_speed);
+    if jumps * 25 > all && jumps > 20 {
+        out.push(format!("{jumps} jumps in {all} sightings of bullets"));
+    }
+    let who = if case.other.is_some() { "duel" } else { "alone" };
+    let (lag, fps) = (link.lag.one_way, link.fps);
+    out.iter().map(|o| format!("{} ({who}, {lag} ms, {fps} fps): {o}", case.name)).collect()
+}
+
+fn busy_with(name: &str, cards: Vec<&'static str>) -> Case {
+    Case { cards, seconds: 20.0, ..case(name, flat(), busy) }
+}
+fn duel(case: Case) -> Case {
+    let spawns = vec![vec2(-6.0, 5.4), vec2(3.0, 5.4)];
+    let other: Script = |t| {
+        let aim = vec2(5.0 * swing(t, 100), 5.0);
+        roll(0.3 * swing(t, 90)).press(Buttons::FIRE, t < 720 && t % 80 < 20).aim(aim)
+    };
+    Case { map: MapDef { spawns, ..case.map }, other: Some(other), ..case }
+}
+
+#[test]
+fn every_card_is_predicted() {
+    let mut all = vec![];
+    for card in CARDS {
+        let case = busy_with(card.name, vec![card.name; card.max_stacks as usize]);
+        all.extend(trouble(&case, link("80,20")));
+        let case = duel(case);
+        all.extend(trouble(&case, link("80,20")));
+        all.extend(trouble(&case, link("0")));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+#[test]
+fn piles_of_cards_are_predicted() {
+    let piles = [
+        vec!["Garden Hose", "Hiccups", "Hiccups", "Nosy Bullets"],
+        vec!["Garden Hose", "Mitosis", "Rubber Rounds", "Rubber Rounds", "Homesick"],
+        vec!["Gravel Mouth", "Chewed Gum", "Kickback"],
+        vec!["Moon Boots", "Dandelion", "Spring Loaded", "Exhaust Pipe", "Meteor Habit"],
+        vec!["Pocket Edition", "Anvil Genes", "Roller Skates", "Exhaust Pipe", "Kickback"],
+        vec!["The Big One", "Last Word", "Homesick", "Espresso Shot"],
+    ];
+    let mut all = vec![];
+    for pile in piles {
+        let mut case = busy_with(&pile.join(" + "), pile);
+        // Slowed, stunned and shoved.
+        case.their_cards = vec!["Brain Freeze", "Doorknob Zap", "Shove Off"];
+        all.extend(trouble(&case, link("80,20")));
+        all.extend(trouble(&duel(case), link("80,20")));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// Slow machines send their inputs in bursts. They must neither pile up nor go missing.
+#[test]
+fn low_frame_rates_are_fine() {
+    for (fps, limit) in [(48.0, 12), (30.0, 14), (15.0, 18), (10.0, 22)] {
+        let case = Case { seconds: 60.0, ..situation("run and turn") };
+        let played = play(&case, Link { fps, ..link("80,20") });
+        let (&tick, &(_, used)) = played.truth.last_key_value().unwrap();
+        let sent = played.shown.last().unwrap().as_ref().unwrap().seq;
+        // On the way, plus waiting on the server.
+        assert!(sent - used < limit, "{fps} fps: {used} of {sent} used on tick {tick}");
+        let Feel { error, trail, .. } = played.feel();
+        assert!(error[1] < 0.05 && trail[1] < 1.0, "{fps} fps: {error:?} {trail:?}");
+    }
 }
 
 #[test]
@@ -667,7 +831,7 @@ fn feel_report() {
         }
         let shooting = cases().into_iter().find(|c| c.name == "own recoil").unwrap();
         let played = play(&shooting, link);
-        let (jumps, all) = bullet_jumps(&played);
+        let (jumps, all) = bullet_jumps(&played, 31.0);
         println!("{jumps} jumps in {all} sightings of own bullets");
         for (every, fps) in [(2, 60.0), (1, 60.0), (2, 144.0), (2, 30.0)] {
             let p = play(&shooting, Link { every, fps, ..link });
