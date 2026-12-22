@@ -210,7 +210,7 @@ impl HudState {
     /// Best first; ties in roster order.
     pub fn ranked(&self) -> Vec<&RosterEntry> {
         let mut all: Vec<_> = self.roster.values().collect();
-        all.sort_by(|a, b| (b.score, b.kills).cmp(&(a.score, a.kills)));
+        all.sort_by_key(|r| std::cmp::Reverse((r.score, r.kills)));
         all
     }
 

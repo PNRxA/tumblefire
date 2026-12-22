@@ -381,7 +381,8 @@ fn customize(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let x = 770.0;
     let small = display(30.0, rgb(LILAC)).left();
     let mut first = None;
-    let rows: [(&'static str, f32, u8, fn(&mut PlayerLook, u8)); 3] = [
+    type Set = fn(&mut PlayerLook, u8);
+    let rows: [(&'static str, f32, u8, Set); 3] = [
         ("COLOUR", 226.0, PLAYER_COLORS.len() as u8, |l, i| l.color = i),
         ("FACE", 420.0, blob::FACES, |l, i| l.face = i),
         ("HAT", 626.0, blob::HATS, |l, i| l.hat = i),
@@ -594,8 +595,8 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             c.act(Action::SettingsChanged);
         }
     };
-    let mut done = commit(ctx.clone(), server.clone());
-    server.signals().focus_exited().connect(move || done());
+    let done = commit(ctx.clone(), server.clone());
+    server.signals().focus_exited().connect(done);
     let mut done = commit(ctx.clone(), server.clone());
     server.signals().text_submitted().connect(move |_: GString| done());
 

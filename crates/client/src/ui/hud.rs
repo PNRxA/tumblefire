@@ -775,10 +775,14 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
             pen.text(&v.to_string(), v2(x + cx, cy), display(28.0, rgb(CREAM)));
         }
         let owned = stacks(&p.cards);
-        let gap = (430.0 / owned.len().max(1) as f32).min(48.0);
-        for (k, &(id, n)) in owned.iter().enumerate() {
-            let size = (gap - 3.0).min(40.0);
-            cards::chip(pen, id, v2(x + 1060.0 + gap * k as f32, cy), size, n);
+        // One row of large tiles, or two of smaller ones.
+        let (size, gap, per_row) =
+            if owned.len() <= 9 { (40.0, 48.0, 9) } else { (29.0, 33.0, 13) };
+        let rows = owned.len().div_ceil(per_row).min(2);
+        for (k, &(id, n)) in owned.iter().take(per_row * 2).enumerate() {
+            let row = (k / per_row) as f32 - (rows - 1) as f32 / 2.0;
+            let at = v2(x + 1040.0 + size / 2.0 + gap * (k % per_row) as f32, cy + row * 33.0);
+            cards::chip(pen, id, at, size, n);
         }
     }
     if mine.is_empty() {

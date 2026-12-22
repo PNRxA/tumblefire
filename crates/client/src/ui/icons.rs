@@ -578,7 +578,9 @@ pub fn glyph(pen: &mut Pen, name: &str, c: V2, s: f32, color: Color, hole: Color
             }
         }
         "trophy" => {
-            pen.ring(p(0.0, -0.4), s * 0.68, s * 0.14, color);
+            for x in [-0.52, 0.52] {
+                pen.ring(p(x, -0.5), s * 0.28, s * 0.13, color);
+            }
             pen.fill(Rect2::new(p(-0.48, -0.88), v2(0.96, 0.6) * s), color);
             let bowl = around(p(0.0, -0.3), v2(0.48, 0.55) * s, 0.0, PI, 14);
             pen.poly(&bowl, color);
