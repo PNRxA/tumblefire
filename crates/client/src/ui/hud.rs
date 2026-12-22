@@ -170,7 +170,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
         let line = format!("{} KO", r.kills);
         pen.text(&line, v2(x, pos.y + 45.0), body(16.0, rgb(LILAC)).left());
     }
-    let size = v2(size.x - if hud.lives(r.id).is_some() { 40.0 } else { 0.0 }, size.y);
+    let size = v2(size.x - if hud.lives(r.id).is_some() { 80.0 } else { 0.0 }, size.y);
     let step = ((size.x - 80.0) / need as f32).min(20.0);
     let radius = (step * 0.36).min(7.0);
     for p in 0..need {
@@ -208,6 +208,15 @@ fn seat_of(hud: &HudState, id: PlayerId) -> Option<usize> {
 
 /// What people just picked, hanging below their entry.
 fn reveals(pen: &mut Pen, hud: &HudState) {
+    // Below the plates of the teams, and the word about the hill.
+    let hill = hud.setup.mode == Mode::KingOfTheHill;
+    let down = if hud.setup.teams == 0 {
+        44.0
+    } else if hill {
+        152.0
+    } else {
+        106.0
+    };
     for reveal in &hud.reveals {
         let spot = cards_spot(hud, reveal.id);
         let (age, left) = (reveal.age as f32, (REVEAL_LIFE - reveal.age) as f32);
@@ -217,7 +226,7 @@ fn reveals(pen: &mut Pen, hud: &HudState) {
         let w = pen.width(name, style) + 66.0;
         // Narrow entries sit close to the edge of the screen.
         let x = spot.x.clamp(w / 2.0 + 10.0, W - w / 2.0 - 10.0);
-        pen.at(v2(x, spot.y + 44.0), 0.0, v2(grow, grow), |pen| {
+        pen.at(v2(x, spot.y + down), 0.0, v2(grow, grow), |pen| {
             let r = rect(-w / 2.0, -22.0, w, 44.0);
             pen.boxed(r, 16.0, Some(rgb(INK).with_alpha(0.88)), Some((3.0, rgb(PANEL_HI))), None);
             cards::chip(pen, reveal.card, v2(-w / 2.0 + 25.0, 0.0), 32.0, 1);
@@ -982,7 +991,7 @@ fn team_podium(pen: &mut Pen, hud: &HudState, result: &super::state::MatchResult
 pub fn tier_dots(pen: &mut Pen, at: V2, level: BotLevel) {
     let n = level as usize + 1;
     for i in 0..5 {
-        let c = if i < n { rgb(super::rules::level_color(level)) } else { rgb(0x4b4075) };
+        let c = if i < n { rgb(super::rules::level_color(level)) } else { rgb(0x2b2440) };
         pen.circle(at + v2((i as f32 - 2.0) * 6.6, 0.0), 2.6, c);
     }
 }

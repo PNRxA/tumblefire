@@ -178,7 +178,8 @@ pub fn paint_bomb(
 
     glow.glow(at, r * (2.6 + 1.2 * hurry + 0.6 * beat), fade(hot, 0.32 + 0.3 * hurry * beat));
     let ring = r + 24.0 + 5.0 * beat * hurry;
-    over.ring(at, ring, 14.0, fade(rgb(INK), 0.8));
+    let rim = mix(rgb(INK), rgb(0xe8261f), (hurry * 1.4 - 0.4).clamp(0.0, 1.0) * beat);
+    over.ring(at, ring, 14.0, fade(rim, 0.85));
     over.arc(at, ring, 8.0, -FRAC_PI_2, -FRAC_PI_2 + TAU * left.max(0.004), hot);
     // The spark on the ring.
     let spark = at + dir(-FRAC_PI_2 + TAU * left) * ring;
@@ -190,10 +191,10 @@ pub fn paint_bomb(
     );
     glow.glow(spark, 40.0, fade(rgb(0xffb52e), 0.7));
 
-    // Held up high.
+    // Held up high, above the name.
     let size = 21.0 + 3.5 * beat * hurry;
-    let hold = at + v2(0.0, -r - 30.0 - 3.0 * beat);
-    let hold = if blob.pos.y < -400.0 { at + v2(0.0, r + 34.0) } else { hold };
+    let hold = at + v2(0.0, -r - 96.0 - 3.0 * beat);
+    let hold = if blob.pos.y < -330.0 { at + v2(0.0, r + 96.0) } else { hold };
     back.circle(hold, size + 3.0, fade(rgb(INK), 0.2));
     over.circle(hold, size + 5.0, rgb(INK));
     let flash = if (t * rate).fract() < 0.5 && left < 0.5 { 1.0 } else { 0.0 };

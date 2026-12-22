@@ -44,8 +44,11 @@ pub fn mode_goal(setup: &RoundSetup) -> String {
         Mode::HotPotato if teams => "Pass the bomb to another team before it blows.".into(),
         Mode::HotPotato => "Touch somebody to pass the bomb on.".into(),
         Mode::Stock => {
-            let s = if setup.lives == 1 { "life" } else { "lives" };
-            format!("{} {s} each. Do not waste them.", setup.lives)
+            if setup.lives == 1 {
+                "One life each. Do not waste it.".into()
+            } else {
+                format!("{} lives each. Do not waste them.", setup.lives)
+            }
         }
     }
 }
@@ -194,7 +197,6 @@ pub enum Field {
     Mutators,
     Maps,
     Cards,
-    Fill,
     Public,
     MaxPlayers,
 }
@@ -204,7 +206,7 @@ pub fn when(field: Field) -> When {
         Field::Mode | Field::Teams => When::NewMatch,
         Field::FriendlyFire | Field::ModeNumber | Field::Mutators | Field::Maps => When::NextRound,
         Field::Cards => When::NextCards,
-        Field::Points | Field::Fill | Field::Public | Field::MaxPlayers => When::Now,
+        Field::Points | Field::Public | Field::MaxPlayers => When::Now,
     }
 }
 

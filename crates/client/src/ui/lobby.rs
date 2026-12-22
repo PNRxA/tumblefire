@@ -133,7 +133,7 @@ fn rows(s: &Shared) -> Vec<Row> {
     let bots = form.bots.iter().enumerate().map(|(index, b)| Row {
         id: None,
         name: format!("Bot {}", index + 1),
-        look: PlayerLook { color: 9, face: index as u8 % 6, hat: 0 },
+        look: PlayerLook { color: 2 + 3 * index as u8, face: index as u8 % 6, hat: 0 },
         team: b.team,
         kind: Kind::Bot { index, level: b.level },
         host: false,
@@ -640,7 +640,11 @@ fn rules(site: &Site, root: &Gd<Control>) {
         let s = c.shared.borrow();
         let Some(f) = &s.form else { return };
         pen.round(Rect2::new(V2::ZERO, r.size), 20.0, rgb(NIGHT));
-        pen.text("Open to", v2(20.0, if f.live() { 34.0 } else { 45.0 }), display(25.0, rgb(CREAM)).left());
+        pen.text(
+            "Open to",
+            v2(20.0, if f.live() { 34.0 } else { 45.0 }),
+            display(25.0, rgb(CREAM)).left(),
+        );
         let hint = when(Field::Public).note(f.live());
         pen.text(hint, v2(20.0, 63.0), body(18.0, rgb(LILAC)).left());
     });
@@ -1164,7 +1168,9 @@ fn people(site: &Site, root: &Gd<Control>) {
     sketch(&site.ctx, root, rect(x, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
         let Some(f) = &s.form else { return };
-        let hint = when(Field::Fill).note(f.live() && editable(&s));
+        // A bot that is added takes the place of one that only fills up.
+        let filled = f.live() && f.draft.bot_fill > 0 && editable(&s);
+        let hint = if filled { "Counts those you add" } else { "" };
         let y = if hint.is_empty() { 27.0 } else { 17.0 };
         pen.text("Fill up with bots to", v2(24.0, y), body(21.0, rgb(CREAM)).left());
         pen.text(hint, v2(24.0, 41.0), body(17.0, rgb(LILAC)).left());

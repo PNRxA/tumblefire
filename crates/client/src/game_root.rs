@@ -168,6 +168,11 @@ impl INode2D for GameRoot {
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
         let in_game =
             matches!(self.screen, Some(Page::Pause | Page::CouchPause | Page::Scoreboard));
+        // Pages from before a game only take the address.
+        let before = matches!(self.screen, Some(Page::Browser | Page::Join));
+        if before && let Some(url) = self.args.connect.take() {
+            self.ui().ctx.shared.borrow_mut().settings.server = url;
+        }
         let start = match &self.args.connect {
             _ if self.args.demo.is_some() => self.args.demo.map(Target::Demo),
             _ if self.args.local => Some(Target::Offline),

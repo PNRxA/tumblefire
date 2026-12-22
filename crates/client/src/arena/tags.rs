@@ -269,7 +269,7 @@ pub fn paint_status(
         // Dots, one more for each step up.
         let n = level as i32 + 1;
         for i in 0..n {
-            let at = name_at + v2(edge + 12.0 + (i / 3) as f32 * 8.0, -2.0 - (i % 3) as f32 * 7.0);
+            let at = name_at + v2(edge + 11.0 + i as f32 * 6.5, -7.0);
             b.circle(at, 4.2, fade(rgb(INK), 0.8));
             b.circle(at, 2.5, rgb(crate::ui::rules::level_color(level)));
         }

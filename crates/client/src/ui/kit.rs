@@ -276,6 +276,10 @@ impl Pen {
             }
             _ => points,
         };
+        // Nothing to fill, for example at the start of something that grows from nothing.
+        if points.len() < 3 {
+            return;
+        }
         let mut points: PackedVector2Array = points.iter().copied().collect();
         self.canvas.draw_colored_polygon(&points, c);
         if c.a > 0.99 {

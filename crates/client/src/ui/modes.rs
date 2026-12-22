@@ -84,7 +84,7 @@ fn teams(pen: &mut Pen, hud: &HudState, y: f32) {
         let color = team_color(team);
         pen.round(r, 17.0, rgb(INK).with_alpha(0.86));
         let ours = hud.is_ours(side);
-        let close = hud.phase.round > 0 && score + 1 >= need;
+        let close = hud.phase.round > 0 && need > 1 && score + 1 >= need;
         if hud.setup.mode == Mode::KingOfTheHill {
             // How long they have held the hill, as a filling.
             let share = clamp01(hud.held(side) / goal);
@@ -248,7 +248,7 @@ pub fn alarm(pen: &mut Pen, hud: &HudState) {
 /// the hill. `r` is the whole entry.
 pub fn on_slot(pen: &mut Pen, hud: &HudState, p: &RosterEntry, r: Rect2) {
     if let Some(n) = hud.lives(p.id) {
-        let at = v2(r.end().x - 24.0, r.position.y + 45.0);
+        let at = v2(r.end().x - 60.0, r.position.y + 45.0);
         glyph(pen, "heart", at, 11.0, rgb(if n > 0 { 0xff5a6e } else { 0x5a4f80 }), rgb(INK));
         let style = display(21.0, rgb(if n > 0 { CREAM } else { GREY })).right();
         pen.text(&n.to_string(), at - v2(16.0, 0.0), style);
@@ -259,9 +259,10 @@ pub fn on_slot(pen: &mut Pen, hud: &HudState, p: &RosterEntry, r: Rect2) {
         let hot = mix(rgb(RED), rgb(YELLOW), left);
         let beat = 0.5 + 0.5 * (time() * (4.0 + 14.0 * (1.0 - left))).sin();
         pen.round_line(r.grow(5.0), 25.0, 5.0, hot.with_alpha(0.5 + 0.5 * beat));
-        let at = v2(r.end().x - 24.0, r.position.y + 42.0);
-        pen.circle(at, 17.0, hot);
-        glyph(pen, "bomb", at, 11.0, rgb(INK), hot);
+        let at = v2(r.end().x - 66.0, r.position.y + 45.0);
+        pen.circle(at, 18.0, rgb(INK));
+        pen.circle(at, 15.0, hot);
+        glyph(pen, "bomb", at, 10.0, rgb(INK), hot);
     }
     if hud.setup.mode == Mode::KingOfTheHill && hud.setup.teams == 0 {
         let goal = hud.setup.hold_ticks.max(1) as f32 / TICK_RATE as f32;

@@ -320,7 +320,9 @@ impl HudState {
     }
     /// One round away from winning the match.
     pub fn match_point(&self, r: &RosterEntry) -> bool {
-        self.phase.round > 0 && !r.spectator && r.score + 1 >= self.settings.points_to_win
+        let goal = self.settings.points_to_win;
+        // In a match of a single round, it would be everybody all the time.
+        self.phase.round > 0 && goal > 1 && !r.spectator && r.score + 1 >= goal
     }
     /// Those who play. Best first; ties in roster order. With teams, those of one team are next
     /// to each other.
@@ -375,7 +377,11 @@ impl HudState {
         Some((id, fuse as f32 / total as f32, fuse as f32 / TICK_RATE as f32))
     }
     pub fn lives(&self, id: PlayerId) -> Option<u8> {
-        let Objective::Lives(lives) = &self.objective else { return None };
+        let Objective::Lives(lives) = &self.objective else {
+            // Until the first word about it, at the start of a round.
+            let soon = self.setup.mode == Mode::Stock && self.phase.phase == Phase::Countdown;
+            return soon.then_some(self.setup.lives);
+        };
         lives.iter().find(|l| l.0 == id).map(|l| l.1)
     }
     /// Seconds a side has held the hill.
@@ -581,11 +587,8 @@ impl HudState {
             self.sudden_death = true;
         }
         if let Objective::Bomb { carrier, fuse } = s.objective {
-            let before = match self.objective {
-                Objective::Bomb { carrier: Some(_), .. } if carrier.is_some() => self.fuse_total,
-                _ => 0,
-            };
-            self.fuse_total = before.max(fuse);
+            // Between two bombs, `fuse` is the time until the next one.
+            self.fuse_total = if carrier.is_some() { self.fuse_total.max(fuse) } else { 0 };
         }
         self.objective = s.objective.clone();
     }

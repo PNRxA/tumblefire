@@ -10,7 +10,8 @@ use tumblefire_core::room::{BotSpec, RoomConfig};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
-    /// `--connect=ws://host:port`: skip the menu and play on this server.
+    /// `--connect=ws://host:port`: skip the menu and play on this server. With `--screen=browser`
+    /// or `join`: only use it from there.
     pub connect: Option<String>,
     /// `--local`: skip the menu and play offline, even if `--connect` is given too.
     pub local: bool,
