@@ -296,8 +296,8 @@ pub static CARDS: &[CardDef] = cards! {
 
     20 Uncommon "Hiccups", "burst", 0xffcf5c, x 2;
         "Excuse m- excuse m- excuse me.";
-        [+ "+2 free follow-up shots per trigger pull", - "-55% damage", - "-20% fire rate"];
-        |s| { s.burst += 2; s.damage *= 0.45; s.fire_interval *= 1.25; }
+        [+ "+2 free follow-up shots per trigger pull", - "-55% damage", - "-30% fire rate"];
+        |s| { s.burst += 2; s.damage *= 0.45; s.fire_interval /= 0.7; }
 
     32 Uncommon "Last Word", "hourglass", 0xffb3a1, x 2;
         "And another thing!";
