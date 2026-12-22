@@ -26,7 +26,7 @@ pulses, R reloads, 1-4 emote, Tab shows the scores, Esc pauses. Gamepads work to
 | `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `pause` or `scoreboard` |
 | `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; see `input.rs` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
-| `--autoplay` | generate input |
+| `--autoplay` | let a bot play for you |
 | `--fx-demo[=desert,closing]` | offline match on a map with one of everything, plus staged effects (options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
 | `--quit-after=<s>` | quit after this long |
