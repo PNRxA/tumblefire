@@ -1,7 +1,7 @@
 //! Maps as data. Sent in full, so clients can draw maps they have never seen.
 
 use super::*;
-use crate::DT;
+use crate::{DT, math};
 use std::f32::consts::TAU;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -358,7 +358,7 @@ impl MotionDef {
     /// Position and rotation of something based at `pos`/`rot`, `t` seconds after the map started.
     pub fn pose(&self, pos: Vec2, rot: f32, t: f32) -> (Vec2, f32) {
         let k = if self.period > 0.0 {
-            0.5 - 0.5 * ((t / self.period + self.phase) * TAU).cos()
+            0.5 - 0.5 * math::cos((t / self.period + self.phase) * TAU)
         } else {
             0.0
         };
@@ -371,7 +371,7 @@ impl CannonDef {
     pub const REACH: f32 = 0.85;
     /// Direction it points in, `t` seconds after the map started.
     pub fn facing_at(&self, t: f32) -> f32 {
-        self.facing + self.swing * ((t / self.period + self.phase) / 3.0 * TAU).sin()
+        self.facing + self.swing * math::sin((t / self.period + self.phase) / 3.0 * TAU)
     }
     /// How soon it will shoot, 0..1.
     pub fn charge_at(&self, t: f32) -> f32 {
@@ -421,7 +421,7 @@ impl MagnetDef {
         if self.flip <= 0.0 {
             return 1.0;
         }
-        (((t / self.flip * 0.5 + self.phase) * TAU).sin() * 5.0).clamp(-1.0, 1.0)
+        (math::sin((t / self.flip * 0.5 + self.phase) * TAU) * 5.0).clamp(-1.0, 1.0)
     }
     /// Acceleration of something at `p`.
     pub fn accel_at(&self, p: Vec2, t: f32) -> Vec2 {
@@ -484,7 +484,7 @@ impl ZoneDef {
         if gust <= 0.0 {
             return push;
         }
-        push * ((t / gust * TAU).sin() * 2.0 + 0.6).clamp(0.0, 1.0)
+        push * (math::sin(t / gust * TAU) * 2.0 + 0.6).clamp(0.0, 1.0)
     }
 }
 
@@ -533,8 +533,7 @@ impl PortalDef {
     /// Vector in space -> the same as seen after passing from `end` to the other one.
     pub fn turn(&self, end: usize, v: Vec2) -> Vec2 {
         let angle = self.ends[1 - end].facing - self.ends[end].facing + std::f32::consts::PI;
-        let (sin, cos) = angle.sin_cos();
-        Vec2 { x: v.x * cos - v.y * sin, y: v.x * sin + v.y * cos }
+        v.rotated(angle)
     }
 }
 

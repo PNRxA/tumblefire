@@ -3,7 +3,7 @@
 //! connection.
 
 use crate::Vec2;
-use crate::math::vec2;
+use crate::math::{self, vec2};
 use crate::protocol::*;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ impl<'a> Solid<'a> {
             shape,
             pos,
             vel: Vec2::ZERO,
-            sin_cos: rot.sin_cos(),
+            sin_cos: (math::sin(rot), math::cos(rot)),
             reach,
             one_way: false,
             prop: false,

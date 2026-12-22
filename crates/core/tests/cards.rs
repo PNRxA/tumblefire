@@ -44,7 +44,7 @@ fn cards_tell_the_truth() {
                 "size" => (base.radius, s.radius),
                 "speed" => (base.speed, s.speed),
                 "weight" => (base.density, s.density),
-                "jump height" => (base.jump_speed.powi(2), s.jump_speed.powi(2)),
+                "jump height" => (base.jump_speed * base.jump_speed, s.jump_speed * s.jump_speed),
                 "gravity" => (base.gravity_scale, s.gravity_scale),
                 "damage taken" => (base.damage_taken, s.damage_taken),
                 "damage" | "damage each" | "damage up close" => (base.damage, s.damage),

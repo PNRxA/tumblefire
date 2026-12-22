@@ -1,5 +1,6 @@
 use super::BotLevel;
 use crate::cards::CardId;
+use crate::math::ln;
 use crate::stats::Stats;
 use rand::{RngExt, rngs::StdRng};
 
@@ -33,7 +34,7 @@ pub fn choose_card(
 /// How good these stats are in a fight, roughly, on a logarithmic scale.
 fn worth(s: &Stats) -> f32 {
     // How much of what is fired arrives: fast, big, guided and focused bullets do.
-    let speed = (s.bullet_speed / 31.0).powf(0.5).min(1.4);
+    let speed = (s.bullet_speed / 31.0).sqrt().min(1.4);
     let focus = 1.0 / (1.0 + s.spread * 3.0);
     let help = 1.0
         + s.homing * 0.12
@@ -52,11 +53,11 @@ fn worth(s: &Stats) -> f32 {
     // Small ones are hard to hit.
     let ehp = soak * lives / (0.5 + s.radius);
 
-    let moving = (s.speed / 9.5).ln() * 0.4 + s.air_jumps.min(3) as f32 * 0.08;
+    let moving = ln(s.speed / 9.5) * 0.4 + s.air_jumps.min(3) as f32 * 0.08;
     let control = s.slow * 0.4 + s.stun * 0.5 + (s.knockback - 4.0) * 0.02;
-    let pulse = (3.5 / s.pulse_cooldown.max(0.5)).ln() * 0.12 + s.pulse_reflect * 0.05;
+    let pulse = ln(3.5 / s.pulse_cooldown.max(0.5)) * 0.12 + s.pulse_reflect * 0.05;
     let other = s.thorns * 0.4 + s.kill_heal * 0.15 + s.death_blast * 0.0005;
-    dps.max(1.0).ln() + ehp.max(1.0).ln() + moving + control + pulse + other
+    ln(dps.max(1.0)) + ln(ehp.max(1.0)) + moving + control + pulse + other
 }
 
 #[cfg(test)]

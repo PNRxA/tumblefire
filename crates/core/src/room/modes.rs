@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::bots::{Arena, Brief, hill_spots};
+use crate::math;
 use std::collections::BTreeSet;
 
 /// Around the centres of the hill.
@@ -270,7 +271,8 @@ impl Room {
         // Teams with more players left are more likely to get it, but nobody is safe.
         let Some(&to) = living.get(self.rng.random_range(0..living.len().max(1))) else { return };
         let first = self.settings.bomb_seconds as f32;
-        let fuse = (first * NEXT_FUSE.powi(self.progress.bombs)).max(SHORTEST_FUSE.min(first));
+        let fuse = (first * math::powf(NEXT_FUSE, self.progress.bombs as f32))
+            .max(SHORTEST_FUSE.min(first));
         let tick = self.sim.tick();
         let fuse = ticks(fuse);
         self.progress.bomb =
