@@ -163,6 +163,8 @@ impl Career {
         }
         for (slot, item) in news {
             match item {
+                // The summary has them as well, and a toast would lie on the headline.
+                News::Best(_) if hud.phase.phase == Phase::MatchEnd => {}
                 News::Best(text) => {
                     let who =
                         locals.iter().find(|l| l.0 == slot).and_then(|l| hud.roster.get(&l.1));
