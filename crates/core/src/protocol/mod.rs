@@ -16,12 +16,14 @@
 //! fields only at the end.
 
 mod events;
+pub mod look;
 mod map;
 mod quant;
 mod settings;
 mod snapshot;
 
 pub use events::*;
+pub use look::PlayerLook;
 pub use map::*;
 pub use quant::*;
 pub use settings::*;
@@ -31,7 +33,7 @@ use crate::Vec2;
 use crate::cards::CardId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 /// Longest accepted player name, in characters.
 pub const MAX_NAME_CHARS: usize = 16;
 /// Upper bound on an encoded `ClientMsg`, except for [`ClientMsg::SetSettings`]
@@ -136,15 +138,6 @@ pub enum RoomSelector {
     Code(String),
     /// A new room; private rooms are reachable only by code.
     Create { private: bool },
-}
-
-/// Cosmetics. Out-of-range values are legal; clients wrap them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlayerLook {
-    /// Index into [`PLAYER_COLORS`]. The room may assign another one to keep colours distinct.
-    pub color: u8,
-    pub face: u8,
-    pub hat: u8,
 }
 
 /// `0xRRGGBB`, one per slot.

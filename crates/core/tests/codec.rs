@@ -19,7 +19,7 @@ fn hello(version: u16) -> ClientMsg {
     ClientMsg::Hello(Hello {
         version,
         name: "Zoë 🎈".into(),
-        look: PlayerLook { color: 3, face: 1, hat: 255 },
+        look: PlayerLook { color: 3, face: 1, hat: 255, pose: 255, ..Default::default() },
         room: RoomSelector::Code("BCDF".into()),
         rejoin: Some(RejoinToken(u128::MAX)),
         spectate: true,

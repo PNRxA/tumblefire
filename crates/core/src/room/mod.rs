@@ -380,6 +380,7 @@ impl Room {
     /// The general form of [`Room::join`].
     pub fn admit(&mut self, guest: Guest) -> Result<PlayerId, JoinError> {
         let Guest { name, look, token, spectate } = guest;
+        let look = look.known();
         if token.is_some_and(|t| self.barred(t)) {
             return Err(JoinError::Barred);
         }
@@ -570,6 +571,7 @@ impl Room {
                 }
             }
             ClientMsg::SetProfile { name, look } => {
+                let look = look.known();
                 let asked = clean_name(&name);
                 let (name, color) = (self.free_name(&asked, id), self.free_color(look.color, id));
                 let member = self.members.get_mut(&id).expect("checked above");
