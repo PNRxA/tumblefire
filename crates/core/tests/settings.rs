@@ -388,7 +388,7 @@ fn garbage_maps_never_panic() {
             }
             m
         });
-        map.name.truncate(0);
+        map.name.clear();
         map.name.push('x');
         match maps::validate(&map) {
             Ok(()) => fine += 1,
