@@ -1,12 +1,25 @@
 # Builds the game for all platforms, the server, and its container image.
 #
-# On a tag vX.Y.Z everything is published. Any other run only leaves workflow artifacts:
-# "Run workflow" on the Actions page, or a push to the branch `release-test`.
+# What starts it, and what comes of it:
+#   - Publishing a release with a new tag on GitHub: that creates the tag, which counts as a push
+#     of the tag. The downloads are attached to that release.
+#   - `git push origin vX.Y.Z`: the same event. The release is created at the end, unless somebody
+#     has published one by then.
+#   - "Run workflow" with a tag selected: the same again, for a release that lost its downloads.
+#   - "Run workflow" on a branch, or a push to `release-test`: a trial. Workflow artifacts only.
+# Saving a draft does nothing, as its tag does not exist until it is published.
+#
+# There is deliberately no `on: release`: it would come on top of the push of the tag, and build
+# every release twice. A release created here starts nothing, as its tag exists already (and events
+# caused by GITHUB_TOKEN never start workflows).
+#
+# The tag decides the version; what the repository says does not matter. See docs/releasing.md.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # More than vX.Y.Z, so that a mistyped tag gets an explanation instead of silence.
+    tags: ["[vV0-9]*"]
     branches: [release-test]
   workflow_dispatch:
 
@@ -27,7 +40,22 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      image_tags: ${{ steps.plan.outputs.image_tags }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/release.sh plan "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     name: build (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -43,9 +71,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v7
-      - name: Check that the tag matches the version
-        if: github.ref_type == 'tag'
-        run: scripts/version.sh --check "$GITHUB_REF_NAME"
+      - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
       - uses: dtolnay/rust-toolchain@1.97.0
       - if: runner.os == 'macOS'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -84,22 +110,27 @@ jobs:
           name: build-client-${{ matrix.platform }}
           path: out/client/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
+          overwrite: true
       - uses: actions/upload-artifact@v7
         with:
           name: build-server-${{ matrix.platform }}
           path: out/server/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
+          overwrite: true
 
   package:
-    needs: build
+    needs: [plan, build]
     # Hosted macOS machines can be hard to get. Test runs do without; releases do not.
-    if: ${{ !cancelled() && (github.ref_type != 'tag' || needs.build.result == 'success') }}
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+      (github.ref_type != 'tag' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
       - uses: dtolnay/rust-toolchain@1.97.0
       - uses: actions/cache@v6
         with:
@@ -125,7 +156,11 @@ jobs:
           platforms=()
           for lib in linux:libtumblefire_client.so windows:tumblefire_client.dll \
             macos:libtumblefire_client.dylib; do
-            if [[ -f "godot/bin/release/${lib#*:}" ]]; then platforms+=("${lib%%:*}"); fi
+            if [[ -f "godot/bin/release/${lib#*:}" ]]; then
+              platforms+=("${lib%%:*}")
+              # The menu shows the version it was compiled with.
+              grep -qF "v${{ needs.plan.outputs.version }}" "godot/bin/release/${lib#*:}"
+            fi
           done
           scripts/export.sh "${platforms[@]}"
       - name: Pack the servers
@@ -137,18 +172,18 @@ jobs:
       - name: Show what the Linux build needs
         run: objdump -T godot/bin/release/*.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
       # One artifact each, so that nobody downloads more than they want, and as they are: these
-      # are archives already.
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-*-linux-x86_64.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: "dist/tumblefire-[0-9]*-windows-x86_64.zip" } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-*-macos-universal.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-linux-x86_64.tar.gz } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-windows-x86_64.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-macos-universal.tar.gz } }
+      # are archives already. (`overwrite` is for re-runs, here and elsewhere.)
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: dist/tumblefire-*-linux-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: "dist/tumblefire-[0-9]*-windows-x86_64.zip" } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: dist/tumblefire-*-macos-universal.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: dist/tumblefire-server-*-linux-x86_64.tar.gz } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: dist/tumblefire-server-*-windows-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, overwrite: true, path: dist/tumblefire-server-*-macos-universal.tar.gz } }
 
   # Starts what players would download, on the system it is for.
   try:
     name: try (${{ matrix.platform }}, ${{ matrix.os }})
-    needs: package
+    needs: [plan, package]
     if: ${{ !cancelled() && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
@@ -179,6 +214,8 @@ jobs:
           mv tumblefire-server-* server
           mv tumblefire-[0-9]* game
           find game server -maxdepth 3
+          server/tumblefire-server --version | tee version.txt
+          grep -F " ${{ needs.plan.outputs.version }}" version.txt
       - if: runner.os == 'macOS'
         run: |
           codesign --verify --deep --strict --verbose=2 game/Tumblefire.app
@@ -234,9 +271,11 @@ jobs:
           path: shot.png
           if-no-files-found: ignore
           retention-days: 7
+          overwrite: true
 
   image:
     name: server image
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -246,10 +285,12 @@ jobs:
       IMAGE: ghcr.io/pnrxa/tumblefire-server
     steps:
       - uses: actions/checkout@v7
+      - run: scripts/version.sh "${{ needs.plan.outputs.version }}"
       - run: docker build -t "$IMAGE" .
       - name: Try it
         run: |
-          docker run --rm "$IMAGE" --version
+          docker run --rm "$IMAGE" --version | tee version.txt
+          grep -F " ${{ needs.plan.outputs.version }}" version.txt
           docker run -d --name server -p 7777:7777 "$IMAGE"
           sleep 2
           # A websocket handshake; the connection then stays open until curl gives up.
@@ -263,15 +304,16 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ needs.plan.outputs.image_tags }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in "${GITHUB_REF_NAME#v}" latest; do
+          for tag in $TAGS; do
             docker tag "$IMAGE" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
 
   publish:
-    needs: [build, package, try, image]
+    needs: [plan, build, package, try, image]
     # `try` counts as cancelled if GitHub had no Mac to spare; only a failure stops a release.
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' && needs.package.result == 'success' &&
@@ -281,6 +323,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: tumblefire-*
@@ -293,9 +336,27 @@ jobs:
           ls -l
           test "$(ls | wc -l)" -eq 6
           sha256sum * | tee SHA256SUMS.txt
-      - name: Create the release
-        if: github.ref_type == 'tag'
+      - name: Attach to the release, or create it
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Tumblefire $GITHUB_REF_NAME" release/*
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            scripts/release.sh publish "$GITHUB_REF_NAME" release/*
+          else
+            scripts/release.sh publish --dry-run "v${{ needs.plan.outputs.version }}" release/*
+          fi
+
+  # A published release without downloads should not go unexplained.
+  failed:
+    needs: [plan, publish]
+    if: ${{ always() && github.ref_type == 'tag' && needs.plan.result == 'success' && needs.publish.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          scripts/release.sh failed "$GITHUB_REF_NAME"
+          echo "::error::$GITHUB_REF_NAME has not received its downloads; see the summary"

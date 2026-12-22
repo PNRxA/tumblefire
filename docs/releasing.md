@@ -1,41 +1,80 @@
 # Builds and releases
 
-| Workflow | Runs on | Does |
-|---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | version check, formatting, clippy, tests |
-| [`release.yml`](../.github/workflows/release.yml) | tags `v*`, pushes to `release-test`, "Run workflow" | everything below |
+## Making a release
 
-The release workflow
+1. On GitHub: [**Releases**](https://github.com/PNRxA/tumblefire/releases) > **Draft a new
+   release**.
+2. **Choose a tag**: type a new one, such as `v0.2.0`, and pick **Create new tag**. Leave the target
+   at `main`.
+3. Write a title and notes, or press **Generate release notes**.
+4. **Publish release**. A draft does nothing until then.
+5. Wait 20 to 25 minutes. The downloads appear on the release by themselves; watch the
+   [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) meanwhile.
+   The run's summary links to the release.
 
-1. builds the client library and the server natively for Linux x86_64, Windows x86_64 and macOS
-   (arm64 and x86_64 in one file),
-2. exports the Godot project for all three on one Linux machine and packs the archives,
-3. starts each of them on its own system: an offline match with bots, then one against the
-   packaged server; plus a screenshot, where the machine's graphics allow it (artifacts
-   `screenshot-*`),
-4. builds the server's container image and shakes hands with it,
-5. **only on a tag**: pushes the image to `ghcr.io/pnrxa/tumblefire-server` and creates a GitHub
-   release with the archives, checksums and generated notes.
+The release then has the game for Linux, Windows and macOS, the server for the same three, and
+`SHA256SUMS.txt`. The server's container image goes to `ghcr.io/pnrxa/tumblefire-server`, as `0.2.0`
+and `latest`.
 
-Without a tag, the archives are at the bottom of the run's page, for signed-in GitHub users.
+- **The tag is the version.** Nothing in the repository has to change first. It must look like
+  `v0.2.0` or `v0.2.0-rc.1`; anything else is refused, and the run says so.
+- **Prereleases**: tick *Set as a pre-release*, and preferably use a tag like `v0.2.0-rc.1`. Either
+  one keeps `latest` of the container image where it is.
+- **Protocol**: if it changed since the last release, `PROTOCOL_VERSION` must have changed too, or
+  old clients will talk nonsense to new servers.
+- **Once, after the first release**: check that the
+  [container image](https://github.com/users/PNRxA/packages/container/package/tumblefire-server) is
+  public. New packages may start out private: *Package settings > Change visibility*.
+- Leave *release immutability* off in the repository settings. It forbids adding downloads to a
+  published release.
 
-## Cutting a release
+### From git instead
 
 ```sh
-scripts/version.sh 0.2.0        # Cargo.toml, Cargo.lock and project.godot; skip if already right
-git commit -am "Version 0.2.0" && git push
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-The workflow refuses a tag that does not match the version. If the protocol changed since the last
-release, `PROTOCOL_VERSION` must have changed too, or old clients will talk nonsense to new servers.
+This builds the same, and creates the release at the end, with generated notes. Tags with a `-`
+become prereleases.
 
-GitHub is sometimes short of macOS machines and gives up on a job after a while. If that hits the
-macOS build, nothing is published: use *Re-run failed jobs* on the run's page. If it hits only the
-trial on Apple silicon, the release goes ahead without it.
+### If no downloads appear
 
-After the very first release, check that the container image is public: GitHub may create new
-packages as private (package page > Package settings > Change visibility).
+Open the failed run and press **Re-run jobs > Re-run failed jobs**. Whatever succeeded is kept, and
+files that were already attached are replaced. This is also the cure if GitHub ran out of macOS
+machines, which happens. After more than a week, use *Re-run all jobs*, as the intermediate files
+are gone.
+
+If the code needs fixing, delete the release **and** its tag, and release again.
+
+If there is no run at all (say, a release made for a tag that existed before), start one:
+[Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) > **Run
+workflow**, and select the *tag* instead of `main`.
+
+## What the workflows do
+
+| Workflow | Runs on | Does |
+|---|---|---|
+| [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | version check, formatting, clippy, tests |
+| [`release.yml`](../.github/workflows/release.yml) | new version tags, pushes to `release-test`, "Run workflow" | everything below |
+
+The release workflow
+
+1. takes the version from the tag and writes it into its own checkout (`scripts/version.sh`),
+2. builds the client library and the server natively for Linux x86_64, Windows x86_64 and macOS
+   (arm64 and x86_64 in one file),
+3. exports the Godot project for all three on one Linux machine and packs the archives,
+4. starts each of them on its own system: an offline match with bots, then one against the
+   packaged server; plus a screenshot, where the machine's graphics allow it (artifacts
+   `screenshot-*`). If GitHub has no Mac for the trial on Apple silicon, the release goes ahead
+   without it,
+5. builds the server's container image and shakes hands with it,
+6. **only on a tag**: pushes the image and attaches the files to the release (`scripts/release.sh`).
+
+Without a tag it is a trial, with a version like `0.0.0-test.g1a2b3c4`. The archives are at the
+bottom of the run's page, for signed-in GitHub users, and the last job prints what it would have
+done.
+
+The version in the repository only shows in local builds. To change it: `scripts/version.sh 0.2.0`.
 
 ## Exporting locally
 
