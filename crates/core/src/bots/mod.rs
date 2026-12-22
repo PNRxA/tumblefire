@@ -609,14 +609,14 @@ impl Bot {
         self.choose_goal(arena, body.pos);
         let fight = self.believed_target().filter(|_| arena.tick >= self.wander.1);
         let range = preferred_range(stats) * self.persona.range;
-        // Where `shoot` does not hold back because of our own explosions.
+        // Closer than this, `shoot` holds back because of our own explosions.
         let blast = if stats.explosive_radius > 0.0 {
-            stats.explosive_radius + stats.radius + 0.7
+            stats.explosive_radius + stats.radius + 0.1
         } else {
-            2.0
+            0.0
         };
-        let range = range.clamp(blast, 13.0);
-        let aims = Aims::new(arena, me, fight, range);
+        let range = range.clamp((blast + 0.6).max(2.0), 13.0);
+        let aims = Aims { blast, ..Aims::new(arena, me, fight, range) };
 
         let start = play_out(arena, *body, &self.plan, self.plan_age(arena.tick), threats, 1.0);
         let mut best = (self.judge(arena, &start, body, &aims, &self.plan) - 1.5, None);
@@ -663,6 +663,8 @@ impl Bot {
         } else if let Some((target, _)) = engaged {
             // Hold the distance, keep the line of fire, and keep moving about.
             score += (end.distance(target) - range).abs() * 0.7 * weight;
+            // Nearly far enough away is of no use.
+            score += if end.distance(target) < aims.blast { 4.0 * weight } else { 0.0 };
             score += if arena.clear(end, target, 0.1) { 0.0 } else { 3.0 * weight };
             score += (end.x - self.wander.0.x).abs() * 0.15 * weight;
             score -= end.distance(start.pos).min(4.0) * 0.5 * weight;
@@ -739,6 +741,8 @@ struct Aims {
     fight: Option<(Vec2, Vec2)>,
     /// Preferred distance to them.
     range: f32,
+    /// Any closer, and it cannot shoot.
+    blast: f32,
     hill: Option<HillZone>,
     /// Somebody to hand the bomb to.
     chase: Option<Vec2>,
@@ -754,6 +758,7 @@ impl Aims {
         Self {
             fight,
             range,
+            blast: 0.0,
             hill: brief.hill,
             chase: fight.filter(|_| carrying).map(|(at, _)| at),
             flee: carrier.map(|p| p.pos.get()),
@@ -829,4 +834,104 @@ fn threats(arena: &Arena, me: PlayerId, pos: Vec2) -> Vec<Threat> {
             Threat { pos: b.pos.get(), vel: b.vel.get(), radius: b.radius.get() + blast }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::CARDS;
+    use crate::maps;
+    use crate::protocol::{GameEvent, JumpKind, SpawnKind};
+    use crate::sim::Sim;
+
+    fn with(cards: &[&str]) -> Stats {
+        let mut stats = Stats::default();
+        for name in cards {
+            (CARDS.iter().find(|c| c.name == *name).expect("a card").apply)(&mut stats);
+        }
+        stats.sanitize();
+        stats
+    }
+
+    fn think(sim: &Sim, bot: &mut Bot, me: PlayerId) -> InputFrame {
+        let (players, bullets) = (sim.player_states(), sim.bullet_states());
+        let arena = Arena::new(sim.map(), sim.tick(), 0.0, &players, &bullets, std::iter::empty());
+        bot.think(&arena, me, sim.blobs()[&me].stats())
+    }
+
+    /// Holding the button for the glider used to swallow every other jump on the way down.
+    #[test]
+    fn gliding_bots_still_jump_in_the_air() {
+        let jumps = |card: &str| {
+            let map = maps::all().into_iter().find(|m| m.name == "Loose Moorings");
+            let mut sim = Sim::new(map.expect("exists"), 3);
+            let mut bots: Vec<Bot> = (0..4).map(|i| Bot::new(i, BotLevel::Hard)).collect();
+            for id in 0..4 {
+                sim.add_blob(id, with(&[card]));
+            }
+            let mut jumps = 0;
+            for _ in 0..60 * 90 {
+                for (id, bot) in (0..).zip(&mut bots) {
+                    if !sim.blobs()[&id].alive() {
+                        let at = sim.map().def.spawns[id as usize];
+                        sim.spawn_blob(id, at, 0, SpawnKind::Respawn);
+                    }
+                    let input = think(&sim, bot, id);
+                    sim.set_input(id, input);
+                }
+                let falling: Vec<bool> =
+                    sim.player_states().iter().map(|p| p.vel.get().y > 1.5).collect();
+                sim.step();
+                jumps += sim
+                    .drain_events()
+                    .iter()
+                    .filter(|e| match e {
+                        GameEvent::Jumped { id, kind, .. } => {
+                            *kind != JumpKind::Ground && falling[*id as usize]
+                        }
+                        _ => false,
+                    })
+                    .count();
+            }
+            jumps
+        };
+        let (glider, springs) = (jumps("Dandelion"), jumps("Spring Loaded"));
+        println!("jumps while falling: {glider} with a glider, {springs} without");
+        assert!(glider * 3 > springs, "{glider} and {springs}");
+    }
+
+    /// The brawler likes to be close, and used to end up where it would have blown itself up.
+    #[test]
+    fn bots_keep_the_distance_that_their_explosions_need() {
+        let stats = with(&["Gravel Mouth", "Popcorn", "Popcorn"]);
+        let mut map = maps::all().remove(0);
+        map.props.clear();
+        map.joints.clear();
+        let mut longest = 0;
+        for seed in 0..8 {
+            let mut sim = Sim::new(map.clone(), seed);
+            let mut bot = Bot::new(seed, BotLevel::Hard);
+            bot.persona = PERSONAS[1];
+            sim.add_blob(0, stats.clone());
+            sim.add_blob(1, Stats { max_hp: 1000.0, ..Default::default() });
+            let mut quiet = 0;
+            for _ in 0..60 * 30 {
+                for id in 0..2 {
+                    if !sim.blobs()[&id].alive() {
+                        let at = sim.map().def.spawns[id as usize];
+                        sim.spawn_blob(id, at, 0, SpawnKind::Respawn);
+                    }
+                }
+                let input = think(&sim, &mut bot, 0);
+                sim.set_input(0, input);
+                sim.step();
+                let shot = |e: &GameEvent| matches!(e, GameEvent::ShotFired { id: 0, .. });
+                quiet = if sim.drain_events().iter().any(shot) { 0 } else { quiet + 1 };
+                longest = longest.max(quiet);
+            }
+        }
+        println!("longest pause: {:.1} s", longest as f32 / 60.0);
+        // Walking over takes a while; standing around took up to 23 s.
+        assert!(longest < 60 * 9, "{longest} ticks");
+    }
 }
