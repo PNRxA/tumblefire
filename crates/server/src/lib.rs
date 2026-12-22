@@ -3,17 +3,18 @@
 //! * `connection` - one task per socket: handshake, then shovelling bytes both ways.
 //! * `rooms` - the directory of rooms (join codes, quick play) and one task per room that owns
 //!   the `Room`, runs its clock and talks to connections over channels.
+//! * `limits` - what one connection, and one address, may ask for.
 //! * [`headless`] - a minimal client for tests, bots and load generation.
 
 mod connection;
 pub mod headless;
+mod limits;
 mod rooms;
 
 pub use rooms::ServerConfig;
 
 use rooms::Rooms;
 use std::future::Future;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -23,17 +24,6 @@ use tokio::time::{sleep, timeout};
 
 /// How long connections get to say goodbye when shutting down.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
-
-/// The address, if it is likely to be somebody's own. Those of this machine and of the local network
-/// may just as well be a proxy's, or belong to a whole living room.
-fn identify(ip: IpAddr) -> Option<IpAddr> {
-    let ip = ip.to_canonical();
-    let local = match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
-    };
-    (!local).then_some(ip)
-}
 
 /// Accepts connections forever.
 pub async fn serve(listener: TcpListener, settings: ServerConfig) {
@@ -65,11 +55,10 @@ pub async fn serve_until(
                     continue;
                 };
                 let rooms = rooms.clone();
-                let who = identify(peer.ip());
                 connections.spawn(async move {
                     let _slot = slot;
                     tracing::debug!(%peer, "connected");
-                    if let Err(e) = connection::run(stream, who, &rooms).await {
+                    if let Err(e) = connection::run(stream, peer.ip(), &rooms).await {
                         tracing::debug!(%peer, "connection ended: {e:#}");
                     }
                 });

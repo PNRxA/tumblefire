@@ -20,7 +20,7 @@ struct Args {
     bot_fill: u8,
     /// Round wins that win a match
     #[arg(long, env = "TUMBLEFIRE_POINTS_TO_WIN", default_value_t = 5,
-          value_parser = clap::value_parser!(u8).range(1..=50))]
+          value_parser = clap::value_parser!(u8).range(1..=15))]
     points_to_win: u8,
     /// Upper limit on simultaneous rooms
     #[arg(long, env = "TUMBLEFIRE_MAX_ROOMS", default_value_t = 200)]
@@ -28,6 +28,13 @@ struct Args {
     /// Upper limit on simultaneous connections
     #[arg(long, env = "TUMBLEFIRE_MAX_CONNECTIONS", default_value_t = 2000)]
     max_connections: usize,
+    /// Upper limit on simultaneous connections from one address (local ones are not counted)
+    #[arg(long, env = "TUMBLEFIRE_MAX_CONNECTIONS_PER_ADDRESS", default_value_t = 64)]
+    max_connections_per_address: usize,
+    /// Take players' addresses from the X-Forwarded-For header. Only behind a proxy that sets it,
+    /// or anybody can claim to be anyone
+    #[arg(long, env = "TUMBLEFIRE_TRUST_PROXY")]
+    trust_proxy: bool,
 }
 
 #[tokio::main]
@@ -44,6 +51,8 @@ async fn main() -> anyhow::Result<()> {
         points_to_win: args.points_to_win,
         max_rooms: args.max_rooms,
         max_connections: args.max_connections,
+        max_connections_per_address: args.max_connections_per_address,
+        trust_proxy: args.trust_proxy,
         ..Default::default()
     };
     serve_until(listener, settings, stop_signal()).await;

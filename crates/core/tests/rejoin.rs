@@ -509,3 +509,23 @@ fn the_oldest_member_hosts() {
     }
     assert!(lower);
 }
+
+/// Clients hear about each tick in one message, however much happens.
+#[test]
+fn a_rush_does_not_look_like_a_slow_connection() {
+    let mut g = Game::new(config(0), 2);
+    let (a, b) = (g.ids[0], g.ids[1]);
+    let mine = token(&g, b);
+    g.until(Phase::Playing);
+    g.room.drain_outbox(a);
+    for _ in 0..1000 {
+        g.room.join_as("H", PlayerLook::default(), Some(mine)).unwrap();
+    }
+    let messages = g.room.drain_outbox(a);
+    let events = |m: &ServerMsg| match m {
+        ServerMsg::Events(batch) => batch.events.len(),
+        _ => 0,
+    };
+    assert!(messages.len() <= 2, "{}", messages.len());
+    assert!(messages.iter().map(events).sum::<usize>() >= 2000);
+}

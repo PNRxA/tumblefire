@@ -1,9 +1,10 @@
+use crate::limits::Visitors;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::{Instant, MissedTickBehavior, sleep};
 use tokio_tungstenite::tungstenite::Bytes;
 use tumblefire_core::TICK_RATE;
 use tumblefire_core::maps::validate_fully;
@@ -19,6 +20,8 @@ const OUTBOX_CAPACITY: usize = 512;
 const TRIALS: usize = 2;
 /// Addresses a room keeps out at the same time.
 const MAX_BARRED: usize = 64;
+/// How long somebody waits to hear that a code is wrong, which only bothers those who try them all.
+const WRONG_CODE_DELAY: Duration = Duration::from_millis(500);
 /// No vowels, so codes do not spell words, and nothing easily confused.
 const CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
@@ -30,15 +33,33 @@ pub struct ServerConfig {
     pub max_rooms: usize,
     /// Sockets, including those that have not joined a room yet.
     pub max_connections: usize,
+    /// Not for local addresses.
+    pub max_connections_per_address: usize,
+    /// Believe a proxy that says who somebody is with `X-Forwarded-For`.
+    pub trust_proxy: bool,
     pub timing: Timing,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         let RoomConfig { bot_fill, points_to_win, timing, .. } = RoomConfig::default();
-        Self { bot_fill, points_to_win, max_rooms: 200, max_connections: 2000, timing }
+        Self {
+            bot_fill,
+            points_to_win,
+            max_rooms: 200,
+            max_connections: 2000,
+            max_connections_per_address: 64,
+            trust_proxy: false,
+            timing,
+        }
     }
 }
+
+/// Why somebody cannot join.
+pub type Refusal = (ErrorCode, &'static str);
+const NO_SUCH_ROOM: Refusal = (ErrorCode::RoomNotFound, "no room with that code");
+const NOTHING_TO_WATCH: Refusal = (ErrorCode::RoomNotFound, "there is nothing to watch right now");
+const SERVER_FULL: Refusal = (ErrorCode::ServerFull, "the server is full");
 
 /// Who a command comes from. Somebody who reconnects is the same player, but in another session;
 /// what the old connection still has to say does not count any more.
@@ -95,6 +116,10 @@ pub struct Joined {
 #[derive(Default)]
 struct Listing {
     public: bool,
+    /// Since when nobody is there.
+    vacant: Option<Instant>,
+    /// Somebody could come back to more than an empty record.
+    missed: bool,
     summary: RoomSummary,
 }
 
@@ -111,18 +136,28 @@ struct Directory {
 }
 
 pub struct Rooms {
-    settings: ServerConfig,
+    config: ServerConfig,
+    pub visitors: Visitors,
     directory: Arc<Mutex<Directory>>,
     trials: Arc<Semaphore>,
 }
 
 impl Rooms {
-    pub fn new(settings: ServerConfig) -> Self {
-        Self { settings, directory: Default::default(), trials: Arc::new(Semaphore::new(TRIALS)) }
+    pub fn new(config: ServerConfig) -> Self {
+        Self {
+            config,
+            visitors: Visitors::default(),
+            directory: Default::default(),
+            trials: Arc::new(Semaphore::new(TRIALS)),
+        }
+    }
+
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
     }
 
     /// Finds or creates the room a player asked for and seats them in it.
-    pub async fn join(&self, hello: Hello, peer: Option<IpAddr>) -> Result<Seat, ErrorCode> {
+    pub async fn join(&self, hello: Hello, peer: Option<IpAddr>) -> Result<Seat, Refusal> {
         // Rooms that quick play need not try again.
         let mut tried: Vec<String> = vec![];
         // A room can fill up or close between choosing and joining it, so quick play retries.
@@ -131,15 +166,28 @@ impl Rooms {
                 RoomSelector::Quick => match self.best_open_room(&tried, hello.spectate) {
                     Some(room) => room,
                     // Nothing to see.
-                    None if hello.spectate => return Err(ErrorCode::RoomNotFound),
-                    None => self.create(false)?,
+                    None if hello.spectate => return Err(NOTHING_TO_WATCH),
+                    None => self.create(false, peer)?,
                 },
                 RoomSelector::Code(code) => {
                     let code = code.trim().to_ascii_uppercase();
-                    let directory = self.directory.lock().unwrap();
-                    directory.rooms.get(&code).cloned().ok_or(ErrorCode::RoomNotFound)?
+                    if !self.visitors.may_try_code(peer) {
+                        return Err((
+                            ErrorCode::RoomNotFound,
+                            "too many wrong codes, wait a minute",
+                        ));
+                    }
+                    let room = self.directory.lock().unwrap().rooms.get(&code).cloned();
+                    match room {
+                        Some(room) => room,
+                        None => {
+                            self.visitors.wrong_code(peer);
+                            sleep(WRONG_CODE_DELAY).await;
+                            return Err(NO_SUCH_ROOM);
+                        }
+                    }
                 }
-                RoomSelector::Create { private } => self.create(*private)?,
+                RoomSelector::Create { private } => self.create(*private, peer)?,
             };
             let (reply, response) = oneshot::channel();
             let guest = Guest {
@@ -157,15 +205,20 @@ impl Rooms {
                     return Ok(Seat { me, room: room.commands, reliable, snapshots, farewell });
                 }
                 Ok(Err(_)) if hello.room == RoomSelector::Quick => continue,
-                Ok(Err(JoinError::Full)) => return Err(ErrorCode::RoomFull),
-                Ok(Err(JoinError::Barred)) => return Err(ErrorCode::Kicked),
+                Ok(Err(JoinError::Full)) => return Err((ErrorCode::RoomFull, "that room is full")),
+                Ok(Err(JoinError::Barred)) => {
+                    return Err((
+                        ErrorCode::Kicked,
+                        "you were removed from that room not long ago",
+                    ));
+                }
                 Err(_) => continue,
             }
         }
         // A room by code that kept closing is gone; otherwise we are overrun.
         match hello.room {
-            RoomSelector::Code(_) => Err(ErrorCode::RoomNotFound),
-            _ => Err(ErrorCode::ServerFull),
+            RoomSelector::Code(_) => Err(NO_SUCH_ROOM),
+            _ => Err(SERVER_FULL),
         }
     }
 
@@ -200,13 +253,16 @@ impl Rooms {
         rooms
     }
 
-    fn create(&self, private: bool) -> Result<RoomHandle, ErrorCode> {
+    fn create(&self, private: bool, peer: Option<IpAddr>) -> Result<RoomHandle, Refusal> {
         let mut directory = self.directory.lock().unwrap();
         if directory.closed {
-            return Err(ErrorCode::Closed);
+            return Err((ErrorCode::Closed, "the server is shutting down"));
         }
-        if directory.rooms.len() >= self.settings.max_rooms {
-            return Err(ErrorCode::ServerFull);
+        if !self.visitors.may_open_room(peer) {
+            return Err((ErrorCode::ServerFull, "you have opened too many rooms, wait a minute"));
+        }
+        if directory.rooms.len() >= self.config.max_rooms && !directory.evict() {
+            return Err(SERVER_FULL);
         }
         let code = loop {
             let code: String = (0..ROOM_CODE_LEN)
@@ -219,15 +275,17 @@ impl Rooms {
         let config = RoomConfig {
             code: code.clone(),
             private,
-            bot_fill: self.settings.bot_fill,
-            points_to_win: self.settings.points_to_win,
-            timing: self.settings.timing.clone(),
+            bot_fill: self.config.bot_fill,
+            points_to_win: self.config.points_to_win,
+            timing: self.config.timing.clone(),
             seed: rand::random(),
             ..Default::default()
         };
         let (commands, inbox) = mpsc::channel(1024);
         let room = Room::new(config);
-        let listing = Listing { public: !private, summary: room.summary() };
+        // Not vacant: somebody is on their way.
+        let summary = room.summary();
+        let listing = Listing { public: !private, vacant: None, missed: false, summary };
         let handle = RoomHandle { commands, listing: Arc::new(Mutex::new(listing)) };
         let task = RoomTask {
             code: code.clone(),
@@ -239,11 +297,13 @@ impl Rooms {
             trials: self.trials.clone(),
             commands: handle.commands.downgrade(),
             listing: handle.listing.clone(),
+            vacant: None,
         };
         tracing::info!(room = %code, private, rooms = directory.rooms.len() + 1, "room opened");
         directory.rooms.insert(code.clone(), handle.clone());
         // The guard also covers a panicking room, which must not stay listed.
-        let unlist = Unlist { directory: self.directory.clone(), code };
+        let listing = handle.listing.clone();
+        let unlist = Unlist { directory: self.directory.clone(), code, listing };
         tokio::spawn(async move {
             let _unlist = unlist;
             task.run(inbox).await;
@@ -264,6 +324,24 @@ impl Rooms {
     }
 }
 
+impl Directory {
+    /// Closes a room nobody is in, to make room for another one: the one with the least to come back
+    /// to, or else the one that has been empty for longest.
+    fn evict(&mut self) -> bool {
+        let vacant = |r: &RoomHandle| {
+            let listing = r.listing.lock().unwrap();
+            Some((listing.missed, listing.vacant?))
+        };
+        let candidates = self.rooms.iter().filter_map(|(code, r)| Some((vacant(r)?, code)));
+        let Some((_, code)) = candidates.min() else { return false };
+        let code = code.clone();
+        // It ends when nobody can reach it any more.
+        self.rooms.remove(&code);
+        tracing::info!(room = %code, "room closed early to make room");
+        true
+    }
+}
+
 impl RoomHandle {
     fn code(&self) -> String {
         self.listing.lock().unwrap().summary.code.clone()
@@ -274,6 +352,7 @@ impl RoomHandle {
 struct Unlist {
     directory: Arc<Mutex<Directory>>,
     code: String,
+    listing: Arc<Mutex<Listing>>,
 }
 
 impl Drop for Unlist {
@@ -282,7 +361,11 @@ impl Drop for Unlist {
             tracing::error!(room = %self.code, "room crashed");
         }
         if let Ok(mut directory) = self.directory.lock() {
-            directory.rooms.remove(&self.code);
+            // It may have been evicted, and its code used again.
+            let listed = directory.rooms.get(&self.code);
+            if listed.is_some_and(|r| Arc::ptr_eq(&r.listing, &self.listing)) {
+                directory.rooms.remove(&self.code);
+            }
             tracing::info!(room = %self.code, rooms = directory.rooms.len(), "room closed");
         }
     }
@@ -311,6 +394,7 @@ struct RoomTask {
     /// For the results.
     commands: mpsc::WeakSender<Command>,
     listing: Arc<Mutex<Listing>>,
+    vacant: Option<Instant>,
 }
 
 impl RoomTask {
@@ -467,8 +551,14 @@ impl RoomTask {
         }
     }
 
-    fn publish(&self) {
-        let listing = Listing { public: self.room.settings().public, summary: self.room.summary() };
+    fn publish(&mut self) {
+        self.vacant = self.clients.is_empty().then(|| self.vacant.unwrap_or_else(Instant::now));
+        let listing = Listing {
+            public: self.room.settings().public,
+            vacant: self.vacant,
+            missed: self.room.missed(),
+            summary: self.room.summary(),
+        };
         *self.listing.lock().unwrap() = listing;
     }
 

@@ -4,7 +4,9 @@ use futures_util::SinkExt;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, interval, timeout};
+use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tumblefire_core::bots::{Autopilot, BotLevel};
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
@@ -139,7 +141,7 @@ async fn garbage_and_floods_end_the_connection() {
     }
 
     let mut c = HeadlessClient::join(&url, "Flood", RoomSelector::Quick).await.unwrap();
-    for _ in 0..1500 {
+    for _ in 0..4000 {
         if c.send(&ClientMsg::Emote(1)).await.is_err() {
             break;
         }
@@ -398,4 +400,256 @@ async fn an_abandoned_room_waits_for_its_players() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     let gone = HeadlessClient::join(&url, "Me", RoomSelector::Code(was.room.code)).await;
     assert!(gone.is_err_and(|e| e.to_string().contains("RoomNotFound")));
+}
+
+// ---------------------------------------------------------------- abuse
+
+/// Says hello through a pretended proxy, from a certain address.
+async fn from_address(url: &str, address: &str, room: RoomSelector) -> Result<Welcome, ServerMsg> {
+    let mut request = url.into_client_request().unwrap();
+    // Whatever clients claim themselves comes first.
+    let header = format!("198.51.100.7, {address}");
+    request.headers_mut().insert("x-forwarded-for", header.parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let _ = socket.send(Message::binary(encode(&ClientMsg::Hello(hello("X", room))))).await;
+    loop {
+        match futures_util::StreamExt::next(&mut socket).await.unwrap().unwrap() {
+            Message::Binary(bytes) => match decode(&bytes).unwrap() {
+                ServerMsg::Welcome(welcome) => return Ok(*welcome),
+                other => return Err(other),
+            },
+            _ => continue,
+        }
+    }
+}
+
+fn hello(name: &str, room: RoomSelector) -> Hello {
+    let (version, look, name) = (PROTOCOL_VERSION, PlayerLook::default(), name.into());
+    Hello { version, name, look, room, rejoin: None, spectate: false }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, ServerMsg>) -> (ErrorCode, String) {
+    match result {
+        Err(ServerMsg::Error { code, message }) => (code, message),
+        other => panic!("{other:?}"),
+    }
+}
+
+const PRIVATE: RoomSelector = RoomSelector::Create { private: true };
+
+#[tokio::test]
+async fn pings_have_their_limits() {
+    let url = start_server().await;
+    // Before hello as well as after.
+    for joined in [false, true] {
+        let (mut socket, _) = connect_async(&url).await.unwrap();
+        if joined {
+            let hello = ClientMsg::Hello(hello("P", RoomSelector::Quick));
+            socket.send(Message::binary(encode(&hello))).await.unwrap();
+        }
+        let flood = async {
+            // Without ever reading the answers.
+            while socket.send(Message::Ping(vec![0; 125].into())).await.is_ok() {}
+        };
+        timeout(Duration::from_secs(5), flood).await.expect("still connected");
+    }
+}
+
+#[tokio::test]
+async fn abandoned_rooms_make_room() {
+    let settings = ServerConfig { max_rooms: 3, ..Default::default() };
+    let url = start_server_with(settings).await;
+    let mut kept = HeadlessClient::join(&url, "Kept", PRIVATE).await.unwrap();
+    for _ in 0..20 {
+        drop(HeadlessClient::join(&url, "Gone", PRIVATE).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    // The ones with people in them stay.
+    let code = kept.welcome.room.code.clone();
+    HeadlessClient::join(&url, "Friend", RoomSelector::Code(code)).await.unwrap();
+    kept.send(&ClientMsg::Ping { time: 1 }).await.unwrap();
+    wait_for(&mut kept, |m| matches!(m, ServerMsg::Pong { .. }).then_some(())).await;
+}
+
+#[tokio::test]
+async fn one_address_cannot_have_everything() {
+    let settings = ServerConfig {
+        trust_proxy: true,
+        max_connections_per_address: 3,
+        bot_fill: 0,
+        ..Default::default()
+    };
+    let url = start_server_with(settings).await;
+    let mut opened = 0;
+    let why = loop {
+        match from_address(&url, "203.0.113.5", PRIVATE).await {
+            Ok(_) => opened += 1,
+            refusal => break refused(refusal),
+        }
+        // Give the server time to notice that we are gone.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!((10..15).contains(&opened), "{opened}");
+    assert_eq!(
+        why,
+        (ErrorCode::ServerFull, "you have opened too many rooms, wait a minute".into())
+    );
+
+    // Guessing codes does not work for long, not even with the right one in the end.
+    let code = from_address(&url, "203.0.113.6", PRIVATE).await.unwrap().room.code;
+    let mut guesses = tokio::task::JoinSet::new();
+    for _ in 0..7 {
+        for _ in 0..2 {
+            let url = url.clone();
+            let nowhere = RoomSelector::Code("AAAA".into());
+            guesses.spawn(async move { from_address(&url, "203.0.113.7", nowhere).await });
+        }
+        while let Some(guess) = guesses.join_next().await {
+            assert_eq!(refused(guess.unwrap()).0, ErrorCode::RoomNotFound);
+        }
+    }
+    let room = RoomSelector::Code(code);
+    let blocked = refused(from_address(&url, "203.0.113.7", room.clone()).await);
+    assert_eq!(blocked.1, "too many wrong codes, wait a minute");
+    // Somebody else is not affected.
+    from_address(&url, "203.0.113.8", room).await.unwrap();
+
+    // Connections. Dropping the answer would close them, so these say nothing.
+    let mut request = url.as_str().into_client_request().unwrap();
+    request.headers_mut().insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    let mut idle = vec![];
+    for _ in 0..3 {
+        idle.push(connect_async(request.clone()).await.unwrap());
+    }
+    let full = refused(from_address(&url, "203.0.113.9", RoomSelector::Quick).await);
+    assert_eq!(full.1, "too many connections from your address");
+}
+
+/// After a stall, everything arrives at once.
+#[tokio::test]
+async fn late_input_is_not_a_flood() {
+    let url = start_server().await;
+    let mut c = HeadlessClient::join(&url, "Late", RoomSelector::Quick).await.unwrap();
+    for seq in 1..=14 * 60 {
+        let input = InputFrame { seq, ..Default::default() };
+        c.send(&ClientMsg::Input(input)).await.unwrap();
+    }
+    let done = |m: &ServerMsg| matches!(m, ServerMsg::Snapshot(s) if s.ack_seq == 14 * 60);
+    wait_for(&mut c, |m| done(m).then_some(())).await;
+}
+
+// ---------------------------------------------------------------- settings and company
+
+async fn set(c: &mut HeadlessClient, change: impl FnOnce(&mut RoomSettings)) {
+    let mut settings = c.welcome.settings.clone();
+    change(&mut settings);
+    c.send(&ClientMsg::SetSettings(settings.clone())).await.unwrap();
+    let changed = |e: &GameEvent| *e == GameEvent::SettingsChanged(settings.clone());
+    wait_for(c, |m| event(m, changed)).await;
+    c.welcome.settings = settings;
+}
+
+fn bad_request(m: &ServerMsg) -> Option<String> {
+    match m {
+        ServerMsg::Error { code: ErrorCode::BadRequest, message } => Some(message.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn looking_around_first() {
+    let url = start_server().await;
+    assert!(HeadlessClient::list(&url).await.unwrap().is_empty());
+    let watch = Hello { spectate: true, ..hello("S", RoomSelector::Quick) };
+    let nothing = HeadlessClient::enter(&url, watch.clone()).await.err().unwrap();
+    assert!(nothing.to_string().contains("nothing to watch"));
+
+    let mut host = HeadlessClient::join(&url, "Host", RoomSelector::Quick).await.unwrap();
+    let _hidden = HeadlessClient::join(&url, "Hidden", PRIVATE).await.unwrap();
+    let code = host.welcome.room.code.clone();
+    set(&mut host, |s| (s.mode, s.teams, s.max_players) = (Mode::Stock, 2, 2)).await;
+    let rooms = HeadlessClient::list(&url).await.unwrap();
+    assert_eq!(rooms.len(), 1);
+    let r = &rooms[0];
+    assert_eq!((&r.code, r.mode, r.teams, r.max_players), (&code, Mode::Stock, 2, 2));
+    assert_eq!((r.humans, r.players, r.spectators), (1, 1, 0));
+
+    // Watching does not need a place.
+    let _guest = HeadlessClient::join(&url, "Guest", RoomSelector::Quick).await.unwrap();
+    let watcher = HeadlessClient::enter(&url, watch).await.unwrap();
+    assert_eq!(watcher.welcome.room.code, code);
+    let r = HeadlessClient::list(&url).await.unwrap().remove(0);
+    assert_eq!((r.humans, r.players, r.spectators), (2, 2, 1));
+
+    // Asking and joining on the same connection.
+    let ask = ClientMsg::ListRooms { version: PROTOCOL_VERSION };
+    let (mut socket, answer) = HeadlessClient::handshake(&url, &ask).await.unwrap();
+    assert!(matches!(answer, ServerMsg::RoomList(rooms) if rooms.len() == 1));
+    let join = ClientMsg::Hello(hello("Q", RoomSelector::Code(code)));
+    socket.send(Message::binary(encode(&join))).await.unwrap();
+    let full = futures_util::StreamExt::next(&mut socket).await.unwrap().unwrap();
+    let full = decode::<ServerMsg>(&full.into_data()).unwrap();
+    assert!(matches!(full, ServerMsg::Error { code: ErrorCode::RoomFull, .. }), "{full:?}");
+
+    // A private room disappears from the list, but not for those who know it.
+    set(&mut host, |s| s.public = false).await;
+    assert!(HeadlessClient::list(&url).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hosts_bring_maps() {
+    let url = start_server().await;
+    let mut host = HeadlessClient::join(&url, "Host", PRIVATE).await.unwrap();
+    let room = RoomSelector::Code(host.welcome.room.code.clone());
+    let mut guest = HeadlessClient::join(&url, "Guest", room).await.unwrap();
+
+    let mut map = tumblefire_core::maps::all().remove(0);
+    map.name = "Mine".into();
+    let maps: Vec<MapDef> =
+        (0..MAX_CUSTOM_MAPS).map(|i| MapDef { name: format!("Mine {i}"), ..map.clone() }).collect();
+    let big = maps.clone();
+    set(&mut host, |s| (s.maps, s.custom_maps) = (vec![], big)).await;
+    let theirs = |m: &ServerMsg| {
+        event(m, |e| matches!(e, GameEvent::SettingsChanged(s) if s.custom_maps == maps))
+    };
+    wait_for(&mut guest, theirs).await;
+    let mine =
+        |e: &GameEvent| matches!(e, GameEvent::MapChanged(m) if m.def.name.starts_with("Mine"));
+    wait_for(&mut guest, |m| event(m, mine)).await;
+
+    // One that looks fine, until somebody starts there.
+    let mut trap = map.clone();
+    trap.statics.clear();
+    let mut settings = host.welcome.settings.clone();
+    settings.custom_maps = vec![trap];
+    host.send(&ClientMsg::SetSettings(settings.clone())).await.unwrap();
+    let why = wait_for(&mut host, bad_request).await;
+    assert!(why.contains("Mine"), "{why}");
+    // Guests can not.
+    guest.send(&ClientMsg::SetSettings(settings)).await.unwrap();
+    assert_eq!(wait_for(&mut guest, bad_request).await, "only the host can change the settings");
+    // And nobody can send more than so much.
+    host.socket().send(Message::binary(vec![9; MAX_SETTINGS_BYTES + 1])).await.unwrap();
+    let ended = async { while host.recv().await.is_ok() {} };
+    timeout(Duration::from_secs(5), ended).await.expect("still connected");
+}
+
+#[tokio::test]
+async fn removed_people_stay_out() {
+    let url = start_server().await;
+    let mut host = HeadlessClient::join(&url, "Host", PRIVATE).await.unwrap();
+    let room = RoomSelector::Code(host.welcome.room.code.clone());
+    let mut pest = HeadlessClient::join(&url, "Pest", room.clone()).await.unwrap();
+    host.send(&ClientMsg::Kick { target: pest.welcome.you }).await.unwrap();
+    let kicked = |m: &ServerMsg| match m {
+        ServerMsg::Error { code: ErrorCode::Kicked, message } => Some(message.clone()),
+        _ => None,
+    };
+    let why = wait_for(&mut pest, kicked).await;
+    assert!(!why.is_empty());
+    let token = Some(pest.welcome.rejoin);
+    let back = HeadlessClient::join_as(&url, "Pest", room.clone(), token).await;
+    assert!(back.is_err_and(|e| e.to_string().contains("Kicked")));
+    // This address could be anybody's, so others can still come.
+    HeadlessClient::join(&url, "Friend", room).await.unwrap();
 }

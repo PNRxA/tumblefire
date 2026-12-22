@@ -1,3 +1,4 @@
+use crate::limits::{Bucket, identify};
 use crate::rooms::{Command, Rooms, Seat};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -6,6 +7,9 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::handshake::server::{
+    Callback, ErrorResponse, Request, Response,
+};
 use tokio_tungstenite::tungstenite::{Bytes, Message, protocol::WebSocketConfig};
 use tumblefire_core::protocol::*;
 
@@ -13,26 +17,66 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Clients send input continuously and pings otherwise, so silence means a dead link.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
-/// Sustained message rate that counts as flooding. Normal clients send about 60 per second.
-const MAX_MESSAGES_PER_SECOND: u32 = 400;
+/// What exceeds this counts as flooding. Normal clients send about 60 per second, and all of them at
+/// once after a stall, which can take almost as long as [`IDLE_TIMEOUT`].
+const MESSAGES: Bucket = Bucket::new(400.0, 1200.0);
+/// Pings and the like, each of which has to be answered.
+const CONTROL_FRAMES: Bucket = Bucket::new(5.0, 30.0);
+/// Unsent bytes per connection, on top of a message that is being sent. A peer that sends but does
+/// not read would have us store the answers forever.
+const MAX_UNSENT: usize = 256 * 1024 + 2 * MAX_SETTINGS_BYTES;
 /// How long one can look at the list of rooms.
 const BROWSE_TIMEOUT: Duration = Duration::from_secs(180);
-const LISTS: Bucket = Bucket { per_second: 1.0, burst: 5.0, level: 5.0, at: None };
+const LISTS: Bucket = Bucket::new(1.0, 5.0);
 /// Settings can be big, so they have an allowance of their own.
-const SETTINGS: Bucket = Bucket { per_second: 1.0, burst: 5.0, level: 5.0, at: None };
+const SETTINGS: Bucket = Bucket::new(1.0, 5.0);
 /// Everything but input frames has a much smaller allowance; what exceeds it is ignored.
-const OTHER_MESSAGES: Bucket = Bucket { per_second: 10.0, burst: 30.0, level: 30.0, at: None };
+const OTHER_MESSAGES: Bucket = Bucket::new(10.0, 30.0);
 
-type Socket = WebSocketStream<TcpStream>;
+struct Socket {
+    stream: WebSocketStream<TcpStream>,
+    control_frames: Bucket,
+}
 
-/// `peer`: the other side's address, if that says anything about who it is.
-pub async fn run(stream: TcpStream, peer: Option<IpAddr>, rooms: &Rooms) -> anyhow::Result<()> {
+/// Looks for the address a proxy has seen.
+struct Forwarded<'a>(&'a mut Option<IpAddr>);
+
+impl Callback for Forwarded<'_> {
+    #[allow(clippy::result_large_err)] // not our choice
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        // The last one is from the proxy; those before it are whatever the client claims.
+        let header = request.headers().get_all("x-forwarded-for").iter().next_back();
+        let last = header.and_then(|h| h.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+        *self.0 = last.or(*self.0);
+        Ok(response)
+    }
+}
+
+pub async fn run(stream: TcpStream, address: IpAddr, rooms: &Rooms) -> anyhow::Result<()> {
     stream.set_nodelay(true)?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_SETTINGS_BYTES))
-        .max_frame_size(Some(MAX_SETTINGS_BYTES));
-    let accept = tokio_tungstenite::accept_async_with_config(stream, Some(config));
-    let mut socket = timeout(HANDSHAKE_TIMEOUT, accept).await.context("handshake timeout")??;
+        .max_frame_size(Some(MAX_SETTINGS_BYTES))
+        .max_write_buffer_size(MAX_UNSENT);
+    let mut forwarded = Some(address);
+    let mut ignored = None;
+    let trust = rooms.config().trust_proxy;
+    let callback = Forwarded(if trust { &mut forwarded } else { &mut ignored });
+    let accept = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(config));
+    let stream = timeout(HANDSHAKE_TIMEOUT, accept).await.context("handshake timeout")??;
+    let mut socket = Socket { stream, control_frames: CONTROL_FRAMES };
+    let peer = forwarded.and_then(identify);
+    let _visit = match peer {
+        None => None,
+        Some(ip) => match rooms.visitors.enter(ip, rooms.config().max_connections_per_address) {
+            None => {
+                let message = "too many connections from your address";
+                reject(&mut socket, ErrorCode::ServerFull, message).await?;
+                bail!(message);
+            }
+            visit => visit,
+        },
+    };
 
     let Some(first) = browse(&mut socket, rooms).await? else { return Ok(()) };
     let seat = match greet(&first, peer, rooms).await {
@@ -93,48 +137,12 @@ async fn greet(
     let Ok(ClientMsg::Hello(hello)) = decode(first) else {
         return Err((ErrorCode::BadMessage, "malformed Hello".into()));
     };
-    let watch = hello.spectate && hello.room == RoomSelector::Quick;
-    rooms.join(hello, peer).await.map_err(|code| {
-        let message = match code {
-            ErrorCode::RoomNotFound if watch => "there is nothing to watch right now",
-            ErrorCode::Kicked => "you were removed from that room not long ago",
-            ErrorCode::RoomNotFound => "no room with that code",
-            ErrorCode::RoomFull => "that room is full",
-            ErrorCode::Closed => "the server is shutting down",
-            _ => "the server is full",
-        };
-        (code, message.into())
-    })
-}
-
-/// Token bucket.
-struct Bucket {
-    per_second: f32,
-    burst: f32,
-    level: f32,
-    at: Option<Instant>,
-}
-
-impl Bucket {
-    /// Whether one more message is within the allowance.
-    fn take(&mut self, now: Instant) -> bool {
-        let passed = self.at.map_or(0.0, |at| (now - at).as_secs_f32());
-        self.at = Some(now);
-        self.level = (self.level + passed * self.per_second).min(self.burst);
-        let ok = self.level >= 1.0;
-        self.level -= ok as u8 as f32;
-        ok
-    }
+    rooms.join(hello, peer).await.map_err(|(code, message)| (code, message.into()))
 }
 
 /// Relays between socket and room until either side is done.
 async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
-    let mut all_messages = Bucket {
-        per_second: MAX_MESSAGES_PER_SECOND as f32,
-        burst: MAX_MESSAGES_PER_SECOND as f32,
-        level: MAX_MESSAGES_PER_SECOND as f32,
-        at: None,
-    };
+    let mut all_messages = MESSAGES;
     let (mut other_messages, mut settings) = (OTHER_MESSAGES, SETTINGS);
     let mut heard = Instant::now();
     loop {
@@ -147,7 +155,7 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                     if let Some((code, message)) = seat.farewell.get() {
                         return reject(socket, *code, message).await;
                     }
-                    let _ = timeout(SEND_TIMEOUT, socket.close(None)).await;
+                    let _ = timeout(SEND_TIMEOUT, socket.stream.close(None)).await;
                     return Ok(());
                 }
             },
@@ -197,41 +205,28 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
 
 /// Next binary message; `None` once the peer has closed. Pings are answered by the library.
 async fn next_binary(socket: &mut Socket) -> anyhow::Result<Option<Bytes>> {
-    while let Some(message) = socket.next().await {
+    while let Some(message) = socket.stream.next().await {
         match message? {
             Message::Binary(bytes) => return Ok(Some(bytes)),
             Message::Close(_) => return Ok(None),
             Message::Text(_) => bail!("unexpected text frame"),
-            _ => {}
+            _ if socket.control_frames.take(Instant::now()) => {}
+            _ => bail!("flooding with pings"),
         }
     }
     Ok(None)
 }
 
 async fn send(socket: &mut Socket, bytes: Bytes) -> anyhow::Result<()> {
-    timeout(SEND_TIMEOUT, socket.send(Message::Binary(bytes))).await.context("send timeout")??;
+    timeout(SEND_TIMEOUT, socket.stream.send(Message::Binary(bytes)))
+        .await
+        .context("send timeout")??;
     Ok(())
 }
 
 async fn reject(socket: &mut Socket, code: ErrorCode, message: &str) -> anyhow::Result<()> {
     let error = ServerMsg::Error { code, message: message.into() };
     send(socket, encode(&error).into()).await?;
-    let _ = timeout(SEND_TIMEOUT, socket.close(None)).await;
+    let _ = timeout(SEND_TIMEOUT, socket.stream.close(None)).await;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bucket_refills() {
-        let mut bucket = Bucket { per_second: 10.0, burst: 5.0, level: 5.0, at: None };
-        let start = Instant::now();
-        assert_eq!((0..20).filter(|_| bucket.take(start)).count(), 5);
-        let later = start + Duration::from_millis(210);
-        assert_eq!((0..20).filter(|_| bucket.take(later)).count(), 2);
-        let much_later = start + Duration::from_secs(60);
-        assert_eq!((0..20).filter(|_| bucket.take(much_later)).count(), 5);
-    }
 }

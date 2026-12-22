@@ -27,8 +27,11 @@ None of these need Godot. `cargo test -p tumblefire-core` covers codec, simulati
 ```sh
 # Two headless players for a minute, optionally in a certain room.
 cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 2 [CODE]
+# The same in a room of their own, in teams, with a bot, and one who watches; all options are
+# explained in the example.
+cargo run -p tumblefire-server --example bot -- ws://127.0.0.1:7777 60 3 create mode=hill teams=2 bots=expert spectate=1
 # Bots against bots at full speed, with statistics: 4 bots, 30 simulated minutes, seed 1.
-cargo run --release -p tumblefire-core --example botlab -- 4 30 1
+cargo run --release -p tumblefire-core --example botlab -- 4 30 1 [mode=stock teams=2 levels=easy,hard]
 ```
 
 How the controls feel can be measured: `cargo test -p tumblefire-client feel_report -- --ignored

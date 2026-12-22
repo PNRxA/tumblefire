@@ -117,6 +117,16 @@ struct Member {
 }
 
 impl Member {
+    /// In one message per tick, or a lot happening at once would look like a slow connection.
+    fn queue(&mut self, batch: EventBatch) {
+        match self.outbox.last_mut() {
+            Some(ServerMsg::Events(last)) if last.tick == batch.tick => {
+                last.events.extend(batch.events);
+            }
+            _ => self.outbox.push(ServerMsg::Events(batch)),
+        }
+    }
+
     fn forgo_cards(&mut self) {
         self.offer = None;
         self.owed = 0;
@@ -649,7 +659,7 @@ impl Room {
         let batch = EventBatch { tick: self.sim.tick(), events: std::mem::take(&mut self.pending) };
         let humans = self.members.iter_mut().filter(|(_, m)| m.bot.is_none());
         for (_, member) in humans.filter(|&(&id, _)| Some(id) != except) {
-            member.outbox.push(ServerMsg::Events(batch.clone()));
+            member.queue(batch.clone());
         }
     }
 
@@ -659,7 +669,7 @@ impl Room {
         self.flush_events();
         let tick = self.sim.tick();
         if let Some(m) = self.members.get_mut(&id).filter(|m| m.bot.is_none()) {
-            m.outbox.push(ServerMsg::Events(EventBatch { tick, events: vec![event] }));
+            m.queue(EventBatch { tick, events: vec![event] });
         }
     }
 

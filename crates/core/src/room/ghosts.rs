@@ -78,6 +78,12 @@ impl Room {
         !self.ghosts.is_empty()
     }
 
+    /// Whether any of them has something to come back to.
+    pub fn missed(&self) -> bool {
+        let e = |g: &Ghost| g.member.entry.score > 0 || !g.member.entry.cards.is_empty();
+        self.ghosts.iter().any(e)
+    }
+
     /// Whether joining with this token means carrying on.
     pub fn knows(&self, token: RejoinToken) -> bool {
         let known = self.ghosts.iter().any(|g| g.member.token == token)
