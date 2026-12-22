@@ -77,7 +77,8 @@ pub struct Room {
     playing_since: Tick,
     /// When the arena started closing in.
     sudden_death: Option<Tick>,
-    closing: f32,
+    /// When all but one were out.
+    settling: Option<Tick>,
     /// Outcome of the last round of this match.
     last_round: Option<Option<PlayerId>>,
     standings: Vec<Standing>,
@@ -107,7 +108,7 @@ impl Room {
             phase_end: None,
             playing_since: 0,
             sudden_death: None,
-            closing: 0.0,
+            settling: None,
             last_round: None,
             standings: vec![],
             map_bag: vec![],
@@ -172,7 +173,7 @@ impl Room {
             tick: self.sim.tick(),
             ack_seq: self.members.get(&id).map_or(0, |m| m.ack_seq),
             phase: self.phase(),
-            closing: self.closing.into(),
+            closing: self.sim.closing().into(),
             players,
             bullets: self.sim.bullet_states(),
             props: self.sim.prop_states(),
@@ -444,6 +445,11 @@ impl Room {
     /// Takes a blob out of the current round, as if it had fallen out of the arena.
     pub fn eliminate(&mut self, id: PlayerId) {
         self.sim.kill_blob(id, None, DamageKind::RingOut, Vec2::ZERO);
+    }
+
+    /// Damages a blob, on nobody's account.
+    pub fn hurt(&mut self, id: PlayerId, amount: f32) {
+        self.sim.damage_blob(id, amount, None, DamageKind::Crush, Vec2::ZERO);
     }
 
     /// Gives a member a card and applies its effects.

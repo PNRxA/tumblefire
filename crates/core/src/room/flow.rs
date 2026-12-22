@@ -27,13 +27,7 @@ impl Room {
         self.drive_bots();
         if let Some(since) = self.sudden_death {
             let elapsed = self.sim.tick() - since;
-            let Timing { closing, overtime, .. } = self.config.timing;
-            self.set_closing(elapsed as f32 * DT / closing.max(DT));
-            if let Some(over) = elapsed.checked_sub(ticks(closing + overtime))
-                && over.is_multiple_of(TICK_RATE)
-            {
-                self.wear_down(over / TICK_RATE);
-            }
+            self.sim.set_closing(elapsed as f32 * DT / self.config.timing.closing.max(DT));
         }
         self.sim.step();
         for event in self.sim.drain_events() {
@@ -57,7 +51,7 @@ impl Room {
         let defs = self.sim.props();
         let props = states.iter().filter_map(|s| Some((*s, &*defs.get(&s.id)?.def)));
         let (map, tick) = (self.sim.map(), self.sim.tick());
-        let arena = Arena::new(map, tick, self.closing, &players, &bullets, props);
+        let arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props);
         let mut inputs = vec![];
         for (&id, member) in &mut self.members {
             if let (Some(bot), Some(blob)) = (&mut member.bot, self.sim.blobs().get(&id)) {
@@ -66,20 +60,6 @@ impl Room {
         }
         for (id, input) in inputs {
             self.sim.set_input(id, input);
-        }
-    }
-
-    fn set_closing(&mut self, amount: f32) {
-        self.closing = amount.clamp(0.0, 1.0);
-        self.sim.set_closing(self.closing);
-    }
-
-    /// Hurts everybody alike, more each `round` (once per second).
-    fn wear_down(&mut self, round: u32) {
-        for id in self.living() {
-            let max_hp = self.sim.blobs()[&id].stats().max_hp;
-            let amount = max_hp * (0.1 + 0.05 * round as f32);
-            self.sim.damage_blob(id, amount, None, DamageKind::SuddenDeath, vec2(0.0, 1.0));
         }
     }
 
@@ -205,7 +185,10 @@ impl Room {
             Phase::Playing => {
                 let living = self.living();
                 if living.len() <= 1 {
-                    self.end_round(living.first().copied());
+                    let since = *self.settling.get_or_insert(tick);
+                    if living.is_empty() || tick - since >= ticks(timing.settle) {
+                        self.end_round(living.first().copied());
+                    }
                 } else if self.sudden_death.is_none()
                     && tick - self.playing_since >= ticks(timing.sudden_death_after)
                 {
@@ -259,7 +242,7 @@ impl Room {
     pub(super) fn start_warmup(&mut self) {
         self.reset_match();
         self.sudden_death = None;
-        self.set_closing(0.0);
+        self.sim.set_closing(0.0);
         self.enter(Phase::Warmup, None);
         let ids: Vec<PlayerId> = self.members.keys().copied().collect();
         let living = self.living();
@@ -284,7 +267,7 @@ impl Room {
         }
         self.round += 1;
         self.sudden_death = None;
-        self.set_closing(0.0);
+        self.sim.set_closing(0.0);
         self.enter(Phase::Countdown, Some(self.config.timing.countdown));
         let map = self.next_map();
         self.sim.load_map(map);
@@ -329,6 +312,7 @@ impl Room {
 
     fn start_fighting(&mut self) {
         self.playing_since = self.sim.tick();
+        self.settling = None;
         self.enter(Phase::Playing, None);
         for &id in self.members.keys() {
             self.sim.set_frozen(id, false);
@@ -337,7 +321,7 @@ impl Room {
 
     fn end_round(&mut self, winner: Option<PlayerId>) {
         self.sudden_death = None;
-        self.set_closing(0.0);
+        self.sim.set_closing(0.0);
         self.last_round = Some(winner);
         if let Some(m) = winner.and_then(|id| self.members.get_mut(&id)) {
             m.entry.score = m.entry.score.saturating_add(1);
@@ -509,7 +493,9 @@ impl Room {
                 self.spawn(id, pos, 0, SpawnKind::RoundStart);
             }
             // A bot appearing out of thin air in the middle of a fight would be unfair.
-            Phase::Playing if self.sudden_death.is_none() && !bot => self.drop_in(id),
+            Phase::Playing if self.sudden_death.is_none() && self.settling.is_none() && !bot => {
+                self.drop_in(id)
+            }
             Phase::Playing => {}
             Phase::RoundEnd => {
                 if let Some(winner) = self.last_round {

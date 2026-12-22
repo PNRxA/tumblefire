@@ -122,7 +122,7 @@ impl Game {
         for id in losers {
             self.room.eliminate(id);
         }
-        self.tick();
+        self.run(0.3);
         assert_eq!(self.phase(), Phase::RoundEnd);
     }
 }
@@ -311,20 +311,34 @@ fn sudden_death_closes_in_and_ends_the_round() {
     assert!(g.state(late).alive() && !g.state(late).flags.contains(PlayerFlags::WAITING));
 }
 
+/// Exploding on death takes a moment. A winner who does not outlive it has not won.
 #[test]
-fn hiding_in_the_middle_does_not_last() {
-    // Plenty of room left even at the end of the closing.
-    let timing = Timing { sudden_death_after: 0.5, closing: 1e6, ..timing() };
-    let quick = Timing { closing: 0.5, overtime: 1.0, ..timing.clone() };
-    let mut g = Game::new(RoomConfig { timing, ..config(0) }, 2);
+fn a_death_blast_can_turn_victory_into_a_draw() {
+    let map = MapDef {
+        half_size: vec2(16.0, 9.0),
+        kill_margin: 1.5,
+        statics: vec![StaticDef::block(0.0, 8.0, 32.0, 2.0)],
+        spawns: vec![vec2(-0.6, 6.4), vec2(0.6, 6.4)],
+        ..Default::default()
+    };
+    let explosive = cards::CARDS
+        .iter()
+        .filter(|c| Stats::from_cards(&[c.id]).death_blast > 0.0)
+        .flat_map(|c| vec![c.id; 4]);
+    let explosive: Vec<CardId> = explosive.collect();
+    let mut g = Game::new(RoomConfig { maps: vec![map], ..config(0) }, 2);
+    let (a, b) = (g.ids[0], g.ids[1]);
     g.until(Phase::Playing);
-    g.run(20.0);
+    // Barely alive.
+    for card in explosive {
+        g.room.grant_card(b, card, false);
+    }
+    g.room.hurt(a, g.state(a).hp as f32 - 1.0);
+    g.room.eliminate(b);
+    g.tick();
     assert_eq!(g.phase(), Phase::Playing);
-    let mut g = Game::new(RoomConfig { timing: quick, ..config(0) }, 2);
-    g.until(Phase::Playing);
-    let start = g.room.sim().tick();
     g.until(Phase::RoundEnd);
-    assert!(g.room.sim().tick() - start < ticks(10.0));
+    assert_eq!(g.seen(a, |e| matches!(e, GameEvent::RoundEnded { winner: None, .. })), 1);
 }
 
 #[test]
@@ -474,7 +488,7 @@ fn leaving_ends_the_round_or_the_match() {
     g.tick();
     assert_eq!(g.phase(), Phase::Playing);
     g.room.leave(b);
-    g.tick();
+    g.run(0.3);
     // A is the last one standing.
     assert_eq!(g.phase(), Phase::RoundEnd);
     assert_eq!(g.entry(a).score, 1);
@@ -721,4 +735,44 @@ fn a_new_card_works_at_once() {
         cards::CARDS.iter().find(|c| max_hp(c) > 100.0).expect("some card adds health").id;
     g.room.grant_card(id, card, false);
     assert!(g.state(id).alive() && g.state(id).max_hp > 100);
+}
+
+/// Every map with piles of random cards, far more than a match would hand out.
+/// `SOAK_MINUTES` sets the simulated time per map.
+#[test]
+fn every_map_survives_random_cards() {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+    let minutes: f32 = std::env::var("SOAK_MINUTES").map_or(2.0, |m| m.parse().unwrap());
+    let mut rng = StdRng::seed_from_u64(99);
+    for map in tumblefire_core::maps::all() {
+        let name = map.name.clone();
+        let config = RoomConfig { maps: vec![map], attract: true, seed: rng.random(), ..config(8) };
+        let mut room = Room::new(config);
+        let (mut phase, mut changed, mut rounds) = (Phase::Warmup, 0, 0);
+        for tick in 0..ticks(minutes * 60.0) {
+            room.tick();
+            if room.phase().phase != phase {
+                (phase, changed) = (room.phase().phase, tick);
+                rounds += (phase == Phase::RoundEnd) as u32;
+                if phase == Phase::Countdown {
+                    let ids: Vec<PlayerId> = room.roster().map(|r| r.id).collect();
+                    for id in ids {
+                        for _ in 0..rng.random_range(0..5) {
+                            let card = cards::CARDS[rng.random_range(0..cards::CARDS.len())].id;
+                            room.grant_card(id, card, true);
+                        }
+                    }
+                }
+            }
+            assert!(tick - changed < ticks(100.0), "{name}: stuck in {phase:?}");
+            for &id in room.sim().blobs().keys() {
+                let pos = room.sim().blob_pos(id).unwrap();
+                assert!(pos.length() < 100.0, "{name}: {pos:?}"); // also fails for NaN
+            }
+            for bullet in room.sim().bullets().values() {
+                assert!(bullet.pos.length() < 100.0, "{name}: {:?}", bullet.pos);
+            }
+        }
+        assert!(rounds >= 2, "{name}: {rounds} rounds");
+    }
 }

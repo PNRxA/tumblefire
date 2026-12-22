@@ -12,8 +12,11 @@ use crate::stats::Stats;
 const STEP: f32 = 1.0 / 30.0;
 const HORIZON: f32 = 1.3;
 /// Roughly what the simulation does.
-const GROUND_ACCEL: f32 = 70.0;
-const AIR_ACCEL: f32 = 40.0;
+const GROUND_ACCEL: f32 = 80.0;
+const AIR_ACCEL: f32 = 46.0;
+const FAST_FALL_ACCEL: f32 = 55.0;
+const WALL_SLIDE_SPEED: f32 = 3.5;
+const GLIDE_SPEED: f32 = 3.0;
 
 /// A manoeuvre. Times are in seconds from its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +78,7 @@ pub struct Body {
     pub gravity: f32,
     pub speed: f32,
     pub jump_speed: f32,
+    pub glide: bool,
     pub max_air_jumps: u8,
     pub air_jumps: u8,
     pub grounded: bool,
@@ -91,6 +95,7 @@ impl Body {
             gravity: GRAVITY * stats.gravity_scale,
             speed: stats.speed,
             jump_speed: stats.jump_speed,
+            glide: stats.glide,
             max_air_jumps: stats.air_jumps,
             air_jumps,
             grounded: state.flags.contains(PlayerFlags::GROUNDED),
@@ -122,6 +127,16 @@ impl Body {
             }
         }
         self.vel.y += self.gravity * STEP;
+        if !self.grounded {
+            let sliding = self.wall.is_some_and(|away| axis * away < -0.3);
+            if self.glide {
+                self.vel.y = self.vel.y.min(GLIDE_SPEED);
+            } else if down {
+                self.vel.y += FAST_FALL_ACCEL * STEP;
+            } else if sliding {
+                self.vel.y = self.vel.y.min(WALL_SLIDE_SPEED);
+            }
+        }
         (self.grounded, self.wall) = (false, None);
 
         // Small enough steps not to skip through a thin platform.
@@ -155,7 +170,10 @@ impl Body {
             self.wall = wall.or(self.wall);
             for pad in &arena.map.def.bounce_pads {
                 let d = (self.pos - pad.pos).rotated(-pad.rot);
-                if d.x.abs() < pad.half.x + radius && d.y.abs() < pad.half.y + radius {
+                let near = d.x.abs() < pad.half.x + radius && d.y.abs() < pad.half.y + radius;
+                let power = pad.launch.length();
+                let up = pad.launch.normalize_or(vec2(0.0, -1.0));
+                if near && self.vel.dot(up) <= power * 0.6 {
                     self.vel = pad.launch;
                 }
             }
@@ -210,7 +228,7 @@ pub fn play_out(
             doomed = true;
             break;
         }
-        let outside = arena.outside(body.pos, 0.08);
+        let outside = arena.outside(body.pos, 0.1);
         if outside > 0.0 {
             cost += (1.0 + outside) * 0.6;
         }

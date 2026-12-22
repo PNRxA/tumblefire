@@ -31,7 +31,7 @@ fn main() {
 
     let mut tallies: BTreeMap<BotLevel, Tally> = BTreeMap::new();
     let (mut rounds, mut draws, mut matches, mut sudden, mut fighting) = (0, 0, 0, 0, 0u32);
-    let mut per_map: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut per_map: BTreeMap<String, (u32, u32, BTreeMap<String, u32>)> = BTreeMap::new();
     let (mut slowest, start) = (0.0f64, Instant::now());
     let total = ticks(60.0) * minutes as u32;
     for _ in 0..total {
@@ -40,9 +40,8 @@ fn main() {
         room.tick();
         slowest = slowest.max(before.elapsed().as_secs_f64());
         fighting += playing as u32;
-        let map = room.sim().map().def.name.clone();
         if playing {
-            per_map.entry(map).or_default().1 += 1;
+            per_map.entry(room.sim().map().def.name.clone()).or_default().1 += 1;
         }
         for event in room.last_events().to_vec() {
             let level = |id: PlayerId| room.bot_level(id);
@@ -77,6 +76,9 @@ fn main() {
                 GameEvent::BulletDeflected { by, .. } => on(by, &mut |t| t.deflects += 1),
                 GameEvent::Died { id, killer, cause, .. } if playing => {
                     let credit = if killer.is_some() { "" } else { " (own fault)" };
+                    let causes =
+                        &mut per_map.entry(room.sim().map().def.name.clone()).or_default().2;
+                    *causes.entry(format!("{cause:?}{credit}")).or_default() += 1;
                     on(id, &mut |t| {
                         *t.deaths.entry(format!("{cause:?}{credit}")).or_default() += 1
                     });
@@ -98,8 +100,14 @@ fn main() {
         elapsed * 1000.0 / total as f64,
         slowest * 1000.0
     );
-    for (map, (rounds, ticks)) in per_map {
-        println!("  {map}: {rounds} rounds, {:.1} s", ticks as f32 / 60.0 / rounds.max(1) as f32);
+    for (map, (rounds, ticks, causes)) in per_map {
+        let seconds = ticks as f32 / 60.0 / rounds.max(1) as f32;
+        let total: u32 = causes.values().sum();
+        let own: u32 = causes.iter().filter(|(c, _)| c.contains("own")).map(|(_, n)| n).sum();
+        let share = 100.0 * own as f32 / total.max(1) as f32;
+        println!(
+            "  {map}: {rounds} rounds, {seconds:.1} s, {total} deaths, {share:.0}% own fault\n      {causes:?}"
+        );
     }
     for (level, t) in tallies {
         println!(

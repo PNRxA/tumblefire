@@ -263,6 +263,14 @@ impl Bot {
         buttons.set(Buttons::DOWN, self.plan.down && t < 0.3);
         buttons.set(Buttons::PULSE, self.pulse(arena, &state, stats, &skill, doomed));
 
+        if stats.glide && !body.grounded && body.vel.y > 1.0 {
+            buttons |= Buttons::JUMP;
+            self.jump_held = true;
+        }
+        if stats.slam_damage > 0.0 && !body.grounded && self.above_target(arena, pos) {
+            buttons |= Buttons::DOWN;
+        }
+
         let aim = pos + Vec2::from_angle(self.aim) * 8.0;
         InputFrame::new(self.seq, self.plan.axis_at(t), aim, buttons)
     }
@@ -333,6 +341,14 @@ impl Bot {
         Some((pos + vel * ((self.seen.len() - 1) as f32 * DT), vel))
     }
 
+    /// High enough above somebody to land on them with a bang.
+    fn above_target(&self, arena: &Arena, pos: Vec2) -> bool {
+        self.believed_target().is_some_and(|(at, _)| {
+            let d = at - pos;
+            d.x.abs() < 1.8 && d.y > 2.0 && arena.floor_below(pos, 0.5).is_some()
+        })
+    }
+
     // ---------------------------------------------------------------- shooting
 
     fn shoot(&mut self, arena: &Arena, state: &PlayerState, stats: &Stats, skill: &Skill) -> bool {
@@ -354,16 +370,19 @@ impl Bot {
             angle: 0.0,
             speed: stats.bullet_speed.max(1.0),
             gravity: GRAVITY * stats.bullet_gravity,
+            drag: stats.bullet_drag,
             radius: stats.bullet_radius,
             bounces: stats.bounces,
-            max_time: 1.6,
+            max_time: stats.bullet_lifetime.min(1.6),
         };
+        // Blasts and guided bullets do not have to be exact.
+        let slack = 0.25 + stats.explosive_radius * 0.35 + stats.homing * 0.12;
         shot.angle = lead(&shot, target, target_vel, arena);
 
         // Lines of fire are checked now and then, not constantly.
         if self.seq.is_multiple_of(8) {
             let direct = arena.trace_shot(&Shot { bounces: 0, ..shot }, target, target_vel, 0.4);
-            if direct.miss <= 0.25 {
+            if direct.miss <= slack {
                 self.clear = self.clear.or(Some(arena.tick));
                 self.trick = None;
             } else {
@@ -385,11 +404,13 @@ impl Bot {
 
         // Shoot when roughly on target; wide guns and near targets are forgiving.
         let distance = pos.distance(target).max(0.5);
-        let window = (target_radius + stats.bullet_radius) / distance + stats.spread * 0.7;
+        let window =
+            (target_radius + stats.bullet_radius + slack - 0.25) / distance + stats.spread * 0.7;
         let on_target = angle_between(self.aim, ideal) < window.max(0.03) + skill.wobble * 0.7;
         let noticed = self.trick.is_some()
             || self.clear.is_some_and(|since| arena.tick - since >= skill.reaction as u32);
-        let too_close = stats.bullet_kind.contains(BulletFlags::EXPLOSIVE) && distance < 2.5;
+        let too_close =
+            distance < stats.explosive_radius + stats.radius && stats.explosive_radius > 0.0;
         if !on_target || !noticed || too_close || arena.tick < self.hold_fire_until {
             return false;
         }
@@ -452,8 +473,10 @@ impl Bot {
         if !state.pulse_cooldown.is_zero() {
             return false;
         }
-        if doomed {
-            // It may help, and there is nothing to lose.
+        if doomed && stats.pulse_dash > 0.0 {
+            // Dash for safety: up, and towards the middle.
+            let inwards = -state.pos.get().x.signum() * 0.6;
+            self.aim = vec2(inwards, -1.0).angle();
             return true;
         }
         let (pos, vel) = (state.pos.get(), state.vel.get());
@@ -477,12 +500,23 @@ impl Bot {
             return false;
         }
         self.shove_at = arena.tick + self.rng.random_range(8..20);
+        if stats.pulse_dash > 0.0 {
+            // It will carry us along, so only if there is something to land on.
+            let end = pos + Vec2::from_angle(self.aim) * (stats.pulse_dash * 0.25);
+            if arena.floor_below(end, stats.radius).is_none() || arena.outside(end, 0.0) > 0.0 {
+                return false;
+            }
+        }
+        if stats.pulse_crate && self.clear.is_some() && self.rng.random_bool(0.3) {
+            return true; // a crate in the face
+        }
         let near = arena.players.iter().filter(|p| p.alive() && p.id != state.id).find(|p| {
             p.pos.get().distance(pos) < stats.pulse_radius * 0.75 + p.radius.get()
                 && arena.clear(pos, p.pos.get(), 0.05)
         });
         let Some(victim) = near else { return false };
-        let away = (victim.pos.get() - pos).normalize_or(vec2(0.0, -1.0));
+        let away = (victim.pos.get() - pos).normalize_or(vec2(0.0, -1.0))
+            * if stats.pulse_pull { -1.0 } else { 1.0 };
         let lands = victim.pos.get() + away * (stats.pulse_strength * 0.3);
         let deadly = arena.map.def.is_out(lands) || arena.floor_below(lands, 0.4).is_none();
         let chance = self.persona.shove * if deadly { 1.0 } else { 0.35 };
@@ -609,13 +643,18 @@ fn lead(shot: &Shot, target: Vec2, target_vel: Vec2, arena: &Arena) -> f32 {
     // Somebody standing on something does not fall while the bullet is on its way.
     let grounded = arena.nearest(target, 0.0, 0.8, |_| true).is_some_and(|t| t.normal.y < -0.5);
     let fall = if grounded { 0.0 } else { GRAVITY * 0.4 };
-    let mut time = shot.from.distance(target) / shot.speed;
+    // Drag stretches the flight.
+    let flight = |distance: f32| {
+        let share = (distance * shot.drag / shot.speed).min(0.9);
+        distance / shot.speed * (1.0 + share * 0.7)
+    };
+    let mut time = flight(shot.from.distance(target));
     let mut to = target - shot.from;
     for _ in 0..4 {
         let t = time.min(1.2);
         let drop = vec2(0.0, 0.5 * (fall - shot.gravity) * t * t);
         to = target + target_vel * t.min(0.6) + drop - shot.from;
-        time = to.length() / shot.speed;
+        time = flight(to.length());
     }
     to.angle()
 }
@@ -623,8 +662,14 @@ fn lead(shot: &Shot, target: Vec2, target_vel: Vec2, arena: &Arena) -> f32 {
 /// The distance at which a gun like this one works best.
 fn preferred_range(stats: &Stats) -> f32 {
     let accurate = 0.55 / (stats.spread + 0.035);
-    let quick = stats.bullet_speed * 0.32;
-    accurate.min(quick).clamp(3.0, 11.0)
+    let mut reach = stats.bullet_speed * stats.bullet_lifetime.min(0.32);
+    if stats.boomerang {
+        reach = reach.min(stats.bullet_speed * 0.3);
+    }
+    let comfort = accurate.min(reach) * (1.0 + (stats.distance_damage * 4.0).min(0.5));
+    // Stay clear of our own explosions.
+    let nearest = (stats.explosive_radius + 1.5).max(3.0);
+    comfort.max(nearest).min(11.0)
 }
 
 /// Direction away from the wall a blob touches; the snapshot only says that there is one.
@@ -638,12 +683,20 @@ fn wall_beside(arena: &Arena, state: &PlayerState) -> Option<f32> {
 
 /// Other people's bullets that are heading our way.
 fn threats(arena: &Arena, me: PlayerId, pos: Vec2) -> Vec<Threat> {
+    let armed =
+        |b: &BulletState| b.kind.contains(BulletFlags::STICKY) && b.vel.get().length() < 1.0;
     let relevant = arena.bullets.iter().filter(|b| {
         let to_me = pos - b.pos.get();
-        b.owner != me && to_me.dot(b.vel.get()) > 0.0 && to_me.length() < 14.0
+        let coming = b.owner != me && to_me.dot(b.vel.get()) > 0.0 && to_me.length() < 14.0;
+        // A bomb with a burning fuse is nobody's friend.
+        coming || (armed(b) && to_me.length() < 5.0)
     });
     relevant
         .take(32)
-        .map(|b| Threat { pos: b.pos.get(), vel: b.vel.get(), radius: b.radius.get() })
+        .map(|b| {
+            let blast = if armed(b) { 1.5 } else { 0.0 }
+                + b.kind.contains(BulletFlags::EXPLOSIVE) as u8 as f32 * 0.7;
+            Threat { pos: b.pos.get(), vel: b.vel.get(), radius: b.radius.get() + blast }
+        })
         .collect()
 }

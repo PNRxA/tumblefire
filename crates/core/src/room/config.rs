@@ -13,9 +13,9 @@ pub struct Timing {
     /// How long a round may take before the arena closes in, and how long that takes.
     pub sudden_death_after: f32,
     pub closing: f32,
-    /// How long the survivors may linger in what is left of the arena before everybody starts
-    /// losing health, so that every round ends.
-    pub overtime: f32,
+    /// How long the last blob standing has to survive to win the round. Covers the death blasts
+    /// of the others; if it does not make it, the round is a draw.
+    pub settle: f32,
     pub round_end: f32,
     pub card_pick: f32,
     /// Pause after the last pick, so that everybody sees what it was.
@@ -37,7 +37,7 @@ impl Default for Timing {
             countdown: 3.0,
             sudden_death_after: 40.0,
             closing: 20.0,
-            overtime: 12.0,
+            settle: 0.2,
             round_end: 3.0,
             card_pick: 15.0,
             card_pick_linger: 0.8,

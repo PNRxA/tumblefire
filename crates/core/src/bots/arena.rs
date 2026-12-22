@@ -219,12 +219,13 @@ impl<'a> Arena<'a> {
         None
     }
 
-    /// Whether a circle of `radius` could travel straight from `a` to `b`.
+    /// Whether a bullet of `radius` could travel straight from `a` to `b`.
     pub fn clear(&self, a: Vec2, b: Vec2, radius: f32) -> bool {
         let (total, dir) = (a.distance(b), (b - a).normalize_or(Vec2::ZERO));
         let mut gone = 0.0;
         while gone < total {
-            let gap = self.nearest(a + dir * gone, 0.0, 3.0, |_| true).map_or(3.0, |t| t.dist);
+            let at = a + dir * gone;
+            let gap = self.nearest(at, 0.0, 3.0, |s| !s.one_way).map_or(3.0, |t| t.dist);
             if gap < radius {
                 return false;
             }
@@ -247,7 +248,7 @@ impl<'a> Arena<'a> {
             if to_target <= 0.0 {
                 break;
             }
-            let wall = self.nearest(pos, t, 3.0, |_| true);
+            let wall = self.nearest(pos, t, 3.0, |s| !s.one_way);
             let gap = wall.map_or(3.0, |w| w.dist - shot.radius);
             if let Some(w) = wall.filter(|w| gap <= 0.02 && vel.dot(w.normal) < 0.0) {
                 if bounces == 0 || self.solids[w.index].prop {
@@ -259,6 +260,7 @@ impl<'a> Arena<'a> {
             let speed = vel.length().max(1.0);
             let dt = (gap.min(to_target).max(0.12) / speed).min(0.05);
             vel.y += shot.gravity * dt;
+            vel = vel * (1.0 - shot.drag * dt);
             pos += vel * dt;
             t += dt;
         }
@@ -281,6 +283,8 @@ pub struct Shot {
     pub angle: f32,
     pub speed: f32,
     pub gravity: f32,
+    /// Share of speed lost per second.
+    pub drag: f32,
     pub radius: f32,
     pub bounces: u8,
     pub max_time: f32,
@@ -330,6 +334,7 @@ mod tests {
             angle: std::f32::consts::FRAC_PI_4,
             speed: 20.0,
             gravity: 0.0,
+            drag: 0.0,
             radius: 0.1,
             bounces: 1,
             max_time: 2.0,
