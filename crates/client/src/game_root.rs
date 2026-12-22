@@ -1,9 +1,9 @@
+use crate::arena::{self, Arena, demo::Demo};
 use crate::args::Args;
 use crate::net::{Backend, Local, NetEvent, Remote};
-use crate::paint::{Painter, to_world};
 use crate::view::{Frame, View};
 use godot::classes::{INode2D, Input, Node2D, Os, ThemeDb};
-use godot::global::{Error, Key, MouseButton};
+use godot::global::{Error, HorizontalAlignment, Key, MouseButton};
 use godot::prelude::*;
 use tumblefire_core::Vec2;
 use tumblefire_core::math::vec2;
@@ -19,6 +19,8 @@ pub struct GameRoot {
     /// `None` until `Welcome`.
     view: Option<View>,
     frame: Frame,
+    /// Created once in the tree.
+    arena: Option<Arena>,
     /// Shown while there is no view, or after losing the connection.
     status: String,
     seq: u32,
@@ -34,6 +36,7 @@ impl INode2D for GameRoot {
             net: None,
             view: None,
             frame: Frame::default(),
+            arena: None,
             status: "connecting...".into(),
             seq: 0,
             elapsed: 0.0,
@@ -60,7 +63,11 @@ impl INode2D for GameRoot {
                 Box::new(Local::new(hello, RoomConfig { seed, ..Default::default() }))
             }
         });
+        if let Some(demo) = Demo::from_args() {
+            self.net = Some(Box::new(demo));
+        }
         self.args = args;
+        self.arena = Some(Arena::new(self.to_gd().upcast()));
     }
 
     /// Runs at the simulation rate (60 Hz) regardless of the frame rate.
@@ -92,22 +99,32 @@ impl INode2D for GameRoot {
                 }
             }
         }
+        let aim = self.local_aim();
+        let arena = self.arena.as_mut().expect("created in ready");
         if let Some(view) = &mut self.view {
-            // Effects and sounds will hang off these events.
-            let _events = view.advance(dt);
+            let events = view.advance(dt);
             self.frame = view.frame();
+            arena.update(dt, view, &self.frame, &events, aim);
+        } else {
+            arena.hide();
         }
         self.base_mut().queue_redraw();
         self.harness();
     }
 
+    /// Only the status message; the arena takes care of itself.
     fn draw(&mut self) {
-        let Some(font) = ThemeDb::singleton().get_fallback_font() else { return };
-        let mut painter = Painter { canvas: self.to_gd().upcast(), font };
-        match &self.view {
-            Some(view) => painter.view(view, &self.frame),
-            None => painter.message(&self.status),
-        }
+        let Some(font) = ThemeDb::singleton().get_fallback_font().filter(|_| self.view.is_none())
+        else {
+            return;
+        };
+        let status = self.status.clone();
+        self.base_mut()
+            .draw_string_ex(&font, Vector2::new(0.0, 540.0), &status)
+            .alignment(HorizontalAlignment::CENTER)
+            .width(1920.0)
+            .font_size(36)
+            .done();
     }
 
     fn exit_tree(&mut self) {
@@ -143,6 +160,12 @@ impl GameRoot {
         }
     }
 
+    /// The point in the world under the cursor.
+    fn local_aim(&self) -> Option<Vec2> {
+        let view = self.view.as_ref().filter(|_| !self.args.autoplay)?;
+        Some(arena::to_world(&view.map.def, self.base().get_global_mouse_position()))
+    }
+
     fn read_input(&self) -> InputFrame {
         let input = Input::singleton();
         let key = |keys: &[Key]| keys.iter().any(|&k| input.is_physical_key_pressed(k));
@@ -154,7 +177,7 @@ impl GameRoot {
         buttons.set(Buttons::RELOAD, key(&[Key::R]));
         buttons.set(Buttons::FIRE, mouse(MouseButton::LEFT));
         buttons.set(Buttons::PULSE, mouse(MouseButton::RIGHT));
-        let aim = to_world(self.base().get_global_mouse_position());
+        let aim = self.local_aim().unwrap_or_default();
         InputFrame::new(self.seq, axis as f32, aim, buttons)
     }
 

@@ -1,0 +1,373 @@
+//! Everything drawn in the world. Screen-space overlays belong on a canvas layer above it.
+//!
+//! [`Arena`] is fed once per frame with the shown state and the events that just happened. Each
+//! frame it paints the moving things into a few [`brush::Brush`]es; what never moves is painted
+//! once per map.
+//!
+//! * [`brush`] - anti-aliased vector shapes as triangle meshes, and polygon helpers.
+//! * [`layers`] - uploading brushes and text to the engine.
+//! * [`theme`], [`backdrop`], [`terrain`], [`props`], [`blob`], [`bullets`], [`tags`], [`zone`] -
+//!   how each kind of thing looks.
+//! * [`reactions`] - which effects each game event causes.
+//! * [`demo`] - `--fx-demo`, a staged match that shows everything.
+
+mod backdrop;
+pub mod blob;
+pub mod brush;
+mod bullets;
+pub mod demo;
+mod layers;
+mod props;
+mod reactions;
+pub mod tags;
+pub mod terrain;
+pub mod theme;
+mod zone;
+
+use crate::fx::effects;
+use crate::fx::particles::Particles;
+use crate::fx::shake::{Shake, Shaken};
+use crate::fx::stains::Stains;
+use crate::view::{Frame, View};
+use blob::{Blob, Look};
+use brush::{Brush, PIXELS_PER_METRE, px, v2};
+use bullets::Bullets;
+use godot::classes::Font;
+use godot::prelude::*;
+use layers::{Layer, Text};
+use props::Props;
+use std::collections::BTreeMap;
+use tags::Tags;
+use terrain::Terrain;
+use tumblefire_core::Vec2;
+use tumblefire_core::protocol::*;
+
+/// Base resolution; the arena's origin is in the middle.
+const SCREEN: Vector2 = Vector2::new(1920.0, 1080.0);
+/// How much the last knock-out of a round zooms in, and for how long.
+const FINALE_ZOOM: f32 = 0.2;
+const FINALE_SECONDS: f32 = 1.3;
+
+/// Pixels per arena pixel that make the whole map visible.
+fn fit(half: Vector2) -> f32 {
+    let half = v2(half.x.max(1.0), half.y.max(1.0));
+    (SCREEN.x * 0.5 / half.x).min(SCREEN.y * 0.5 / half.y)
+}
+
+/// World position (metres) under a point in the 1920x1080 viewport.
+pub fn to_world(map: &MapDef, screen: Vector2) -> Vec2 {
+    let p = (screen - SCREEN * 0.5) / (fit(px(map.half_size)) * PIXELS_PER_METRE);
+    Vec2 { x: p.x, y: p.y }
+}
+/// The opposite of [`to_world`], ignoring camera shake.
+#[allow(dead_code)] // for overlays
+pub fn to_screen(map: &MapDef, world: Vec2) -> Vector2 {
+    px(world) * fit(px(map.half_size)) + SCREEN * 0.5
+}
+
+pub struct Arena {
+    root: Gd<Node2D>,
+    layers: Layers,
+    text: Text,
+
+    /// Which map the static layers show.
+    map: Option<(Tick, String)>,
+    terrain: Terrain,
+    blobs: BTreeMap<PlayerId, Blob>,
+    bullets: Bullets,
+    props: Props,
+    particles: Particles,
+    stains: Stains,
+    tags: Tags,
+    shake: Shake,
+    /// Middle of the action at the end of a round, and seconds since.
+    finale: Option<(Vector2, f32)>,
+    /// Smoothed position of the local player, for parallax.
+    focus: Vector2,
+    last_death: Vector2,
+    time: f32,
+    brushes: Brushes,
+}
+
+/// Bottom to top. The first and last groups have their own transforms.
+struct Layers {
+    backdrop: Layer,
+    far: Layer,
+    moving: Layer,
+    near: Layer,
+    world: Layer,
+    ground_shadow: Layer,
+    shadow: Layer,
+    ground: Layer,
+    main: Layer,
+    glow: Layer,
+    over: Layer,
+    labels: Layer,
+}
+
+#[derive(Default)]
+struct Brushes {
+    moving: Brush,
+    /// Shadows and hazards, behind platforms.
+    shadow: Brush,
+    main: Brush,
+    glow: Brush,
+    over: Brush,
+}
+
+impl Arena {
+    /// Adds itself under `parent`.
+    pub fn new(parent: Gd<Node>) -> Self {
+        let mut root = Node2D::new_alloc();
+        root.set_name("Arena");
+        parent.clone().add_child(&root);
+        let item = root.get_canvas_item();
+        let add = layers::additive();
+        let backdrop = Layer::new(item, 0);
+        let world = Layer::new(item, 1);
+        let back = |i| Layer::new(backdrop.rid(), i);
+        let front = |i| Layer::new(world.rid(), i);
+        let layers = Layers {
+            far: back(0),
+            moving: back(1),
+            near: back(2),
+            ground_shadow: front(0),
+            shadow: front(1),
+            ground: front(2),
+            main: front(3),
+            glow: front(4).with_material(add),
+            over: front(5),
+            labels: front(6),
+            backdrop,
+            world,
+        };
+        Self {
+            root,
+            layers,
+            text: Text::new(),
+            map: None,
+            terrain: Terrain::new(&MapDef::default()),
+            blobs: BTreeMap::new(),
+            bullets: Bullets::default(),
+            props: Props::default(),
+            particles: Particles::default(),
+            stains: Stains::default(),
+            tags: Tags::default(),
+            shake: Shake::default(),
+            finale: None,
+            focus: v2(0.0, 0.0),
+            last_death: v2(0.0, 0.0),
+            time: 0.0,
+            brushes: Brushes::default(),
+        }
+    }
+
+    /// Hides the arena, e.g. behind a menu. [`Arena::update`] shows it again.
+    pub fn hide(&mut self) {
+        self.root.set_visible(false);
+        self.map = None;
+        self.blobs.clear();
+    }
+    /// Strength of camera shake and zoom punches, 0..=1.
+    #[allow(dead_code)] // for the settings screen
+    pub fn set_shake(&mut self, scale: f32) {
+        self.shake.scale = scale.clamp(0.0, 1.0);
+    }
+    /// Font of names and numbers.
+    #[allow(dead_code)] // for whoever ships one
+    pub fn set_font(&mut self, font: Gd<Font>) {
+        self.text.set_font(font);
+    }
+
+    /// Shows one frame. `events` are what [`View::advance`] just returned; `local_aim` is the
+    /// point in the world under the local player's cursor, which their gun follows without delay.
+    pub fn update(
+        &mut self,
+        dt: f64,
+        view: &View,
+        frame: &Frame,
+        events: &[GameEvent],
+        local_aim: Option<Vec2>,
+    ) {
+        // A long hitch should not fling particles across the screen.
+        let dt = (dt as f32).min(0.05);
+        self.time += dt;
+        self.root.set_visible(true);
+
+        let map = (view.map.started, view.map.def.name.clone());
+        if self.map.as_ref() != Some(&map) {
+            self.map = Some(map);
+            self.load(&view.map.def);
+        }
+
+        self.terrain.update(view.map.time_at(frame.tick), dt);
+        self.update_blobs(view, frame, local_aim, dt);
+        for event in events {
+            self.react(view, event);
+        }
+        self.props.update(view, &frame.props, self.terrain.palette.line, dt);
+        let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
+        self.bullets.update(&frame.bullets, color, dt, &mut self.particles);
+        self.tags.update(dt);
+        self.update_particles(frame, dt);
+        self.place_camera(dt);
+        self.paint(view, frame);
+    }
+
+    fn load(&mut self, map: &MapDef) {
+        self.terrain = Terrain::new(map);
+        self.particles.clear();
+        self.stains.clear();
+        self.bullets.clear();
+        self.props.clear();
+        self.tags.clear();
+        self.finale = None;
+        let palette = &self.terrain.palette;
+        let show = |layer: &Layer, paint: &dyn Fn(&mut Brush)| {
+            let mut brush = Brush::default();
+            paint(&mut brush);
+            layer.show(&brush);
+        };
+        show(&self.layers.far, &|b| backdrop::paint_far(b, map.theme, palette));
+        show(&self.layers.near, &|b| backdrop::paint_near(b, map.theme, palette));
+        let (mut shadow, mut ground) = <(Brush, Brush)>::default();
+        self.terrain.paint_static(&mut shadow, &mut ground);
+        self.layers.ground_shadow.show(&shadow);
+        self.layers.ground.show(&ground);
+    }
+
+    fn update_blobs(&mut self, view: &View, frame: &Frame, local_aim: Option<Vec2>, dt: f32) {
+        self.blobs.retain(|id, _| view.roster.contains_key(id));
+        for p in &frame.players {
+            let id = p.state.id;
+            let Some(entry) = view.roster.get(&id) else { continue };
+            let blob = self.blobs.entry(id).or_insert_with(|| Blob::new(id, Look::new(entry)));
+            blob.look = Look::new(entry);
+            let mut p = p.clone();
+            if id == view.you
+                && let Some(point) = local_aim
+            {
+                p.aim = (point - p.pos).normalize_or(Vec2::from_angle(p.aim)).angle();
+            }
+            blob.update(&p, dt, &mut self.particles.rng);
+            if blob.alive {
+                blob.emit(dt, &mut self.particles);
+            }
+            if id == view.you && blob.alive {
+                self.focus += (blob.pos - self.focus) * (dt * 2.5).min(1.0);
+            }
+        }
+    }
+
+    fn update_particles(&mut self, frame: &Frame, dt: f32) {
+        if self.terrain.has_lava() && self.particles.rng.chance(24.0, dt) {
+            let rng = &mut self.particles.rng;
+            for spot in self.terrain.lava_spots(|| rng.unit()) {
+                effects::ember(&mut self.particles, spot);
+            }
+        }
+        if frame.closing > 0.0 {
+            zone::emit(&mut self.particles, self.terrain.half * (1.0 - frame.closing), dt);
+        }
+        let terrain = &self.terrain;
+        let splashes = self.particles.update(dt, |p| terrain.solid(p));
+        for s in splashes {
+            let seed = (self.particles.rng.unit() * 1e6) as u32;
+            let at = s.pos - s.normal * 2.0;
+            self.stains.goo(&self.terrain.pieces, s.piece, at, s.size * 1.5, s.color, seed);
+        }
+    }
+
+    fn place_camera(&mut self, dt: f32) {
+        let Shaken { offset, roll, zoom } = self.shake.update(dt);
+        // Quickly towards the action, slowly back.
+        let mut pull = 0.0;
+        if let Some((_, age)) = &mut self.finale {
+            *age += dt;
+            let t = *age / FINALE_SECONDS;
+            pull = (t * 9.0).min(1.0) * (1.0 - ((t - 0.45) / 0.55).clamp(0.0, 1.0)).powi(2);
+            pull = pull * pull * (3.0 - 2.0 * pull) * self.shake.scale;
+        }
+        let center = self.finale.map_or(v2(0.0, 0.0), |f| f.0);
+        if self.finale.is_some_and(|f| f.1 > FINALE_SECONDS) {
+            self.finale = None;
+        }
+        let zoom = 1.0 + zoom + FINALE_ZOOM * pull;
+        let at = |scale: f32, offset: Vector2, roll: f32| {
+            Transform2D::from_angle_scale_skew_origin(
+                roll,
+                Vector2::ONE * scale,
+                0.0,
+                SCREEN * 0.5 + offset,
+            )
+        };
+        let fit = fit(self.terrain.half);
+        let drift = center * (fit * (1.0 - zoom));
+        self.layers.world.set_transform(at(fit * zoom, offset + drift, roll));
+        self.layers.backdrop.set_transform(at(
+            1.0 + (zoom - 1.0) * 0.4,
+            offset * 0.3 + drift * 0.3,
+            0.0,
+        ));
+        let shift = |k: f32| Transform2D::IDENTITY.translated(self.focus * -k);
+        self.layers.far.set_transform(shift(0.008));
+        self.layers.moving.set_transform(shift(0.018));
+        self.layers.near.set_transform(shift(0.032));
+    }
+
+    fn paint(&mut self, view: &View, frame: &Frame) {
+        let t = self.time;
+        let Brushes { moving, shadow, main, glow, over } = &mut self.brushes;
+        for b in [&mut *moving, &mut *shadow, &mut *main, &mut *glow, &mut *over] {
+            b.clear();
+        }
+        let terrain = &self.terrain;
+        backdrop::paint_moving(moving, view.map.def.theme, &terrain.palette, t);
+
+        terrain.paint_pits(shadow, t);
+        terrain.paint_hazards(shadow, glow, view.map.time_at(frame.tick));
+
+        // Painter's order, all in one mesh.
+        let mut cast = Brush::default();
+        terrain.paint_moving(shadow, main);
+        self.stains.paint(&terrain.pieces, main);
+        terrain.paint_pads(&mut cast, main, glow, t);
+        self.props.paint(view, frame, &mut cast, main, glow, t);
+        self.bullets.paint_trails(main, glow);
+        let alive = |own: bool| {
+            let blobs = self.blobs.iter();
+            blobs.filter(move |(id, b)| b.alive && (**id == view.you) == own)
+        };
+        for (_, blob) in alive(false).chain(alive(true)) {
+            blob.paint(&mut cast, main, glow);
+        }
+        let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
+        self.bullets.paint(&frame.bullets, color, main, glow);
+        self.particles.draw(main, glow);
+        shadow.append(&cast, brush::Xf::IDENTITY);
+
+        if frame.closing > 0.0 {
+            zone::paint(over, glow, terrain.half, frame.closing, t);
+        }
+        for p in &frame.players {
+            let id = p.state.id;
+            let (Some(blob), Some(entry)) = (self.blobs.get(&id), view.roster.get(&id)) else {
+                continue;
+            };
+            if blob.alive {
+                let you = id == view.you;
+                tags::paint_status(blob, &p.state, &entry.name, you, t, over, &mut self.text);
+                tags::paint_offscreen(blob, terrain.half, over);
+            }
+        }
+        self.tags.paint_emotes(&self.blobs, over);
+        self.tags.paint_numbers(&mut self.text);
+
+        self.layers.moving.show(moving);
+        self.layers.shadow.show(shadow);
+        self.layers.main.show(main);
+        self.layers.glow.show(glow);
+        self.layers.over.show(over);
+        self.text.show(&self.layers.labels);
+    }
+}

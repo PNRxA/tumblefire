@@ -3,47 +3,75 @@
 use std::collections::{BTreeMap, VecDeque};
 use tumblefire_core::math::lerp_angle;
 use tumblefire_core::protocol::*;
-use tumblefire_core::{TICK_RATE, Vec2};
+use tumblefire_core::{DT, TICK_RATE, Vec2};
 
-/// How far in the past the arena is shown: 100 ms, i.e. three snapshots.
+/// How far in the past the arena is shown: 100 ms, i.e. three snapshots. Grows for a while when
+/// snapshots turn out to arrive too late for that.
 const DELAY_TICKS: f64 = 0.1 * TICK_RATE as f64;
+const MAX_DELAY_TICKS: f64 = 0.25 * TICK_RATE as f64;
 /// Clock errors beyond this are jumped rather than smoothed over.
-const MAX_CLOCK_ERROR: f64 = 20.0;
+const MAX_CLOCK_ERROR: f64 = 45.0;
+/// Without fresh snapshots, things carry on along their velocity for this long, then freeze.
+const MAX_EXTRAPOLATION_TICKS: f64 = 9.0;
+/// The end of a round is savoured: playback speed, and for how long. It catches up afterwards.
+const SLOW_RATE: f64 = 0.3;
+const SLOW_SECONDS: f64 = 0.5;
 
 pub struct View {
     pub you: PlayerId,
     pub room: RoomInfo,
     pub map: MapInstance,
     pub roster: BTreeMap<PlayerId, RosterEntry>,
+    /// `ticks_left` counts down.
     pub phase: PhaseInfo,
     /// Shapes of all props that ever existed on this map.
     pub prop_defs: BTreeMap<PropId, PropDef>,
     /// The moment being shown.
     render_tick: f64,
-    /// Oldest first.
+    delay: f64,
+    /// Seconds of slow motion left.
+    slow: f64,
+    /// Oldest first. The last one at or before the shown moment, and its predecessor, are kept.
     snapshots: VecDeque<Snapshot>,
     /// Batches for ticks not shown yet.
     upcoming: VecDeque<EventBatch>,
+    /// Points that bullets went through between snapshots, in order.
+    waypoints: VecDeque<Waypoint>,
+    /// Who pulled a trigger when.
+    shots: VecDeque<(PlayerId, Tick)>,
+}
+
+struct Waypoint {
+    bullet: BulletId,
+    tick: Tick,
+    pos: Vec2,
+    /// The bullet is gone after this.
+    last: bool,
 }
 
 /// Everything that moves, at one instant.
 #[derive(Default)]
 pub struct Frame {
     pub tick: f64,
+    /// Sudden death progress, 0..=1.
+    pub closing: f32,
     pub players: Vec<PlayerView>,
     pub bullets: Vec<BulletView>,
     pub props: Vec<PropView>,
 }
 
+#[derive(Clone)]
 pub struct PlayerView {
     pub state: PlayerState,
     pub pos: Vec2,
+    pub vel: Vec2,
     pub rot: f32,
     pub aim: f32,
 }
 pub struct BulletView {
     pub state: BulletState,
     pub pos: Vec2,
+    pub vel: Vec2,
 }
 pub struct PropView {
     pub state: PropState,
@@ -61,8 +89,12 @@ impl View {
             phase: w.phase,
             prop_defs: BTreeMap::new(),
             render_tick: w.tick as f64 - DELAY_TICKS,
+            delay: DELAY_TICKS,
+            slow: 0.0,
             snapshots: VecDeque::new(),
             upcoming: VecDeque::new(),
+            waypoints: VecDeque::new(),
+            shots: VecDeque::new(),
         };
         view.index_props();
         view.prop_defs.extend(w.extra_props);
@@ -75,24 +107,45 @@ impl View {
     }
 
     pub fn push_snapshot(&mut self, snapshot: Snapshot) {
-        self.snapshots.push_back(snapshot);
+        if self.snapshots.back().is_none_or(|s| s.tick < snapshot.tick) {
+            self.snapshots.push_back(snapshot);
+        }
     }
+
     pub fn push_events(&mut self, batch: EventBatch) {
+        let tick = batch.tick;
+        for event in &batch.events {
+            let (bullet, pos, last) = match *event {
+                GameEvent::ShotFired { id, .. } => {
+                    self.shots.push_back((id, tick));
+                    continue;
+                }
+                GameEvent::BulletBounced { bullet, pos, .. }
+                | GameEvent::BulletDeflected { bullet, pos, .. } => (bullet, pos, false),
+                GameEvent::BulletHit { bullet, pos, consumed, .. } => (bullet, pos, consumed),
+                GameEvent::BulletExpired { bullet, pos } => (bullet, pos, true),
+                _ => continue,
+            };
+            self.waypoints.push_back(Waypoint { bullet, tick, pos: pos.get(), last });
+        }
         self.upcoming.push_back(batch);
     }
 
     /// Moves the shown moment forward and returns the events it passed, already applied to the
     /// roster, map and phase. Use them for effects and sounds.
     pub fn advance(&mut self, dt: f64) -> Vec<GameEvent> {
-        self.render_tick += dt * TICK_RATE as f64;
-        if let Some(newest) = self.snapshots.back() {
-            let error = newest.tick as f64 - DELAY_TICKS - self.render_tick;
-            // Snapshots arrive in steps, so the error is noisy: correct it gently.
-            self.render_tick += if error.abs() > MAX_CLOCK_ERROR { error } else { error * 0.05 };
-        }
-        // Keep one snapshot at or before the shown moment.
-        while self.snapshots.get(1).is_some_and(|s| s.tick as f64 <= self.render_tick) {
+        self.run_clock(dt);
+        // Keep one snapshot at or before the shown moment, plus one more.
+        while self.snapshots.get(2).is_some_and(|s| s.tick as f64 <= self.render_tick) {
             self.snapshots.pop_front();
+        }
+        if let Some(oldest) = self.snapshots.front().map(|s| s.tick) {
+            while self.waypoints.front().is_some_and(|w| w.tick < oldest) {
+                self.waypoints.pop_front();
+            }
+            while self.shots.front().is_some_and(|s| s.1 < oldest) {
+                self.shots.pop_front();
+            }
         }
         let mut passed = vec![];
         while self.upcoming.front().is_some_and(|b| b.tick as f64 <= self.render_tick) {
@@ -101,7 +154,38 @@ impl View {
                 passed.push(event);
             }
         }
+        // Transitions are events; snapshots only tell how the countdown is coming along.
+        if let Some((now, _)) = self.around() {
+            let phase = self.snapshots[now].phase;
+            if (phase.phase, phase.round) == (self.phase.phase, self.phase.round) {
+                self.phase = phase;
+            }
+        }
         passed
+    }
+
+    fn run_clock(&mut self, dt: f64) {
+        let step = dt * TICK_RATE as f64;
+        if self.slow > 0.0 {
+            self.slow -= dt;
+            self.render_tick += step * SLOW_RATE;
+            return;
+        }
+        self.render_tick += step;
+        let Some(newest) = self.snapshots.back() else { return };
+        let newest = newest.tick as f64;
+        self.delay = if self.render_tick > newest {
+            (self.delay + step * 0.25).min(MAX_DELAY_TICKS)
+        } else {
+            (self.delay - step * 0.004).max(DELAY_TICKS)
+        };
+        let error = newest - self.delay - self.render_tick;
+        self.render_tick += if error.abs() > MAX_CLOCK_ERROR {
+            error
+        } else {
+            // Snapshots arrive in steps, so the error is noisy: correct it gently.
+            (error * (1.0 - (-3.0 * dt).exp())).clamp(-0.5 * step, 0.6 * step)
+        };
     }
 
     fn apply(&mut self, event: &GameEvent) {
@@ -129,6 +213,7 @@ impl View {
                 }
             }
             GameEvent::RoundEnded { scores, .. } => {
+                self.slow = SLOW_SECONDS;
                 for (id, score) in scores {
                     if let Some(r) = self.roster.get_mut(id) {
                         r.score = *score;
@@ -145,50 +230,139 @@ impl View {
         }
     }
 
+    /// Indices of the snapshots before and after the shown moment.
+    fn around(&self) -> Option<(usize, Option<usize>)> {
+        let after = self.snapshots.iter().position(|s| s.tick as f64 > self.render_tick);
+        let now = match after {
+            Some(i) => i.saturating_sub(1),
+            None => self.snapshots.len().checked_sub(1)?,
+        };
+        let next = (now + 1 < self.snapshots.len()).then_some(now + 1);
+        // Do not glide into the next map.
+        let changed = |b: &EventBatch| {
+            b.tick <= self.snapshots[now + 1].tick
+                && b.events.iter().any(|e| matches!(e, GameEvent::MapChanged(_)))
+        };
+        Some((now, next.filter(|_| !self.upcoming.iter().any(changed))))
+    }
+
     /// The arena at the shown moment.
     pub fn frame(&self) -> Frame {
-        let Some(a) = self.snapshots.front() else { return Frame::default() };
-        let b = self.snapshots.get(1).unwrap_or(a);
-        let t = if b.tick > a.tick {
-            ((self.render_tick - a.tick as f64) / (b.tick - a.tick) as f64).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        // Whatever exists in `a` is shown, sliding towards where it is in `b`.
+        let Some((now, next)) = self.around() else { return Frame::default() };
+        let a = &self.snapshots[now];
+        let since = (self.render_tick - a.tick as f64).max(0.0);
+        // Interpolate if possible, else extrapolate briefly.
+        let b = next.map(|i| &self.snapshots[i]);
+        let t = b.map_or(0.0, |b| (since / (b.tick - a.tick) as f64).min(1.0) as f32);
+        let ahead = if b.is_some() { 0.0 } else { since.min(MAX_EXTRAPOLATION_TICKS) as f32 * DT };
+
         let players = a.players.iter().map(|&s| {
-            let n = b.players.iter().find(|n| n.id == s.id && n.alive() == s.alive()).unwrap_or(&s);
-            PlayerView {
-                state: s,
-                pos: s.pos.get().lerp(n.pos.get(), t),
-                rot: lerp_angle(s.rot.get(), n.rot.get(), t),
-                aim: lerp_angle(s.aim.get(), n.aim.get(), t),
+            let n = b.and_then(|b| b.players.iter().find(|n| n.id == s.id));
+            let n = n.filter(|n| n.alive() == s.alive() && !jumped(s.pos, n.pos, s.vel, n.vel));
+            let (vel, pos) = (s.vel.get(), s.pos.get());
+            let ahead = if s.alive() { ahead } else { 0.0 };
+            match n {
+                Some(n) => PlayerView {
+                    state: s,
+                    pos: pos.lerp(n.pos.get(), t),
+                    vel: vel.lerp(n.vel.get(), t),
+                    rot: lerp_angle(s.rot.get(), n.rot.get(), t),
+                    aim: lerp_angle(s.aim.get(), n.aim.get(), t),
+                },
+                None => PlayerView {
+                    state: s,
+                    pos: pos + vel * ahead,
+                    vel,
+                    rot: s.rot.get(),
+                    aim: s.aim.get(),
+                },
             }
         });
-        let bullets = a.bullets.iter().map(|&s| {
-            let pos = s.pos.get();
-            // Bullets rarely survive for long, so carry on along the velocity instead of
-            // stopping at the last known position.
-            let next = match b.bullets.iter().find(|n| n.id == s.id) {
-                Some(n) => n.pos.get(),
-                None => pos + s.vel.get() * ((b.tick - a.tick) as f32 / TICK_RATE as f32),
-            };
-            BulletView { state: s, pos: pos.lerp(next, t) }
-        });
+
+        let before = now.checked_sub(1).map(|i| &self.snapshots[i]);
         let props = a.props.iter().map(|&s| {
-            let n = b.props.iter().find(|n| n.id == s.id).unwrap_or(&s);
-            PropView {
-                state: s,
-                pos: s.pos.get().lerp(n.pos.get(), t),
-                rot: lerp_angle(s.rot.get(), n.rot.get(), t),
+            let find = |other: Option<&Snapshot>| {
+                let p = *other?.props.iter().find(|n| n.id == s.id)?;
+                (s.pos.get().distance(p.pos.get()) < 3.0).then_some(p)
+            };
+            let (pos, rot) = (s.pos.get(), s.rot.get());
+            if let Some(n) = find(b) {
+                let (pos, rot) = (pos.lerp(n.pos.get(), t), lerp_angle(rot, n.rot.get(), t));
+                PropView { state: s, pos, rot }
+            } else if let (Some(p), Some(before)) = (find(before), before) {
+                // No velocities on the wire: continue the last known movement.
+                let k = -ahead / ((a.tick - before.tick) as f32 * DT);
+                let (pos, rot) = (pos.lerp(p.pos.get(), k), lerp_angle(rot, p.rot.get(), k));
+                PropView { state: s, pos, rot }
+            } else {
+                PropView { state: s, pos, rot }
             }
         });
+
         Frame {
             tick: self.render_tick,
+            closing: a.closing.get() + b.map_or(0.0, |b| b.closing.get() - a.closing.get()) * t,
             players: players.collect(),
-            bullets: bullets.collect(),
+            bullets: self.bullets(a, b),
             props: props.collect(),
         }
     }
+
+    /// Bullets are fast and rarely live long, so they follow the points where events say they
+    /// were, not just those in snapshots.
+    fn bullets(&self, a: &Snapshot, b: Option<&Snapshot>) -> Vec<BulletView> {
+        let now = self.render_tick;
+        let mut out = vec![];
+        for s in &a.bullets {
+            let next = b.and_then(|b| b.bullets.iter().find(|n| n.id == s.id).map(|n| (b.tick, n)));
+            let (mut from, mut vel) = ((a.tick as f64, s.pos.get()), s.vel.get());
+            let points = self.waypoints.iter().filter(|w| w.bullet == s.id && w.tick > a.tick);
+            let mut target = next.map(|(tick, n)| (tick as f64, n.pos.get()));
+            let mut gone = false;
+            for w in points {
+                if next.is_some_and(|(tick, _)| w.tick > tick) {
+                    break;
+                }
+                if w.tick as f64 > now {
+                    target = Some((w.tick as f64, w.pos));
+                    break;
+                }
+                gone |= w.last;
+                from = (w.tick as f64, w.pos);
+                vel = next.map_or(vel, |(_, n)| n.vel.get());
+            }
+            if gone {
+                continue;
+            }
+            let pos = match target {
+                Some((tick, to)) => {
+                    let t = ((now - from.0) / (tick - from.0).max(0.01)).clamp(0.0, 1.0);
+                    from.1.lerp(to, t as f32)
+                }
+                None => {
+                    from.1 + vel * ((now - from.0).clamp(0.0, MAX_EXTRAPOLATION_TICKS) as f32 * DT)
+                }
+            };
+            out.push(BulletView { state: *s, pos, vel });
+        }
+        // Fired since the last snapshot.
+        let Some(b) = b else { return out };
+        for s in b.bullets.iter().filter(|s| a.bullets.iter().all(|o| o.id != s.id)) {
+            let shot = self.shots.iter().rev().find(|x| x.0 == s.owner && x.1 <= b.tick);
+            if shot.is_some_and(|x| x.1 as f64 <= now) {
+                let vel = s.vel.get();
+                let pos = s.pos.get() + vel * ((now - b.tick as f64) as f32 * DT);
+                out.push(BulletView { state: *s, pos, vel });
+            }
+        }
+        out
+    }
+}
+
+/// Whether the distance between two snapshots is too large to have been travelled.
+fn jumped(a: QVec, b: QVec, va: QVel, vb: QVel) -> bool {
+    let reach = va.get().length().max(vb.get().length()) * 0.15;
+    a.get().distance(b.get()) > 2.0 + reach
 }
 
 #[cfg(test)]
@@ -231,8 +405,140 @@ mod tests {
         v.push_snapshot(snapshot(58, 0.0));
         assert!(v.advance(0.0).is_empty());
         assert_eq!(v.roster.len(), 1);
-        v.push_snapshot(snapshot(100, 0.0));
+        v.push_snapshot(snapshot(200, 0.0));
         assert_eq!(v.advance(0.0), vec![left]);
         assert!(v.roster.is_empty());
+    }
+
+    /// Two snapshots around tick 62, shown at 61.
+    fn between(a: Snapshot, b: Snapshot, events: Vec<GameEvent>, event_tick: Tick) -> View {
+        let mut v = view();
+        v.push_snapshot(Snapshot { tick: 60, ..a });
+        v.push_events(EventBatch { tick: event_tick, events });
+        v.push_snapshot(Snapshot { tick: 62, ..b });
+        v.render_tick = 61.0;
+        v
+    }
+    fn bullet(id: BulletId, x: f32) -> BulletState {
+        BulletState {
+            id,
+            pos: vec2(x, 0.0).into(),
+            vel: vec2(30.0, 0.0).into(),
+            ..Default::default()
+        }
+    }
+    fn with_bullets(bullets: Vec<BulletState>) -> Snapshot {
+        Snapshot { bullets, ..Default::default() }
+    }
+    fn bullet_hit(id: BulletId, x: f32) -> GameEvent {
+        GameEvent::BulletHit {
+            bullet: id,
+            pos: vec2(x, 0.0).into(),
+            normal: 0.0.into(),
+            target: HitTarget::World,
+            consumed: true,
+        }
+    }
+
+    #[test]
+    fn respawns_are_not_glided_to() {
+        let player = |x: f32| {
+            let flags = PlayerFlags::ALIVE;
+            let p = PlayerState { flags, pos: vec2(x, 0.0).into(), ..Default::default() };
+            Snapshot { players: vec![p], ..Default::default() }
+        };
+        let v = between(player(0.0), player(1.0), vec![], 61);
+        assert!((v.frame().players[0].pos.x - 0.5).abs() < 0.01);
+        let v = between(player(0.0), player(10.0), vec![], 61);
+        assert_eq!(v.frame().players[0].pos.x, 0.0);
+    }
+
+    #[test]
+    fn carries_on_without_snapshots_then_stops() {
+        let mut v = view();
+        for tick in [58, 60] {
+            let player = PlayerState {
+                flags: PlayerFlags::ALIVE,
+                pos: vec2(tick as f32 / 6.0, 0.0).into(),
+                vel: vec2(10.0, 0.0).into(),
+                ..Default::default()
+            };
+            let s = snapshot(tick, tick as f32 / 6.0);
+            v.push_snapshot(Snapshot { players: vec![player], ..s });
+        }
+        for (shown, expect) in [(63.0, 63.0), (200.0, 60.0 + MAX_EXTRAPOLATION_TICKS as f32)] {
+            v.render_tick = shown;
+            let f = v.frame();
+            assert!((f.players[0].pos.x - expect / 6.0).abs() < 0.03, "{}", f.players[0].pos.x);
+            assert!((f.props[0].pos.x - expect / 6.0).abs() < 0.03, "{}", f.props[0].pos.x);
+        }
+    }
+
+    #[test]
+    fn bullets_end_where_they_hit() {
+        let hit = vec![bullet_hit(7, 0.25)];
+        let mut v = between(with_bullets(vec![bullet(7, 0.0)]), with_bullets(vec![]), hit, 61);
+        v.render_tick = 60.5;
+        assert!((v.frame().bullets[0].pos.x - 0.125).abs() < 0.01);
+        v.render_tick = 61.0;
+        assert!(v.frame().bullets.is_empty());
+    }
+
+    #[test]
+    fn bullets_go_through_their_bounces() {
+        let bounce =
+            GameEvent::BulletBounced { bullet: 7, pos: vec2(1.0, 0.0).into(), normal: 0.0.into() };
+        let (a, b) = (with_bullets(vec![bullet(7, 0.0)]), with_bullets(vec![bullet(7, 0.0)]));
+        let v = between(a, b, vec![bounce], 61);
+        assert!((v.frame().bullets[0].pos.x - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn new_bullets_appear_with_their_shot() {
+        let shot = GameEvent::ShotFired {
+            id: 0,
+            pos: Default::default(),
+            dir: 0.0.into(),
+            kind: BulletFlags::empty(),
+            pellets: 1,
+        };
+        let mut v =
+            between(with_bullets(vec![]), with_bullets(vec![bullet(7, 1.0)]), vec![shot], 61);
+        assert!((v.frame().bullets[0].pos.x - 0.5).abs() < 0.02);
+        v.render_tick = 60.5;
+        assert!(v.frame().bullets.is_empty());
+    }
+
+    #[test]
+    fn slow_motion_catches_up() {
+        let mut v = view();
+        let mut tick = 0;
+        let mut run = |v: &mut View, frames: u32| {
+            for _ in 0..frames {
+                tick += 1;
+                if tick % 2 == 0 {
+                    v.push_snapshot(snapshot(tick, 0.0));
+                }
+                v.advance(1.0 / 60.0);
+            }
+            tick as f64 - v.render_tick
+        };
+        let normal = run(&mut v, 120);
+        v.apply(&GameEvent::RoundEnded { winner: None, scores: vec![] });
+        let lag = run(&mut v, 30);
+        assert!(lag > normal + 15.0, "{lag}");
+        assert!((run(&mut v, 200) - normal).abs() < 1.5);
+    }
+
+    #[test]
+    fn maps_are_not_blended() {
+        let mut map = view().map;
+        map.started = 61;
+        let event = GameEvent::MapChanged(Box::new(map));
+        let mut v = between(snapshot(60, 0.0), snapshot(62, 2.0), vec![event], 61);
+        v.render_tick = 60.9;
+        assert_eq!(v.frame().props[0].pos.x, 0.0);
+        v.advance(0.01);
+        assert_eq!(v.frame().props[0].pos.x, 2.0);
     }
 }
