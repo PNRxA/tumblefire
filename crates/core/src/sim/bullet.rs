@@ -147,11 +147,12 @@ impl Sim {
             self.bullets.remove(&oldest);
             self.events.push(GameEvent::BulletExpired { bullet: oldest, pos });
         }
+        let after = |id: BulletId| (id + 1) % FIRST_CLIENT_BULLET;
         while self.bullets.contains_key(&self.next_bullet) {
-            self.next_bullet = self.next_bullet.wrapping_add(1);
+            self.next_bullet = after(self.next_bullet);
         }
         self.bullets.insert(self.next_bullet, bullet);
-        self.next_bullet = self.next_bullet.wrapping_add(1);
+        self.next_bullet = after(self.next_bullet);
     }
 
     /// Turns a bullet around. `reflect` is the pulse owner's bonus and aim, if they have one.

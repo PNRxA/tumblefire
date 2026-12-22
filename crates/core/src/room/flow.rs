@@ -191,17 +191,23 @@ impl Room {
         let timing = &self.config.timing;
         match self.phase {
             Phase::Warmup => {
-                if !enough {
+                if self.held && !enough && self.ghosts.is_empty() {
+                    self.start_warmup();
+                } else if !enough {
                     self.phase_end = None;
                 } else if self.phase_end.is_none() {
                     // Two people meeting get a moment to say hello; bots do not need one.
                     let grace = if self.player_count() > 1 { timing.warmup_grace } else { 0.0 };
                     self.phase_end = Some(tick + ticks(grace));
+                } else if expired && self.held {
+                    self.held = false;
+                    self.start_round();
                 } else if expired {
                     self.start_match();
                 }
             }
-            Phase::Countdown | Phase::Playing | Phase::CardPick if !enough => self.start_warmup(),
+            Phase::Countdown | Phase::CardPick if !enough => self.hold_match(),
+            Phase::Playing if !enough && self.ghosts.is_empty() => self.start_warmup(),
             Phase::Countdown => {
                 if expired {
                     self.start_fighting();
@@ -245,8 +251,9 @@ impl Room {
     }
 
     /// Clears everything a match accumulates.
-    fn reset_match(&mut self) {
+    pub(super) fn reset_match(&mut self) {
         self.round = 0;
+        (self.over, self.held) = (false, false);
         self.last_round = None;
         self.standings.clear();
         self.team_scores.fill(0);
@@ -263,6 +270,20 @@ impl Room {
     /// Back to free play, when there is nobody left to play against.
     pub(super) fn start_warmup(&mut self) {
         self.reset_match();
+        self.free_play();
+    }
+
+    /// One alone cannot play, but if somebody may return, neither of them should lose what they
+    /// have.
+    fn hold_match(&mut self) {
+        if self.ghosts.is_empty() || self.round == 0 {
+            return self.start_warmup();
+        }
+        self.held = true;
+        self.free_play();
+    }
+
+    fn free_play(&mut self) {
         self.sudden_death = None;
         self.sim.set_closing(0.0);
         self.adopt_settings();
@@ -289,7 +310,7 @@ impl Room {
         self.balance_bots(true);
         self.balance_teams();
         if self.fighters().count() < 2 {
-            return self.start_warmup();
+            return self.hold_match();
         }
         self.round += 1;
         self.rounds = self.rounds.wrapping_add(1);
@@ -376,6 +397,7 @@ impl Room {
             }
             None => {}
         }
+        self.over = self.decided();
         self.enter(Phase::RoundEnd, Some(self.config.timing.round_end));
         self.emit(self.round_ended(winner));
     }
@@ -415,8 +437,13 @@ impl Room {
         self.sudden_death = None;
         self.sim.set_closing(0.0);
         self.cut_short = cut_short;
+        // A winner who has left has still won.
+        let goal = self.settings.points_to_win.max(1);
+        let gone = self.ghosts.iter().map(Ghost::member);
+        let gone = gone.filter(|m| !m.entry.spectator && m.entry.score >= goal);
         let mut standings: Vec<Standing> = self
             .fighters()
+            .chain(gone)
             .map(|m| Standing {
                 id: m.entry.id,
                 score: m.entry.score,
@@ -603,7 +630,8 @@ impl Room {
             return;
         }
         match self.phase {
-            Phase::Warmup | Phase::MatchEnd => owed = 0,
+            Phase::Warmup if !self.held => owed = 0,
+            Phase::MatchEnd => owed = 0,
             Phase::RoundEnd if self.decided() => owed = 0,
             Phase::CardPick => match self.time_to_pick() {
                 None => owed += self.picks_per_round(),
@@ -657,7 +685,7 @@ impl Room {
 
     /// Whether somebody has won the match.
     pub(super) fn decided(&self) -> bool {
-        self.points().any(|p| p >= self.settings.points_to_win.max(1))
+        self.over || self.points().any(|p| p >= self.settings.points_to_win.max(1))
     }
 
     /// The deadline for regular offers, unless it is too late for another one.

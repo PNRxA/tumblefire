@@ -99,15 +99,59 @@ fn without_the_token_one_is_somebody_new() {
     g.room.leave(b);
     let elsewhere = Game::new(config(0), 1);
     let foreign = token(&elsewhere, elsewhere.ids[0]);
-    for wrong in [None, Some(RejoinToken::default()), Some(foreign)] {
+    for (i, wrong) in [None, Some(RejoinToken::default()), Some(foreign)].into_iter().enumerate() {
         let id = g.room.join_as("H", PlayerLook::default(), wrong).unwrap();
         assert_ne!(id, b);
         let entry = g.entry(id);
         assert_eq!((entry.score, entry.deaths, entry.cards.len()), (0, 0, 0));
-        assert!(g.state(id).alive());
+        // Once per round, or the dead would come back like this.
+        assert_eq!(g.state(id).alive(), i == 0);
         g.collect();
         g.room.leave(id);
     }
+}
+
+#[test]
+fn one_of_two_drops_out_for_a_moment() {
+    let mut g = Game::new(config(0), 2);
+    let (a, b) = (g.ids[0], g.ids[1]);
+    let mine = token(&g, b);
+    g.finish_round(Some(b));
+    g.until(Phase::CardPick);
+    g.tick();
+    g.pick(a, 0);
+    for phase in [Phase::Countdown, Phase::Playing, Phase::RoundEnd, Phase::CardPick] {
+        g.until(phase);
+        let before = (g.entry(a).cards.len(), g.entry(b).score);
+        g.room.leave(b);
+        g.run(8.0);
+        assert_eq!(g.phase(), Phase::Warmup, "{phase:?}");
+        assert!(g.room.phase().round > 0);
+        rejoin(&mut g, mine);
+        assert_eq!(g.entry(b).score, before.1);
+        assert!(g.entry(a).cards.len() >= before.0 && before.0 > 0);
+        g.until(Phase::Countdown);
+        assert!(g.room.phase().round > 1);
+        assert_eq!(g.seen(a, |e| *e == GameEvent::MatchReset), 1, "only at the start");
+    }
+}
+
+#[test]
+fn a_winner_who_leaves_has_still_won() {
+    let mut g = Game::new(RoomConfig { points_to_win: 1, ..config(0) }, 3);
+    let (a, b) = (g.ids[0], g.ids[1]);
+    let mine = token(&g, b);
+    g.finish_round(Some(b));
+    g.room.leave(b);
+    g.until(Phase::MatchEnd);
+    let winner = g.log[&a].iter().find_map(|e| match e {
+        GameEvent::MatchEnded { standings, .. } => Some((standings[0].id, standings.len())),
+        _ => None,
+    });
+    assert_eq!(winner, Some((b, 3)));
+    g.until(Phase::Playing);
+    rejoin(&mut g, mine);
+    assert_eq!(g.entry(b).score, 0);
 }
 
 #[test]
@@ -442,4 +486,26 @@ fn names_are_distinct() {
     };
     assert_eq!(rename(&mut room, 1, "ADA"), "ADA 2");
     assert_eq!(rename(&mut room, 0, "Ada"), "Ada");
+}
+
+/// Ids wrap around after 256 people and bots, seniority does not.
+#[test]
+fn the_oldest_member_hosts() {
+    let mut room = Room::new(config(0));
+    let mut ids = vec![];
+    for _ in 0..200 {
+        let id = room.join("H", PlayerLook::default()).unwrap();
+        ids.push(id);
+        room.leave(id);
+    }
+    let host = room.join("Host", PlayerLook::default()).unwrap();
+    assert_eq!(room.host(), Some(host));
+    let mut lower = false;
+    for _ in 0..200 {
+        let id = room.join("H", PlayerLook::default()).unwrap();
+        lower |= id < host;
+        assert_eq!((room.host(), room.welcome_for(id).host), (Some(host), Some(host)));
+        room.leave(id);
+    }
+    assert!(lower);
 }

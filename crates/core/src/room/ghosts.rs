@@ -12,10 +12,14 @@
 //!   becomes a catch-up offer, and so do the picks missed in the meantime.
 //! * A new match clears ghosts like it clears members.
 //!
-//! Without a (known) token one is somebody new, with nothing but catch-up cards.
+//! Without a (known) token one is somebody new, with nothing but catch-up cards. Lest that be a way
+//! to get new lives, only one such person can drop into a round after somebody has left it.
 //!
 //! With teams, one returns to the same team. In [`Mode::KingOfTheHill`], where death is not the
 //! end anyway, one may return to the same round.
+//!
+//! When only one player is left, the round ends as usual, but the match is put on hold rather than
+//! dropped: it goes on as soon as there are two again.
 //!
 //! Ghosts are not members: nobody waits for them, and they do not take up a place. If all the
 //! others have gone, too, the match stands still until somebody comes or the last ghost fades.
@@ -34,6 +38,9 @@ pub(super) struct Ghost {
 }
 
 impl Ghost {
+    pub fn member(&self) -> &Member {
+        &self.member
+    }
     pub fn color(&self) -> u8 {
         self.member.entry.look.color
     }
@@ -76,6 +83,15 @@ impl Room {
         let known = self.ghosts.iter().any(|g| g.member.token == token)
             || self.member_with(token).is_some();
         known && self.config.timing.rejoin_grace > 0.0
+    }
+
+    /// Whether somebody new may drop into the current round.
+    pub(super) fn may_drop_in(&mut self) -> bool {
+        let left = self.ghosts.iter().any(|g| g.member.spent == Some(self.rounds));
+        if self.phase != Phase::Playing || self.endless() || !left {
+            return true;
+        }
+        self.stand_in.replace(self.rounds) != Some(self.rounds)
     }
 
     pub(super) fn member_with(&self, token: RejoinToken) -> Option<PlayerId> {

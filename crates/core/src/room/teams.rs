@@ -160,11 +160,13 @@ impl Room {
             want = if even <= max { even } else { want };
         }
         let want = want.min(max).max(solid);
-        let phase = self.phase;
+        // Nor should whoever has just won the match.
+        let (phase, over) = (self.phase, self.phase == Phase::RoundEnd && self.over);
         while self.fighters().count() > want
             && self.remove_one_bot(|m, alive| {
-                let idle =
-                    boundary || phase == Phase::Warmup || (phase != Phase::MatchEnd && !alive);
+                let idle = boundary
+                    || phase == Phase::Warmup
+                    || (phase != Phase::MatchEnd && !alive && !over);
                 !m.entry.placed && idle
             })
         {}

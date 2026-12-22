@@ -383,8 +383,11 @@ fn leaving_ends_the_round_or_the_match() {
     g.room.leave(c);
     g.tick();
     assert_eq!(g.phase(), Phase::Warmup);
-    assert_eq!(g.entry(a).score, 0);
     assert!(g.state(a).alive() && !g.state(a).flags.contains(PlayerFlags::FROZEN));
+    // The match is lost only when nobody can come back.
+    assert_eq!(g.entry(a).score, 1);
+    g.run(timing().rejoin_grace);
+    assert_eq!((g.entry(a).score, g.room.phase().round), (0, 0));
 }
 
 #[test]

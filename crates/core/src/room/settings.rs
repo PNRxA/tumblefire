@@ -193,6 +193,9 @@ impl Room {
             self.last_map = None;
         }
         if self.phase == Phase::Warmup {
+            if new.new_match(&old) && self.held {
+                self.reset_match();
+            }
             self.adopt_settings();
             self.announce_setup();
         } else if new.new_match(&old) && self.phase != Phase::MatchEnd {

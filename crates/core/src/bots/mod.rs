@@ -190,6 +190,10 @@ pub struct Bot {
     planned_at: Tick,
     replan_at: Tick,
     jump_held: bool,
+    /// Holding jump, but only to fall slowly.
+    gliding: bool,
+    /// Let go of the glider in order to jump.
+    jump_next: bool,
     air_jumps: u8,
 
     aim: f32,
@@ -225,6 +229,8 @@ impl Bot {
             planned_at: 0,
             replan_at: 0,
             jump_held: false,
+            gliding: false,
+            jump_next: false,
             air_jumps: 0,
             aim: 0.0,
             error: 0.0,
@@ -270,7 +276,11 @@ impl Bot {
         let threats = threats(arena, me, pos);
         let doomed = self.steer(arena, me, &body, &threats, stats, &skill);
         let t = self.plan_age(arena.tick);
-        let jump = self.plan.jumps(t, DT, &body) && !self.jump_held;
+        let wants_jump = self.plan.jumps(t, DT, &body);
+        // Jumping takes a new press, so let go of the glider for a tick first.
+        let release = wants_jump && self.gliding;
+        let jump = (wants_jump || self.jump_next) && !self.jump_held && !self.gliding;
+        self.jump_next = release;
         if jump && !body.grounded && body.wall.is_none() {
             self.air_jumps = self.air_jumps.saturating_sub(1);
         }
@@ -279,13 +289,11 @@ impl Bot {
         buttons.set(Buttons::DOWN, self.plan.down && t < 0.3);
         buttons.set(Buttons::PULSE, self.pulse(arena, &state, stats, &skill, doomed));
 
-        if stats.glide && !body.grounded && body.vel.y > 1.0 {
-            buttons |= Buttons::JUMP;
-            self.jump_held = true;
-        }
-        if stats.slam_damage > 0.0 && !body.grounded && self.above_target(arena, pos) {
-            buttons |= Buttons::DOWN;
-        }
+        let slam = stats.slam_damage > 0.0 && !body.grounded && self.above_target(arena, pos);
+        buttons.set(Buttons::DOWN, slam || buttons.contains(Buttons::DOWN));
+        let falling = !body.grounded && body.vel.y > 1.0;
+        self.gliding = stats.glide && falling && !slam && !release && !jump;
+        buttons.set(Buttons::JUMP, jump || self.gliding);
 
         let aim = pos + Vec2::from_angle(self.aim) * 8.0;
         InputFrame::new(self.seq, self.plan.axis_at(t), aim, buttons)
@@ -307,6 +315,7 @@ impl Bot {
         self.plan = Plan::STAY;
         self.replan_at = 0;
         self.jump_held = false;
+        (self.gliding, self.jump_next) = (false, false);
         self.judged.clear();
     }
 
@@ -599,7 +608,13 @@ impl Bot {
         self.choose_goal(arena, body.pos);
         let fight = self.believed_target().filter(|_| arena.tick >= self.wander.1);
         let range = preferred_range(stats) * self.persona.range;
-        let range = range.clamp(2.0, 13.0);
+        // Where `shoot` does not hold back because of our own explosions.
+        let blast = if stats.explosive_radius > 0.0 {
+            stats.explosive_radius + stats.radius + 0.7
+        } else {
+            2.0
+        };
+        let range = range.clamp(blast, 13.0);
         let aims = Aims::new(arena, me, fight, range);
 
         let start = play_out(arena, *body, &self.plan, self.plan_age(arena.tick), threats, 1.0);

@@ -136,9 +136,7 @@ fn everybody_returns_to_the_hill() {
     }
     assert_eq!(g.phase(), Phase::Playing);
     let delay = Some(ticks(timing().round_respawn) as u16);
-    let back = |e: &GameEvent| {
-        matches!(e, GameEvent::Died { respawn_ticks, .. } if *respawn_ticks == delay)
-    };
+    let back = |e: &GameEvent| matches!(e, GameEvent::Died { respawn_ticks, .. } if *respawn_ticks == delay);
     assert_eq!(g.seen(b, back), 3);
     // One may even come back from outside.
     let token = g.room.welcome_for(b).rejoin;
@@ -149,7 +147,7 @@ fn everybody_returns_to_the_hill() {
     // The last one left has won.
     g.room.leave(b);
     g.room.leave(g.ids[2]);
-    g.tick();
+    g.run(0.1);
     assert_eq!((g.phase(), g.entry(a).score), (Phase::RoundEnd, 1));
 }
 
@@ -178,9 +176,7 @@ fn the_potato_goes_off() {
     let passed = |e: &GameEvent| matches!(e, GameEvent::BombPassed { from: Some(_), .. });
     if g.seen(a, passed) == 0 {
         assert!(!g.state(first).alive());
-        let out = |e: &GameEvent| {
-            matches!(e, GameEvent::Died { id, cause: DamageKind::Explosion, .. } if *id == first)
-        };
+        let out = |e: &GameEvent| matches!(e, GameEvent::Died { id, cause: DamageKind::Explosion, .. } if *id == first);
         assert_eq!(g.seen(a, out), 1);
     }
     // The next one is shorter, and then there is only one left.
@@ -501,7 +497,8 @@ fn soak_every_mode() {
                 rounds += (phase == Phase::RoundEnd) as u32;
                 if phase == Phase::CardPick {
                     let mut s = room.settings().clone();
-                    s.mutators = Mutators::from_bits_truncate(rng.random::<u16>() & rng.random::<u16>());
+                    s.mutators =
+                        Mutators::from_bits_truncate(rng.random::<u16>() & rng.random::<u16>());
                     s.friendly_fire = rng.random();
                     room.handle_msg(host, ClientMsg::SetSettings(Box::new(s)));
                 }

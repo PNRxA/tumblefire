@@ -137,9 +137,8 @@ fn rounds_begin_in_order() {
     let map = at(&|e| matches!(e, GameEvent::MapChanged(_)));
     let setup = at(&|e| matches!(e, GameEvent::RoundSetup(s) if s.hill.is_some()));
     let cards = at(&|e| matches!(e, GameEvent::CardsDealt { .. }));
-    let spawned = |e: &GameEvent| {
-        matches!(e, GameEvent::Spawned { kind: SpawnKind::RoundStart, .. })
-    };
+    let spawned =
+        |e: &GameEvent| matches!(e, GameEvent::Spawned { kind: SpawnKind::RoundStart, .. });
     let spawn = log.iter().position(spawned).unwrap();
     assert!(phase < map && map + 1 == setup && setup < cards && cards < spawn);
 }
@@ -344,7 +343,10 @@ fn bad_maps_are_explained() {
             |m| m.half_size.x = f32::NAN,
             "map \"Shoebox\": the width of the arena must be between 16 and 64",
         ),
-        (|m| m.statics[0].pos.x = f32::INFINITY, "map \"Shoebox\": platform 1: it is outside of the arena"),
+        (
+            |m| m.statics[0].pos.x = f32::INFINITY,
+            "map \"Shoebox\": platform 1: it is outside of the arena",
+        ),
         (
             |m| m.statics.clear(),
             "map \"Shoebox\": spawn point 1: whoever starts there falls out or dies at once",

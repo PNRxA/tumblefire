@@ -86,6 +86,11 @@ fn a_seat_for_everybody_who_watches() {
     g.room.leave(g.ids[1]);
     assert_eq!(refusal(&mut g, s, play), None);
     assert!(!g.entry(s).spectator);
+    // Nor by coming back as somebody else; and nobody loses their place by trying.
+    let watching = g.room.roster().find(|r| r.spectator).unwrap().id;
+    let token = Some(g.room.welcome_for(watching).rejoin);
+    assert_eq!(g.room.admit(Guest { token, ..Default::default() }), Err(JoinError::Full));
+    assert!(g.entry(watching).spectator);
     let summary = g.room.summary();
     assert_eq!((summary.humans, summary.spectators as usize), (2, MAX_SPECTATORS - 1));
 }

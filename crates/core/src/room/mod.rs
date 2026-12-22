@@ -154,6 +154,12 @@ pub struct Room {
     settling: Option<Tick>,
     /// Outcome of the last round of this match.
     last_round: Option<Option<Side>>,
+    /// Somebody has won the match, whether they are still here or not.
+    over: bool,
+    /// The match is on hold: one is alone, but somebody may come back.
+    held: bool,
+    /// The round in which somebody new has already taken the place of somebody who left.
+    stand_in: Option<u32>,
     /// The match ended before anybody had won.
     cut_short: bool,
     /// Rounds won by each team.
@@ -200,6 +206,9 @@ impl Room {
             sudden_death: None,
             settling: None,
             last_round: None,
+            over: false,
+            held: false,
+            stand_in: None,
             cut_short: false,
             team_scores: vec![],
             progress: Progress::default(),
@@ -363,18 +372,19 @@ impl Room {
             return Err(JoinError::Barred);
         }
         let token = token.filter(|&t| self.knows(t));
-        if let Some(id) = token.and_then(|t| self.member_with(t)) {
+        // Whoever still holds the token makes room, unless there would be none even so.
+        let held = token.and_then(|t| self.member_with(t));
+        let others = self.members.values().filter(|m| m.bot.is_none() && Some(m.entry.id) != held);
+        let rivals = others.filter(|m| m.entry.spectator == spectate).count();
+        let max = self.settings.max_players as usize;
+        if rivals >= if spectate { MAX_SPECTATORS } else { max } {
+            return Err(JoinError::Full);
+        }
+        if let Some(id) = held {
             self.remove_member(id);
         }
-        let max = self.settings.max_players as usize;
-        let full = if spectate {
-            self.spectator_count() >= MAX_SPECTATORS
-        } else {
-            self.player_count() >= max
-                || (self.fighters().count() >= max && !self.remove_one_bot(|_, _| true))
-        };
-        if full {
-            return Err(JoinError::Full);
+        if !spectate && self.fighters().count() >= max {
+            self.remove_one_bot(|_, _| true);
         }
         // The newcomer's Welcome already includes whatever is still pending.
         self.flush_events();
@@ -392,7 +402,10 @@ impl Room {
         self.members.get_mut(&id).expect("just added").outbox.push(welcome);
         match returned {
             Some((_, missed)) => self.place_returned(id, missed),
-            None => self.place_newcomer(id, true),
+            None => {
+                let fight = self.may_drop_in();
+                self.place_newcomer(id, fight);
+            }
         }
         for event in self.vote_events() {
             self.send_private(id, event);

@@ -45,8 +45,10 @@ pub type Tick = u32;
 /// Unique among current room members and those who may return, and kept by the latter; otherwise
 /// not reused until 255 others have joined.
 pub type PlayerId = u8;
-/// Wraps around; unique among live bullets.
+/// Wraps around at [`FIRST_CLIENT_BULLET`]; unique among live bullets.
 pub type BulletId = u16;
+/// Ids from here on are never used by the server; clients can give them to predicted bullets.
+pub const FIRST_CLIENT_BULLET: BulletId = 0xe000;
 /// `0..map.props.len()` are the map's own props (same index); runtime-spawned props come after.
 pub type PropId = u16;
 
@@ -308,7 +310,7 @@ impl RosterEntry {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Phase {
-    /// Fewer than two combatants: free play with respawns.
+    /// Fewer than two players: free play with respawns.
     #[default]
     Warmup,
     /// Map loaded, blobs placed, input locked.
@@ -322,7 +324,8 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseInfo {
     pub phase: Phase,
-    /// 1-based within the match; 0 during warmup.
+    /// 1-based within the match; 0 during warmup. Not 0 in [`Phase::Warmup`]: the match is on hold
+    /// until somebody comes back, or somebody else comes.
     pub round: u16,
     /// Ticks until the phase times out; `None` when it is open-ended.
     pub ticks_left: Option<u16>,

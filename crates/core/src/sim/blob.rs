@@ -170,7 +170,8 @@ impl Blob {
     }
 
     fn raging(&self) -> bool {
-        self.stats.rage > 0.0 && self.hp < self.stats.max_hp * RAGE_HEALTH
+        // Rounded like on the wire, or clients would disagree near the limit.
+        self.stats.rage > 0.0 && self.hp.ceil() < self.stats.max_hp * RAGE_HEALTH
     }
     /// Multiplier on damage and fire rate from temporary effects.
     fn fury(&self) -> f32 {
