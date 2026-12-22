@@ -33,7 +33,7 @@ pub enum Theme {
     Meadow,
     Neon,
     Desert,
-    /// A sunken harbour at night.
+    /// A harbour in the tropics, at sunset.
     Lagoon,
     /// A space station with a view.
     Orbit,

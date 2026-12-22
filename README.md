@@ -6,9 +6,9 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
 
 - **Everything is physical.** Crates, barrels, boulders and bridges can be shot, shoved, dropped on
   people and blown up. Recoil moves you. So does everyone else.
-- **[52 cards](docs/cards.md)** that stack and combine: homing chewing gum, boomerang shotguns, a
+- **[72 cards](docs/cards.md)** that stack and combine: homing chewing gum, boomerang shotguns, a
   gun that is mostly an engine.
-- **[8 maps](docs/maps.md)**, from lava lakes to a pinball table.
+- **[14 maps](docs/maps.md)**, from lava lakes to a pinball table and upside-down space stations.
 - **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
   seats and make room when people arrive.
 - **Online or offline**, on Linux, Windows and macOS, with mouse and keyboard or a gamepad.

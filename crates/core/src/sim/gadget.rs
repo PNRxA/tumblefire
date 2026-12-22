@@ -121,6 +121,15 @@ impl Sim {
         }
     }
 
+    /// What stuck to a platform goes with it.
+    pub(super) fn drop_gadgets_on(&mut self, platform: RigidBodyHandle) {
+        let on = |g: &&Gadget| g.anchor.is_some_and(|a| a.0 == platform);
+        let ids: Vec<_> = self.gadgets.iter().filter(|(_, g)| on(g)).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.end_gadget(id, false);
+        }
+    }
+
     pub(super) fn step_gadgets(&mut self) {
         let mut over = vec![];
         for (&id, g) in &mut self.gadgets {

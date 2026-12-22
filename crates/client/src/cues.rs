@@ -116,7 +116,7 @@ impl Cues {
     ) {
         self.time += dt;
         if self.phase.is_none() {
-            self.phase = Some(phase_before(view, events));
+            self.phase = Some(phase_before(view.phase.phase, events));
         }
         for event in events {
             self.react(audio, view, frame, event);
@@ -470,13 +470,13 @@ impl Cues {
 }
 
 /// The phase before the first of these events. The view has already seen all of them.
-fn phase_before(view: &View, events: &[GameEvent]) -> Phase {
+fn phase_before(now: Phase, events: &[GameEvent]) -> Phase {
     let first = events.iter().find_map(|e| match e {
         GameEvent::PhaseChanged(p) => Some(p.phase),
         _ => None,
     });
     match first {
-        None => view.phase.phase,
+        None => now,
         Some(Phase::RoundEnd) => Phase::Playing,
         // Nobody scores in any of the others.
         Some(_) => Phase::Countdown,
@@ -486,6 +486,16 @@ fn phase_before(view: &View, events: &[GameEvent]) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The knock-out that decides a round comes in one batch with the end of it.
+    #[test]
+    fn the_last_knock_out_still_counts() {
+        let change =
+            |phase| GameEvent::PhaseChanged(PhaseInfo { phase, round: 1, ticks_left: None });
+        assert_eq!(phase_before(Phase::CardPick, &[change(Phase::RoundEnd)]), Phase::Playing);
+        assert_eq!(phase_before(Phase::CardPick, &[change(Phase::Playing)]), Phase::Countdown);
+        assert_eq!(phase_before(Phase::CardPick, &[]), Phase::CardPick);
+    }
 
     #[test]
     fn guns_sound_like_what_they_fire() {

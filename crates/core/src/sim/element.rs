@@ -283,6 +283,7 @@ impl Sim {
                 c.ticks = crate::ticks(c.def.gone).max(1);
                 self.set_solid(i, false);
                 self.events.push(GameEvent::PlatformFell { index });
+                self.drop_gadgets_on(body);
             }
         }
     }

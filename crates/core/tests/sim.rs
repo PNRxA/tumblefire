@@ -1133,6 +1133,20 @@ fn mines_wait_for_others() {
 }
 
 #[test]
+fn mines_go_down_with_their_platform() {
+    let mut map = arena();
+    map.statics.push(StaticDef::block(0.0, 2.0, 3.0, 0.5).crumbling(1.5, 2.0));
+    let mut t = Test::new(map, &[(vec2(0.0, 1.2), with(&["Potholes"]))]);
+    t.tap(0, vec2(0.0, -9.0), Buttons::FIRE);
+    t.tap(0, vec2(0.0, -9.0), Buttons::RELOAD);
+    t.run(20);
+    assert_eq!(t.sim.gadget_states().len(), 1);
+    t.run(90);
+    assert!(t.sim.crumble_states()[0].gone);
+    assert_eq!(t.sim.gadget_states(), vec![]);
+}
+
+#[test]
 fn ramming_and_stomping_hurt_the_other_one() {
     let ram = edit(|s| (s.ram, s.speed) = (40.0, 14.0));
     let mut t =
