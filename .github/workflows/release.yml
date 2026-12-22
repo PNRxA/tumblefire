@@ -36,7 +36,7 @@ jobs:
           # The oldest image there is: it determines the glibc that players need.
           - { platform: linux-x86_64, os: ubuntu-22.04 }
           - { platform: windows-x86_64, os: windows-latest }
-          - { platform: macos-universal, os: macos-latest }
+          - { platform: macos-universal, os: macos-15-intel } # cross-compiles for arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -94,6 +94,8 @@ jobs:
 
   package:
     needs: build
+    # Hosted macOS machines can be hard to get. Test runs do without; releases do not.
+    if: ${{ !cancelled() && (github.ref_type != 'tag' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -119,7 +121,13 @@ jobs:
           pattern: build-server-*
           path: server
       - name: Export the game
-        run: scripts/export.sh linux windows macos
+        run: |
+          platforms=()
+          for lib in linux:libtumblefire_client.so windows:tumblefire_client.dll \
+            macos:libtumblefire_client.dylib; do
+            if [[ -f "godot/bin/release/${lib#*:}" ]]; then platforms+=("${lib%%:*}"); fi
+          done
+          scripts/export.sh "${platforms[@]}"
       - name: Pack the servers
         run: |
           for dir in server/build-server-*; do
@@ -130,24 +138,26 @@ jobs:
         run: objdump -T godot/bin/release/*.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
       # One artifact each, so that nobody downloads more than they want, and as they are: these
       # are archives already.
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-*-linux-x86_64.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: "dist/tumblefire-[0-9]*-windows-x86_64.zip" } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-*-macos-universal.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-linux-x86_64.tar.gz } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-windows-x86_64.zip } }
-      - { uses: actions/upload-artifact@v7, with: { archive: false, if-no-files-found: error, path: dist/tumblefire-server-*-macos-universal.tar.gz } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-*-linux-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: "dist/tumblefire-[0-9]*-windows-x86_64.zip" } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-*-macos-universal.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-linux-x86_64.tar.gz } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-windows-x86_64.zip } }
+      - { uses: actions/upload-artifact@v7, with: { archive: false, path: dist/tumblefire-server-*-macos-universal.tar.gz } }
 
   # Starts what players would download, on the system it is for.
   try:
-    name: try (${{ matrix.platform }})
+    name: try (${{ matrix.platform }}, ${{ matrix.os }})
     needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { platform: linux-x86_64, os: ubuntu-22.04 }
           - { platform: windows-x86_64, os: windows-latest }
-          - { platform: macos-universal, os: macos-latest }
+          - { platform: macos-universal, os: macos-latest } # Apple silicon
+          - { platform: macos-universal, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -219,7 +229,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: screenshot-${{ matrix.platform }}
+          name: screenshot-${{ matrix.os }}
           path: shot.png
           if-no-files-found: ignore
           retention-days: 7
@@ -260,7 +270,7 @@ jobs:
           done
 
   publish:
-    needs: [try, image]
+    needs: [build, try, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
