@@ -357,6 +357,7 @@ impl INode2D for GameRoot {
         self.arena = None;
         self.finish = None;
         finish::release();
+        crate::ui::kit::release();
         if let Some(mut workshop) = self.workshop.take() {
             workshop.shut_down();
         }
