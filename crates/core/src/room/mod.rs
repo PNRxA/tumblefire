@@ -18,6 +18,7 @@
 
 mod config;
 mod flow;
+mod ghosts;
 mod inputs;
 
 pub use config::{RoomConfig, Timing};
@@ -30,6 +31,7 @@ use crate::sim::Sim;
 use crate::stats::Stats;
 use crate::{DT, MAX_PLAYERS, SNAPSHOT_RATE, TICK_RATE, TICKS_PER_SNAPSHOT, Vec2, ticks};
 use flow::Offer;
+use ghosts::Ghost;
 use inputs::InputQueue;
 use rand::seq::SliceRandom;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -49,6 +51,12 @@ pub enum JoinError {
 
 struct Member {
     entry: RosterEntry,
+    /// Name and look as requested, before making them distinct.
+    asked: (String, PlayerLook),
+    /// Meaningless for bots.
+    token: RejoinToken,
+    /// Had their chance in this round (see [`Room::rounds`]) and left.
+    spent: Option<u32>,
     /// `Some` for bots.
     bot: Option<Bot>,
     /// Reliable messages not yet collected by the transport. Unused for bots.
@@ -70,6 +78,12 @@ pub struct Room {
     config: RoomConfig,
     sim: Sim,
     members: BTreeMap<PlayerId, Member>,
+    /// People who left and may return.
+    ghosts: Vec<Ghost>,
+    /// Calls of [`Room::tick`]. Unlike the sim's clock, it never stands still.
+    clock: u32,
+    /// Rounds started since the room was created.
+    rounds: u32,
     next_id: PlayerId,
     next_offer: u16,
 
@@ -103,6 +117,9 @@ impl Room {
         let mut room = Self {
             sim: Sim::new(config.maps[0].clone(), config.seed),
             members: BTreeMap::new(),
+            ghosts: vec![],
+            clock: 0,
+            rounds: 0,
             next_id: 0,
             next_offer: 0,
             phase: Phase::Warmup,
@@ -211,6 +228,7 @@ impl Room {
             map,
             roster: self.roster().cloned().collect(),
             phase: self.phase(),
+            rejoin: self.members.get(&id).map_or(RejoinToken::default(), |m| m.token),
         }
     }
 
@@ -219,45 +237,86 @@ impl Room {
     /// Adds a human, evicting a bot if necessary, and lets them take part as far as the phase
     /// allows. Their outbox starts with [`ServerMsg::Welcome`].
     pub fn join(&mut self, name: &str, look: PlayerLook) -> Result<PlayerId, JoinError> {
+        self.join_as(name, look, None)
+    }
+
+    /// Like [`Room::join`], but continues where the owner of `token` left off, if there is one.
+    /// Someone still connected under that token is replaced: their connection must be dead.
+    pub fn join_as(
+        &mut self,
+        name: &str,
+        look: PlayerLook,
+        token: Option<RejoinToken>,
+    ) -> Result<PlayerId, JoinError> {
+        let token = token.filter(|&t| self.knows(t));
+        if let Some(id) = token.and_then(|t| self.member_with(t)) {
+            self.remove_member(id);
+        }
         if self.members.len() >= self.config.max_players && !self.remove_one_bot(|_, _| true) {
             return Err(JoinError::Full);
         }
         // The newcomer's Welcome already includes whatever is still pending.
         self.flush_events();
-        let id = self.add_member(clean_name(name), look, None);
+        let returned = token.and_then(|t| self.revive(t, clean_name(name), look));
+        let id = match returned {
+            Some((id, _)) => id,
+            None => self.add_member(clean_name(name), look, None),
+        };
         // Everyone else hears about it; the newcomer gets the Welcome instead, first of all.
         self.flush_events_except(id);
         let welcome = ServerMsg::Welcome(Box::new(self.welcome_for(id)));
         self.members.get_mut(&id).expect("just added").outbox.push(welcome);
-        self.place_newcomer(id, false);
+        match returned {
+            Some((_, missed)) => self.place_returned(id, missed),
+            None => self.place_newcomer(id, false),
+        }
         self.balance_bots(false);
         Ok(id)
     }
 
-    /// Removes a member. Unknown ids are ignored.
+    /// Removes a member, who may come back for a while. Unknown ids are ignored.
     pub fn leave(&mut self, id: PlayerId) {
-        if self.members.remove(&id).is_none() {
+        if !self.remove_member(id) {
             return;
         }
+        if !self.deserted() {
+            self.balance_bots(false);
+        } else if self.ghosts.is_empty() {
+            self.start_over();
+        } // Otherwise everything stays as it is, until somebody comes or the ghosts are gone.
+    }
+
+    /// No human is around, so nothing should happen.
+    fn deserted(&self) -> bool {
+        self.human_count() == 0 && !self.config.attract
+    }
+
+    /// Whoever comes next finds a fresh room.
+    fn start_over(&mut self) {
+        self.balance_bots(true);
+        self.start_warmup();
+    }
+
+    /// Takes somebody out, leaving a ghost if they are human.
+    fn remove_member(&mut self, id: PlayerId) -> bool {
+        let Some(member) = self.members.remove(&id) else { return false };
         self.sim.remove_blob(id);
         self.emit(GameEvent::PlayerLeft { id });
-        self.balance_bots(false);
-        if self.human_count() == 0 && !self.config.attract {
-            // Whoever comes next finds a fresh room.
-            self.balance_bots(true);
-            self.start_warmup();
+        if member.bot.is_none() {
+            self.remember(member);
         }
+        true
     }
 
     fn add_member(&mut self, name: String, look: PlayerLook, bot: Option<Bot>) -> PlayerId {
-        while self.members.contains_key(&self.next_id) {
+        while self.members.contains_key(&self.next_id) || self.is_ghost(self.next_id) {
             self.next_id = self.next_id.wrapping_add(1);
         }
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         let entry = RosterEntry {
             id,
-            name,
+            name: self.free_name(&name, id),
             look: PlayerLook { color: self.free_color(look.color, id), ..look },
             bot: bot.is_some(),
             score: 0,
@@ -269,6 +328,10 @@ impl Room {
         self.sim.add_blob(id, Stats::default());
         let member = Member {
             entry,
+            asked: (name, look),
+            // Not from `rng`: what that yields can be observed, and its seed might be known.
+            token: RejoinToken(rand::random()),
+            spent: None,
             bot,
             outbox: vec![],
             inputs: InputQueue::default(),
@@ -283,11 +346,31 @@ impl Room {
         id
     }
 
-    /// `wanted`, or the next colour nobody except `me` is using.
+    /// `wanted`, or the next colour nobody except `me` is using; preferably not one that somebody
+    /// might come back for.
     fn free_color(&self, wanted: u8, me: PlayerId) -> u8 {
         let n = PLAYER_COLORS.len() as u8;
         let taken = |c: u8| self.roster().any(|r| r.id != me && r.look.color == c);
-        (0..n).map(|i| (wanted % n + i) % n).find(|&c| !taken(c)).unwrap_or(wanted % n)
+        let missed = |c: u8| self.ghosts.iter().any(|g| g.color() == c);
+        let colors = || (0..n).map(|i| (wanted % n + i) % n).filter(|&c| !taken(c));
+        colors().find(|&c| !missed(c)).or_else(|| colors().next()).unwrap_or(wanted % n)
+    }
+
+    /// `wanted`, with a number if somebody except `me` has that name.
+    fn free_name(&self, wanted: &str, me: PlayerId) -> String {
+        let taken = |name: &str| {
+            let name = name.to_lowercase();
+            self.roster().any(|r| r.id != me && r.name.to_lowercase() == name)
+        };
+        if !taken(wanted) {
+            return wanted.into();
+        }
+        let numbered = (2..).map(|i| {
+            let number = format!(" {i}");
+            let short: String = wanted.chars().take(MAX_NAME_CHARS - number.len()).collect();
+            short.trim_end().to_string() + &number
+        });
+        numbered.into_iter().find(|name| !taken(name)).expect("there are more numbers than members")
     }
 
     /// Adds or removes bots until the room has `bot_fill` players, or none without humans.
@@ -357,9 +440,11 @@ impl Room {
                 }
             }
             ClientMsg::SetProfile { name, look } => {
-                let color = self.free_color(look.color, id);
+                let asked = clean_name(&name);
+                let (name, color) = (self.free_name(&asked, id), self.free_color(look.color, id));
                 let member = self.members.get_mut(&id).expect("checked above");
-                member.entry.name = clean_name(&name);
+                member.asked = (asked, look);
+                member.entry.name = name;
                 member.entry.look = PlayerLook { color, ..look };
                 let entry = member.entry.clone();
                 self.emit(GameEvent::RosterUpdated(entry));

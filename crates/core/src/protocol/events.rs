@@ -10,7 +10,8 @@ pub struct EventBatch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GameEvent {
     // ---- roster ----
-    /// Not sent to the player who joined (they get a `Welcome` that already lists them).
+    /// Not sent to the player who joined (they get a `Welcome` that already lists them). Somebody
+    /// who returns (see [`Hello::rejoin`]) has the same id as before, and their score and cards.
     PlayerJoined(RosterEntry),
     PlayerLeft {
         id: PlayerId,

@@ -3,6 +3,7 @@ use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{JoinError, Room, RoomConfig};
 use tumblefire_core::stats::Stats;
+use tumblefire_core::ticks;
 
 fn room(bot_fill: u8) -> Room {
     Room::new(RoomConfig { bot_fill, ..Default::default() })
@@ -92,6 +93,8 @@ fn bots_fill_and_yield_in_warmup() {
     for id in humans {
         room.leave(id);
     }
+    // The last bots stay until it is clear that nobody will come back.
+    run(&mut room, ticks(RoomConfig::default().timing.rejoin_grace));
     assert_eq!(room.roster().count(), 0);
 }
 

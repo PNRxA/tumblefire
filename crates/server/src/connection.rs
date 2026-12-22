@@ -38,9 +38,9 @@ pub async fn run(stream: TcpStream, rooms: &Rooms) -> anyhow::Result<()> {
         }
     };
 
-    let (id, room) = (seat.id, seat.room.clone());
+    let (from, room) = (seat.me, seat.room.clone());
     let result = play(&mut socket, seat).await;
-    let _ = room.send(Command::Disconnected { id }).await;
+    let _ = room.send(Command::Disconnected { from }).await;
     result
 }
 
@@ -135,7 +135,7 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                 if limited && !other_messages.take(heard) {
                     continue;
                 }
-                let command = Command::Message { id: seat.id, msg };
+                let command = Command::Message { from: seat.me, msg };
                 seat.room.send(command).await.context("room closed")?;
             }
         }

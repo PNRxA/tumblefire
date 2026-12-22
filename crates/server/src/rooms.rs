@@ -9,7 +9,8 @@ use tumblefire_core::protocol::*;
 use tumblefire_core::room::{JoinError, Room, RoomConfig, Timing};
 use tumblefire_core::{MAX_PLAYERS, TICK_RATE};
 
-/// How long a room outlives its last human, so that a reconnect finds it again.
+/// How long a room without people is kept, at least. While somebody may still return to their
+/// place in it (see [`Timing::rejoin_grace`]), it stays in any case.
 const EMPTY_ROOM_LINGER: Duration = Duration::from_secs(15);
 /// Reliable messages a client may lag behind before it is dropped (several seconds' worth).
 const OUTBOX_CAPACITY: usize = 512;
@@ -34,9 +35,17 @@ impl Default for RoomSettings {
     }
 }
 
+/// Who a command comes from. Somebody who reconnects is the same player, but in another session;
+/// what the old connection still has to say does not count any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub id: PlayerId,
+    session: u64,
+}
+
 /// A connection's end of its membership in a room.
 pub struct Seat {
-    pub id: PlayerId,
+    pub me: Sender,
     pub room: mpsc::Sender<Command>,
     /// Encoded messages that must all arrive, in order. Closed when the room removes the player.
     pub reliable: mpsc::Receiver<Bytes>,
@@ -50,21 +59,22 @@ pub enum Command {
     Join {
         name: String,
         look: PlayerLook,
+        rejoin: Option<RejoinToken>,
         reply: oneshot::Sender<Result<Joined, JoinError>>,
     },
     Message {
-        id: PlayerId,
+        from: Sender,
         msg: ClientMsg,
     },
     Disconnected {
-        id: PlayerId,
+        from: Sender,
     },
     /// The server is going down.
     Close,
 }
 
 pub struct Joined {
-    id: PlayerId,
+    me: Sender,
     reliable: mpsc::Receiver<Bytes>,
     snapshots: watch::Receiver<Bytes>,
     too_slow: Arc<AtomicBool>,
@@ -118,13 +128,14 @@ impl Rooms {
                 RoomSelector::Create { private } => self.create(*private)?,
             };
             let (reply, response) = oneshot::channel();
-            let join = Command::Join { name: hello.name.clone(), look: hello.look, reply };
+            let (name, look, rejoin) = (hello.name.clone(), hello.look, hello.rejoin);
+            let join = Command::Join { name, look, rejoin, reply };
             if room.commands.send(join).await.is_err() {
                 continue;
             }
             match response.await {
-                Ok(Ok(Joined { id, reliable, snapshots, too_slow })) => {
-                    return Ok(Seat { id, room: room.commands, reliable, snapshots, too_slow });
+                Ok(Ok(Joined { me, reliable, snapshots, too_slow })) => {
+                    return Ok(Seat { me, room: room.commands, reliable, snapshots, too_slow });
                 }
                 Ok(Err(JoinError::Full)) if hello.room == RoomSelector::Quick => continue,
                 Ok(Err(JoinError::Full)) => return Err(ErrorCode::RoomFull),
@@ -181,6 +192,7 @@ impl Rooms {
             code: code.clone(),
             room: Room::new(config),
             clients: BTreeMap::new(),
+            sessions: 0,
             status: handle.status.clone(),
         };
         tracing::info!(room = %code, private, rooms = directory.rooms.len() + 1, "room opened");
@@ -226,6 +238,7 @@ impl Drop for Unlist {
 }
 
 struct Client {
+    session: u64,
     name: String,
     reliable: mpsc::Sender<Bytes>,
     snapshots: watch::Sender<Bytes>,
@@ -236,6 +249,8 @@ struct RoomTask {
     code: String,
     room: Room,
     clients: BTreeMap<PlayerId, Client>,
+    /// How many there have been.
+    sessions: u64,
     status: Arc<Status>,
 }
 
@@ -249,16 +264,13 @@ impl RoomTask {
             tokio::select! {
                 biased;
                 _ = clock.tick() => {
-                    if self.clients.is_empty() {
-                        empty_ticks += 1;
-                        if empty_ticks > EMPTY_ROOM_LINGER.as_secs() as u32 * TICK_RATE {
-                            return;
-                        }
-                    } else {
-                        empty_ticks = 0;
-                        self.room.tick();
-                        self.deliver();
+                    empty_ticks = if self.clients.is_empty() { empty_ticks + 1 } else { 0 };
+                    let long = empty_ticks > EMPTY_ROOM_LINGER.as_secs() as u32 * TICK_RATE;
+                    if long && !self.room.haunted() {
+                        return;
                     }
+                    self.room.tick();
+                    self.deliver();
                 }
                 command = inbox.recv() => match command {
                     None => return,
@@ -279,35 +291,48 @@ impl RoomTask {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Join { name, look, reply } => {
-                let result = self.room.join(&name, look).map(|id| {
+            Command::Join { name, look, rejoin, reply } => {
+                let back = rejoin.is_some_and(|token| self.room.knows(token));
+                let result = self.room.join_as(&name, look, rejoin).map(|id| {
                     let (reliable, reliable_rx) = mpsc::channel(OUTBOX_CAPACITY);
                     let (snapshots, snapshots_rx) = watch::channel(Bytes::new());
                     let too_slow = Arc::new(AtomicBool::new(false));
                     let entry = self.room.roster().find(|r| r.id == id);
                     let name = entry.map_or(String::new(), |r| r.name.clone());
                     let phase = self.room.phase().phase;
-                    let humans = self.clients.len() + 1;
-                    tracing::info!(room = %self.code, id, %name, ?phase, humans, "joined");
-                    let client = Client { name, reliable, snapshots, too_slow: too_slow.clone() };
+                    self.sessions += 1;
+                    let session = self.sessions;
+                    let shared = too_slow.clone();
+                    let client = Client {
+                        session,
+                        name: name.clone(),
+                        reliable,
+                        snapshots,
+                        too_slow: shared,
+                    };
+                    // Replacing a client closes its connection.
                     self.clients.insert(id, client);
-                    Joined { id, reliable: reliable_rx, snapshots: snapshots_rx, too_slow }
+                    let humans = self.clients.len();
+                    let what = if back { "back" } else { "joined" };
+                    tracing::info!(room = %self.code, id, %name, ?phase, humans, "{what}");
+                    let me = Sender { id, session };
+                    Joined { me, reliable: reliable_rx, snapshots: snapshots_rx, too_slow }
                 });
                 // If the connection died while waiting, its channels are closed and the next
                 // delivery removes the player again.
                 let _ = reply.send(result);
             }
-            Command::Message { id, msg: ClientMsg::Leave } => self.remove(id, "left"),
-            Command::Message { id, msg } => self.room.handle_msg(id, msg),
-            Command::Disconnected { id } => self.remove(id, "disconnected"),
+            Command::Message { from, .. } | Command::Disconnected { from }
+                if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) => {}
+            Command::Message { from, msg: ClientMsg::Leave } => self.remove(from.id, "left"),
+            Command::Message { from, msg } => self.room.handle_msg(from.id, msg),
+            Command::Disconnected { from } => self.remove(from.id, "disconnected"),
             Command::Close => {}
         }
         self.status.humans.store(self.clients.len(), Ordering::Relaxed);
     }
 
     fn remove(&mut self, id: PlayerId, why: &str) {
-        // The id may already belong to nobody (after Leave), but never to somebody else: ids are
-        // not reused until 255 others have joined.
         if let Some(client) = self.clients.remove(&id) {
             self.room.leave(id);
             let (name, humans) = (client.name, self.clients.len());

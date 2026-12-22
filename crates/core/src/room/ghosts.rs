@@ -1,0 +1,173 @@
+//! What a room remembers about people who left, so that they can carry on.
+//!
+//! Whoever joins gets a [`RejoinToken`]. When they leave, for whatever reason, a ghost stays
+//! behind for [`Timing::rejoin_grace`] seconds. Joining with the token turns the ghost back into
+//! a member with the same id, name, colour, score and cards:
+//!
+//! * The blob is gone as soon as its owner is. That counts as being out: whoever returns to the
+//!   round they left waits for the next one, whether they were alive or not. (Coming back during
+//!   the countdown is fine; nothing has happened yet.) A later round can be dropped into, like
+//!   by anybody else.
+//! * An offer that was open is still open, with the same cards. When its time has passed, it
+//!   becomes a catch-up offer, and so do the picks missed in the meantime.
+//! * A new match clears ghosts like it clears members.
+//!
+//! Without a (known) token one is somebody new, with nothing but catch-up cards.
+//!
+//! Ghosts are not members: nobody waits for them, and they do not take up a place. If all the
+//! others have gone, too, the match stands still until somebody comes or the last ghost fades.
+
+use super::*;
+
+/// More than this many are not remembered.
+const MAX_GHOSTS: usize = 16;
+
+pub(super) struct Ghost {
+    member: Member,
+    /// [`Room::clock`] when they left.
+    since: u32,
+    /// Card picks that took place without them.
+    missed: u8,
+}
+
+impl Ghost {
+    pub fn color(&self) -> u8 {
+        self.member.entry.look.color
+    }
+
+    /// The picks of this match are over.
+    pub fn forgo_cards(&mut self) {
+        self.member.offer = None;
+        self.member.owed = 0;
+        self.missed = 0;
+    }
+
+    /// A new match begins.
+    pub fn reset(&mut self) {
+        self.forgo_cards();
+        let m = &mut self.member;
+        (m.entry.score, m.entry.kills, m.entry.deaths, m.damage) = (0, 0, 0, 0);
+        m.entry.cards.clear();
+    }
+
+    /// Everybody but the winner of the round gets to pick a card.
+    pub fn miss_pick(&mut self, winner: Option<PlayerId>) {
+        self.member.picked = false;
+        self.missed += (winner != Some(self.member.entry.id) && self.missed < 30) as u8;
+    }
+
+    fn has_something_to_lose(&self) -> bool {
+        self.member.entry.score > 0 || !self.member.entry.cards.is_empty()
+    }
+}
+
+impl Room {
+    /// Whether somebody who left might still return.
+    pub fn haunted(&self) -> bool {
+        !self.ghosts.is_empty()
+    }
+
+    /// Whether joining with this token means carrying on.
+    pub fn knows(&self, token: RejoinToken) -> bool {
+        let known = self.ghosts.iter().any(|g| g.member.token == token)
+            || self.member_with(token).is_some();
+        known && self.config.timing.rejoin_grace > 0.0
+    }
+
+    pub(super) fn member_with(&self, token: RejoinToken) -> Option<PlayerId> {
+        let mut humans = self.members.iter().filter(|(_, m)| m.bot.is_none());
+        humans.find(|(_, m)| m.token == token).map(|(&id, _)| id)
+    }
+
+    pub(super) fn is_ghost(&self, id: PlayerId) -> bool {
+        self.ghosts.iter().any(|g| g.member.entry.id == id)
+    }
+
+    /// Keeps a member who has just been removed.
+    pub(super) fn remember(&mut self, mut member: Member) {
+        if self.config.timing.rejoin_grace <= 0.0 {
+            return;
+        }
+        if matches!(self.phase, Phase::Countdown | Phase::Playing) {
+            member.spent = Some(self.rounds);
+        }
+        member.outbox.clear();
+        if self.ghosts.len() >= MAX_GHOSTS {
+            // The oldest, but rather one that is no better off than a newcomer.
+            let ghosts = self.ghosts.iter().enumerate();
+            let least = ghosts.min_by_key(|(i, g)| (g.has_something_to_lose(), *i)).map(|g| g.0);
+            self.ghosts.remove(least.expect("there are some"));
+        }
+        self.ghosts.push(Ghost { member, since: self.clock, missed: 0 });
+    }
+
+    /// Lets go of those whose time is up. Returns whether there were any.
+    pub(super) fn forget_ghosts(&mut self) -> bool {
+        let (before, clock) = (self.ghosts.len(), self.clock);
+        let grace = ticks(self.config.timing.rejoin_grace);
+        self.ghosts.retain(|g| clock.wrapping_sub(g.since) < grace);
+        self.ghosts.len() < before
+    }
+
+    /// Makes a ghost a member again. Returns its id and how many picks it has missed.
+    pub(super) fn revive(
+        &mut self,
+        token: RejoinToken,
+        name: String,
+        look: PlayerLook,
+    ) -> Option<(PlayerId, u8)> {
+        let i = self.ghosts.iter().position(|g| g.member.token == token)?;
+        let Ghost { mut member, missed, .. } = self.ghosts.remove(i);
+        let id = member.entry.id;
+        if member.asked != (name.clone(), look) {
+            // They changed their mind about that in the meantime.
+            (member.entry.name, member.entry.look) = (name.clone(), look);
+            member.asked = (name, look);
+        }
+        member.entry.name = self.free_name(&member.entry.name, id);
+        member.entry.look.color = self.free_color(member.entry.look.color, id);
+        member.inputs = InputQueue::default();
+        member.waiting = true;
+        self.emit(GameEvent::PlayerJoined(member.entry.clone()));
+        self.sim.add_blob(id, Stats::from_cards(&member.entry.cards));
+        self.members.insert(id, member);
+        Some((id, missed))
+    }
+
+    /// Finds a place in the current phase for somebody who is back.
+    pub(super) fn place_returned(&mut self, id: PlayerId, missed: u8) {
+        let out = self.members[&id].spent == Some(self.rounds);
+        self.enter_arena(id, !out);
+
+        let fresh = self.sim.tick() + ticks(self.config.timing.catch_up_pick);
+        let deadline = self.time_to_pick();
+        let over = self.decided() && self.phase == Phase::RoundEnd;
+        let member = self.members.get_mut(&id).expect("just returned");
+        member.owed = if over { 0 } else { member.owed.saturating_add(missed) };
+        match &mut member.offer {
+            _ if over => member.offer = None,
+            // Still the same card pick.
+            Some(offer) if !offer.catch_up && missed == 0 && deadline.is_some() => {
+                self.announce_pickers();
+            }
+            Some(offer) => {
+                member.owed = member.owed.saturating_add(!offer.catch_up as u8);
+                offer.catch_up = true;
+                offer.deadline = fresh;
+            }
+            None => {
+                // The latest of the missed picks is still going on.
+                if missed > 0
+                    && let Some(deadline) = deadline
+                {
+                    member.owed -= 1;
+                    if self.prepare_offer(id, false, deadline) {
+                        self.announce_pickers();
+                    }
+                }
+            }
+        }
+        self.send_offer(id);
+        self.offer_catch_up(id);
+    }
+}

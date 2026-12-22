@@ -21,6 +21,7 @@ fn hello(version: u16) -> ClientMsg {
         name: "Zoë 🎈".into(),
         look: PlayerLook { color: 3, face: 1, hat: 255 },
         room: RoomSelector::Code("BCDF".into()),
+        rejoin: Some(RejoinToken(u128::MAX)),
     })
 }
 
@@ -36,7 +37,8 @@ fn client_messages() {
     client_round_trip(ClientMsg::Ping { time: u32::MAX });
     client_round_trip(ClientMsg::Leave);
     for room in [RoomSelector::Quick, RoomSelector::Create { private: true }] {
-        let hello = Hello { version: 1, name: String::new(), look: PlayerLook::default(), room };
+        let (name, look) = (String::new(), PlayerLook::default());
+        let hello = Hello { version: 1, name, look, room, rejoin: None };
         client_round_trip(ClientMsg::Hello(hello));
     }
 }
