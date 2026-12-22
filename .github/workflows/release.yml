@@ -173,7 +173,7 @@ jobs:
           for f in downloads/*; do
             case "$f" in
               *.tar.gz) tar -xzf "$f" ;;
-              *) unzip -q "$f" ;;
+              *) if [[ $RUNNER_OS == Windows ]]; then 7z x "$f" > 7z.log; else unzip -q "$f"; fi ;;
             esac
           done
           mv tumblefire-server-* server
@@ -225,7 +225,9 @@ jobs:
                 -- "${shot[@]}" --shot="$PWD/shot.png"
               ;;
           esac
-          test -s shot.png
+          ls -l shot.png
+          # An empty scene compresses to next to nothing.
+          test "$(wc -c < shot.png)" -gt 100000
       - uses: actions/upload-artifact@v7
         if: always()
         with:

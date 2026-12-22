@@ -30,6 +30,9 @@ git tag v0.2.0 && git push origin v0.2.0
 The workflow refuses a tag that does not match the version. If the protocol changed since the last
 release, `PROTOCOL_VERSION` must have changed too, or old clients will talk nonsense to new servers.
 
+GitHub is sometimes short of macOS machines, and gives up on a job after a while. Nothing is
+published then; use *Re-run failed jobs* on the run's page.
+
 After the very first release, check that the container image is public: GitHub may create new
 packages as private (package page > Package settings > Change visibility).
 
@@ -54,6 +57,7 @@ Good to know:
   `godot/export_presets.cfg` names them. Today that is the audio manifest and the font licences.
 - The Windows build links the C runtime statically; players need no Visual C++ runtime.
 - The Linux build runs on Ubuntu 22.04 for the sake of its older glibc.
+- Taking a run's archives from the command line: `gh run download <run id> --name <archive>`.
 - The icons and the splash come from `tools/brand/`: `node tools/brand/render.cjs` (needs
   Playwright).
 
