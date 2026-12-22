@@ -112,7 +112,8 @@ impl Autopilot {
         let stats = Stats::from_cards(self.roster.get(&self.you).map_or(&[], |r| &r.cards));
         let s = &self.snapshot;
         let props = s.props.iter().filter_map(|p| Some((*p, self.props.get(&p.id)?)));
-        let arena = Arena::new(&self.map, s.tick, s.closing.get(), &s.players, &s.bullets, props);
+        let arena = Arena::new(&self.map, s.tick, s.closing.get(), &s.players, &s.bullets, props)
+            .without_crumbled(&s.crumbles);
         let input = self.bot.think(&arena, self.you, &stats);
         self.seq += 1;
         out.push(ClientMsg::Input(InputFrame { seq: self.seq, ..input }));

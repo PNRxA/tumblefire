@@ -35,8 +35,10 @@ pub enum Theme {
     Desert,
     /// A sunken harbour at night.
     Lagoon,
-    /// High above the clouds.
+    /// A space station with a view.
     Orbit,
+    /// Among the clouds, on a fine day.
+    Cloudtop,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

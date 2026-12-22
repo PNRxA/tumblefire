@@ -15,11 +15,13 @@
 
 mod events;
 mod map;
+mod map_check;
 mod quant;
 mod snapshot;
 
 pub use events::*;
 pub use map::*;
+pub use map_check::limits;
 pub use quant::*;
 pub use snapshot::*;
 

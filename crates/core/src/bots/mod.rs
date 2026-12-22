@@ -250,7 +250,8 @@ impl Bot {
         buttons.set(Buttons::FIRE, self.shoot(arena, &state, stats, &skill));
         buttons.set(Buttons::RELOAD, self.wants_reload(arena.tick, &state));
 
-        let body = Body::new(&state, stats, self.air_jumps, wall_beside(arena, &state));
+        let mut body = Body::new(&state, stats, self.air_jumps, wall_beside(arena, &state));
+        body.water = arena.ambience(pos, stats.radius, 0.0).water;
         let threats = threats(arena, me, pos);
         let doomed = self.steer(arena, &body, &threats, stats, &skill);
         let t = self.plan_age(arena.tick);

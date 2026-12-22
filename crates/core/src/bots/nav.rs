@@ -3,7 +3,7 @@
 use super::arena::Arena;
 use crate::Vec2;
 use crate::math::vec2;
-use crate::protocol::Tick;
+use crate::protocol::{PortalEnd, Tick};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -31,6 +31,8 @@ pub struct Nav {
     h: usize,
     cells: Vec<Cell>,
     dist: Vec<u32>,
+    /// Pairs of cells that portals connect.
+    links: Vec<(usize, usize)>,
 }
 
 impl Nav {
@@ -43,6 +45,7 @@ impl Nav {
             h: h.clamp(1, 200),
             cells: vec![],
             dist: vec![],
+            links: vec![],
         };
         // Moving things and props come and go; the planner deals with them.
         let (mut floor, mut wall) = (vec![], vec![]);
@@ -58,6 +61,20 @@ impl Nav {
         for (i, cell) in nav.cells.iter_mut().enumerate() {
             let mut below = (0..=JUMP_CELLS).filter_map(|k| floor.get(i + k * nav.w));
             cell.climbable = wall[i] || below.any(|&f| f);
+        }
+        for i in 0..nav.cells.len() {
+            // Swimming, updrafts, and places where up is down.
+            let a = arena.ambience(nav.center(i), 0.5, 0.0);
+            let lifts = a.water > 0.5 || a.gravity < 0.2 || a.push.y < -20.0;
+            nav.cells[i].climbable |= lifts;
+        }
+        for portal in &arena.map.def.portals {
+            let cell = |e: PortalEnd| {
+                let (x, y) = nav.cell_at(e.pos + Vec2::from_angle(e.facing) * 0.7);
+                y * nav.w + x
+            };
+            let (a, b) = (cell(portal.ends[0]), cell(portal.ends[1]));
+            nav.links.extend([(a, b), (b, a)]);
         }
         nav.dist = vec![UNREACHED; nav.cells.len()];
         nav
@@ -100,7 +117,9 @@ impl Nav {
             if d > self.dist[i] {
                 continue;
             }
-            for (n, dx, dy) in self.neighbours(i) {
+            let linked =
+                self.links.iter().filter(|(from, _)| *from == i).map(|&(_, to)| (to, 1, 0));
+            for (n, dx, dy) in self.neighbours(i).chain(linked) {
                 if !self.cells[n].free {
                     continue;
                 }

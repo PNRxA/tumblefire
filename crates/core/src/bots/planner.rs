@@ -17,6 +17,10 @@ const AIR_ACCEL: f32 = 46.0;
 const FAST_FALL_ACCEL: f32 = 55.0;
 const WALL_SLIDE_SPEED: f32 = 3.5;
 const GLIDE_SPEED: f32 = 3.0;
+const BUOYANCY: f32 = 1.3;
+const WATER_DRAG: f32 = 3.0;
+/// Share under water from which one can jump again and again.
+const SWIM_DEPTH: f32 = 0.35;
 
 /// A manoeuvre. Times are in seconds from its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,7 +49,9 @@ impl Plan {
         let timed = self.jump_at.is_some_and(|at| at >= t && at < t + dt);
         let wall_ahead = body.wall.is_some_and(|away| away * self.axis_at(t) <= 0.0);
         let falling = body.air_jumps > 0 && body.vel.y > 3.0;
-        timed || (self.hop && (body.grounded || (wall_ahead && body.vel.y > -4.0) || falling))
+        let swimming = body.water > SWIM_DEPTH && body.vel.y > -2.0;
+        let climbing = wall_ahead && body.vel.y > -4.0;
+        timed || (self.hop && (body.grounded || climbing || falling || swimming))
     }
 
     pub fn candidates() -> impl Iterator<Item = Plan> {
@@ -84,6 +90,8 @@ pub struct Body {
     pub grounded: bool,
     /// Direction away from the wall being touched.
     pub wall: Option<f32>,
+    /// Share under water.
+    pub water: f32,
 }
 
 impl Body {
@@ -100,18 +108,27 @@ impl Body {
             air_jumps,
             grounded: state.flags.contains(PlayerFlags::GROUNDED),
             wall,
+            water: 0.0,
         }
     }
 
     fn step(&mut self, arena: &Arena, t: f32, axis: f32, jump: bool, down: bool) {
+        let around = arena.ambience(self.pos, self.radius, t);
+        self.water = around.water;
+        let fall = if around.gravity < 0.0 { -1.0 } else { 1.0 };
+        let speed = self.speed * (1.0 - 0.25 * self.water);
         let accel = if self.grounded { GROUND_ACCEL } else { AIR_ACCEL };
-        let overspeed = axis * self.vel.x > 0.0 && self.vel.x.abs() > self.speed;
+        let overspeed = axis * self.vel.x > 0.0 && self.vel.x.abs() > speed;
         if !overspeed && (axis != 0.0 || self.grounded) {
-            let want = axis * self.speed - self.vel.x;
+            let want = axis * speed - self.vel.x;
             self.vel.x += want.clamp(-accel * STEP, accel * STEP);
         }
         if jump {
+            let mut power = self.jump_speed;
             let can = if self.grounded {
+                true
+            } else if self.water > SWIM_DEPTH {
+                power *= 0.8;
                 true
             } else if let Some(away) = self.wall {
                 self.vel.x = away * self.speed;
@@ -123,10 +140,12 @@ impl Body {
                 false
             };
             if can {
-                self.vel.y = self.vel.y.min(-self.jump_speed);
+                self.vel.y = fall * (self.vel.y * fall).min(-power);
             }
         }
-        self.vel.y += self.gravity * STEP;
+        self.vel.y += self.gravity * around.gravity * (1.0 - BUOYANCY * self.water) * STEP;
+        self.vel += around.push * STEP;
+        self.vel = self.vel * (1.0 - WATER_DRAG * self.water * STEP);
         if !self.grounded {
             let sliding = self.wall.is_some_and(|away| axis * away < -0.3);
             if self.glide {
@@ -159,8 +178,9 @@ impl Body {
                 if into < 0.0 {
                     vel = vel - touch.normal * into;
                 }
-                if touch.normal.y < -0.5 {
+                if touch.normal.y * fall < -0.5 {
                     grounded = true;
+                    pos.x -= touch.normal.y * solid.belt * dt;
                 } else if touch.normal.x.abs() > 0.8 && !solid.prop {
                     wall = Some(touch.normal.x.signum());
                 }
@@ -168,6 +188,17 @@ impl Body {
             (self.pos, self.vel) = (pos, vel);
             self.grounded |= grounded;
             self.wall = wall.or(self.wall);
+            for (portal, end) in arena.map.def.portals.iter().flat_map(|p| [(p, 0), (p, 1)]) {
+                let (here, there) = (portal.ends[end], portal.ends[1 - end]);
+                let d = (self.pos - here.pos).rotated(-here.facing);
+                let inwards = self.vel.dot(Vec2::from_angle(here.facing)) < 0.0;
+                if inwards && d.x.abs() < radius + 0.1 && d.y.abs() < portal.half {
+                    let out = Vec2::from_angle(there.facing);
+                    self.vel = portal.turn(end, self.vel);
+                    self.vel += out * (6.0 - self.vel.dot(out)).max(0.0);
+                    self.pos = there.pos + out * (radius + 0.15);
+                }
+            }
             for pad in &arena.map.def.bounce_pads {
                 let d = (self.pos - pad.pos).rotated(-pad.rot);
                 let near = d.x.abs() < pad.half.x + radius && d.y.abs() < pad.half.y + radius;

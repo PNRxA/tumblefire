@@ -63,7 +63,8 @@ impl Room {
         let defs = self.sim.props();
         let props = states.iter().filter_map(|s| Some((*s, &*defs.get(&s.id)?.def)));
         let (map, tick) = (self.sim.map(), self.sim.tick());
-        let arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props);
+        let arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props)
+            .without_crumbled(&self.sim.crumble_states());
         let mut inputs = vec![];
         for (&id, member) in &mut self.members {
             if let (Some(bot), Some(blob)) = (&mut member.bot, self.sim.blobs().get(&id)) {
