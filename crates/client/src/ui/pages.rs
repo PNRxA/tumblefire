@@ -135,7 +135,7 @@ fn scenery(pen: &mut Pen) {
         let squash = 0.78 + 0.32 * smooth(height * 5.0) - 0.06 * smooth(height * 1.2);
         let shadow = 1.0 - 0.55 * height;
         pen.ellipse(v2(x, FLOOR + 14.0), v2(r * shadow, 7.0), rgb(INK).with_alpha(0.55));
-        let look = PlayerLook { color: i as u8, face: (i * 3) as u8, hat: (i * 5 + 1) as u8 };
+        let look = PlayerLook { color: i as u8, face: i as u8, hat: (i * 5 + 1) as u8 };
         let pose = Pose {
             look: v2(speed.signum() * 0.8, 0.4 - height),
             squash,

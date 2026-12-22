@@ -16,6 +16,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_SLICE: Duration = Duration::from_millis(2);
 /// Snapshots arrive all the time, so this much silence means the connection is gone.
 const SILENCE_LIMIT: Duration = Duration::from_secs(8);
+const PING_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_PORT: u16 = 7777;
 
 /// A connection to a dedicated server, serviced by a background thread. Nothing here blocks the
@@ -168,8 +169,17 @@ fn pump(
     from_game: &Receiver<ClientMsg>,
     to_game: &Sender<NetEvent>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut last_heard = Instant::now();
+    // Pinging happens here rather than in the game, whose frame rate would distort the result.
+    let start = Instant::now();
+    let millis = || start.elapsed().as_secs_f32() * 1000.0;
+    let mut next_ping = start;
+    let mut last_heard = start;
     loop {
+        if Instant::now() >= next_ping {
+            next_ping = Instant::now() + PING_INTERVAL;
+            let ping = ClientMsg::Ping { time: millis() as u32 };
+            ws.write(Message::Binary(encode(&ping).into())).map_err(describe)?;
+        }
         loop {
             match from_game.try_recv() {
                 Ok(msg) => {
@@ -192,7 +202,13 @@ fn pump(
                 if let Message::Binary(bytes) = message {
                     let msg = decode(&bytes)
                         .map_err(|_| "the server sent something this version cannot read")?;
-                    let _ = to_game.send(NetEvent::Message(msg));
+                    let event = match msg {
+                        ServerMsg::Pong { time, .. } => {
+                            NetEvent::Latency((millis() - time as f32).max(0.0))
+                        }
+                        msg => NetEvent::Message(msg),
+                    };
+                    let _ = to_game.send(event);
                 }
             }
             Err(tungstenite::Error::Io(e))
@@ -251,7 +267,7 @@ mod tests {
     fn wait(remote: &mut Remote) -> NetEvent {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(e) = remote.poll(0.0).into_iter().next() {
+            if let Ok(e) = remote.incoming.try_recv() {
                 return e;
             }
             assert!(Instant::now() < deadline, "nothing happened");
@@ -262,17 +278,23 @@ mod tests {
     fn failure(url: &str) -> String {
         match wait(&mut Remote::connect(url.into(), hello())) {
             NetEvent::Closed(reason) => reason,
+            NetEvent::Latency(_) => panic!("connected"),
             NetEvent::Message(m) => panic!("{m:?}"),
         }
     }
 
-    /// Accepts one connection, and answers `Hello` with a pong carrying the version.
+    /// Accepts one connection, answers `Hello` with an error carrying the version, then a ping,
+    /// and expects a goodbye.
     fn serve(stream: impl io::Read + io::Write) {
         let mut ws = tungstenite::accept(stream).map_err(|_| "handshake").unwrap();
         let hello = ws.read().unwrap().into_data();
         let version = peek_hello_version(&hello).unwrap();
-        let answer = ServerMsg::Pong { time: version as u32, tick: 7 };
+        let answer = ServerMsg::Error { code: ErrorCode::BadRequest, message: version.to_string() };
         ws.send(Message::Binary(encode(&answer).into())).unwrap();
+        let ping = decode::<ClientMsg>(&ws.read().unwrap().into_data()).unwrap();
+        let ClientMsg::Ping { time } = ping else { panic!("{ping:?}") };
+        let pong = ServerMsg::Pong { time, tick: 7 };
+        ws.send(Message::Binary(encode(&pong).into())).unwrap();
         assert_eq!(decode::<ClientMsg>(&ws.read().unwrap().into_data()), Ok(ClientMsg::Leave));
     }
 
@@ -294,8 +316,10 @@ mod tests {
         let mut remote = Remote::connect(url, hello());
         assert!(matches!(
             wait(&mut remote),
-            NetEvent::Message(ServerMsg::Pong { time, tick: 7 }) if time == PROTOCOL_VERSION as u32
+            NetEvent::Message(ServerMsg::Error { message, .. })
+                if message == PROTOCOL_VERSION.to_string()
         ));
+        assert!(matches!(wait(&mut remote), NetEvent::Latency(ms) if ms < 1000.0));
         drop(remote);
         server.join().unwrap();
     }
@@ -331,7 +355,8 @@ mod tests {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
         let mut remote = Remote::connect_with(url, hello(), tls_config(roots));
-        assert!(matches!(wait(&mut remote), NetEvent::Message(ServerMsg::Pong { .. })));
+        assert!(matches!(wait(&mut remote), NetEvent::Message(ServerMsg::Error { .. })));
+        assert!(matches!(wait(&mut remote), NetEvent::Latency(_)));
         drop(remote);
         server.join().unwrap();
     }

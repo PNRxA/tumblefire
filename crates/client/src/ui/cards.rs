@@ -24,6 +24,12 @@ fn card_glyph(def: Option<&CardDef>) -> (&'static str, Color, Color) {
     }
 }
 
+/// `color`, dark enough to put something light on it.
+fn backing(color: Color) -> Color {
+    let light = 0.3 * color.r + 0.59 * color.g + 0.11 * color.b;
+    mix(color, rgb(INK), 0.1 + 0.55 * (light - 0.5).max(0.0))
+}
+
 pub fn card_name(id: CardId) -> &'static str {
     cards::get(id).map_or("Mystery card", |c| c.name)
 }
@@ -65,6 +71,7 @@ pub fn front(pen: &mut Pen, id: CardId, hover: f32, owned: usize) {
     let badge = 66.0 + 5.0 * hover;
     pen.circle(c + v2(0.0, 6.0), badge, rgb(INK).with_alpha(0.5));
     pen.circle(c, badge, rgb(CREAM));
+    let color = backing(color);
     pen.circle(c, badge - 6.0, color);
     glyph(pen, icon, c + bob + v2(0.0, 3.0), badge * 0.6, rgb(INK).with_alpha(0.45), color);
     glyph(pen, icon, c + bob, badge * 0.6, rgb(CREAM), color);
@@ -161,7 +168,7 @@ pub fn chip(pen: &mut Pen, id: CardId, center: V2, size: f32, count: usize) {
     let r = |s: f32| Rect2::new(center - v2(s, s) / 2.0, v2(s, s));
     pen.round(r(size), size * 0.28, frame);
     let edge = (size * 0.09).max(2.0);
-    let inner = mix(color, rgb(INK), 0.25);
+    let inner = mix(backing(color), rgb(INK), 0.15);
     pen.round(r(size - edge * 2.0), size * 0.2, inner);
     glyph(pen, icon, center, size * 0.29, rgb(CREAM), inner);
     if count > 1 {

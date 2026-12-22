@@ -8,6 +8,7 @@ use tumblefire_core::protocol::DamageKind;
 /// Keywords found in card icon names (or in card names, as a fallback), most specific first,
 /// mapped to a glyph.
 const WORDS: &[(&str, &str)] = &[
+    ("magnet", "magnet"),
     ("boomerang", "boomerang"),
     ("burst", "burst"),
     ("crate", "crate"),

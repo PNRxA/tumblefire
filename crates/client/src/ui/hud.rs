@@ -95,7 +95,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     let match_point = hud.match_point(r);
     let (pos, size) = (area.position, area.size);
 
-    pen.glass(area, 20.0);
+    pen.round(area, 20.0, rgb(INK).with_alpha(0.84));
     if match_point {
         let glow = 0.55 + 0.45 * (time() * 5.0).sin();
         pen.round_line(area.grow(4.0), 24.0, 4.0, rgb(YELLOW).with_alpha(glow.max(0.15)));
@@ -105,7 +105,7 @@ fn slot(pen: &mut Pen, hud: &HudState, r: &RosterEntry, area: Rect2, dead: bool)
     }
     if hud.round_winner == Some(r.id) {
         let hop = (time() * 7.0).sin().abs() * 6.0;
-        glyph(pen, "crown", pos + v2(size.x - 24.0, 18.0 - hop), 13.0, rgb(YELLOW), rgb(INK));
+        glyph(pen, "crown", pos + v2(size.x - 25.0, 47.0 - hop), 12.0, rgb(YELLOW), rgb(INK));
     }
     let pose = Pose { dead, ..Default::default() };
     blob(pen, pos + v2(34.0, 34.0), 21.0, r.look, pose);
@@ -261,16 +261,16 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         return;
     }
     let alone = humans < 2;
-    let (w, h) = (330.0, if alone { 92.0 } else { 58.0 });
+    let (w, h) = (366.0, if alone { 92.0 } else { 58.0 });
     let r = rect(W - 20.0 - w, H - 20.0 - h, w, h);
     pen.glass(r, 18.0);
     let y = r.position.y + 29.0;
     let x = r.position.x + 18.0;
     pen.text("ROOM", v2(x, y), body(18.0, rgb(LILAC)).left());
     pen.text(&hud.room.code, v2(x + 58.0, y), display(29.0, rgb(YELLOW)).left());
-    glyph(pen, "people", v2(x + 162.0, y), 11.0, rgb(LILAC), rgb(INK));
+    glyph(pen, "people", v2(x + 174.0, y), 11.0, rgb(LILAC), rgb(INK));
     let count = format!("{}/{}", hud.roster.len(), hud.room.max_players);
-    pen.text(&count, v2(x + 178.0, y), display(21.0, rgb(CREAM)).left());
+    pen.text(&count, v2(x + 192.0, y), display(21.0, rgb(CREAM)).left());
     if let Some(ping) = s.ping {
         let color = rgb(if ping < 80 {
             GREEN
@@ -282,14 +282,14 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         for i in 0..3 {
             let on = i == 0 || (i == 1 && ping < 160) || (i == 2 && ping < 80);
             let h = 7.0 + 5.0 * i as f32;
-            let bar = rect(x + 224.0 + i as f32 * 7.0, y + 8.0 - h, 5.0, h);
+            let bar = rect(x + 244.0 + i as f32 * 7.0, y + 8.0 - h, 5.0, h);
             pen.round(bar, 2.0, if on { color } else { rgb(0x4b4075) });
         }
         pen.text(&format!("{ping} ms"), v2(r.end().x - 14.0, y), body(18.0, color).right());
     }
     if alone {
         let hint = "Tell your friends the code: they drop right in";
-        pen.text(hint, v2(r.center().x, y + 36.0), body(15.5, rgb(CREAM)));
+        pen.text(hint, v2(r.center().x, y + 36.0), body(16.0, rgb(CREAM)));
     }
 }
 

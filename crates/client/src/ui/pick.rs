@@ -42,7 +42,7 @@ fn place_of(i: usize, n: usize, full: bool) -> Rect2 {
     if full {
         let step = (1720.0 / n as f32).min(410.0);
         let x = W / 2.0 + (i as f32 - (n - 1) as f32 / 2.0) * step;
-        Rect2::new(v2(x, 580.0) - cards::CARD / 2.0, cards::CARD)
+        Rect2::new(v2(x, 592.0) - cards::CARD / 2.0, cards::CARD)
     } else {
         let h = 340.0 / n as f32;
         rect(
@@ -228,9 +228,9 @@ fn draw_full(pen: &mut Pen, shown: &Shown, card: Card) {
     let mut at = mid + v2(0.0, (1.0 - arrive) * 700.0);
     let fan = (i as f32 - (n - 1) as f32 / 2.0) * 0.022;
     let mut turn = fan * (1.0 - hover) + tilt;
-    let mut scale = 1.0 + 0.06 * hover;
+    let mut scale = 1.0 + 0.045 * hover;
     let mut alpha = 1.0;
-    at.y += -20.0 * hover + (time() * 1.6 + i as f32 * 1.3).sin() * 4.0;
+    at.y += -10.0 * hover + (time() * 1.6 + i as f32 * 1.3).sin() * 4.0;
     if mine {
         let pop = (clamp01(since / 0.3) * PI).sin();
         scale += 0.12 * pop;

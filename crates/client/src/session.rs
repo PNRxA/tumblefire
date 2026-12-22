@@ -2,11 +2,8 @@
 
 use crate::net::{Backend, NetEvent};
 use crate::view::{Frame, View};
-use std::time::Instant;
 use tumblefire_core::Vec2;
 use tumblefire_core::protocol::*;
-
-const PING_INTERVAL: f64 = 1.0;
 
 pub struct Session {
     net: Box<dyn Backend>,
@@ -18,8 +15,6 @@ pub struct Session {
     pub age: f64,
     /// Smoothed round trip in milliseconds.
     pub ping: Option<f32>,
-    started: Instant,
-    next_ping: f64,
     seq: u32,
 }
 
@@ -36,16 +31,7 @@ pub enum News {
 
 impl Session {
     pub fn new(net: Box<dyn Backend>) -> Self {
-        Self {
-            net,
-            view: None,
-            frame: Frame::default(),
-            age: 0.0,
-            ping: None,
-            started: Instant::now(),
-            next_ping: 0.0,
-            seq: 0,
-        }
+        Self { net, view: None, frame: Frame::default(), age: 0.0, ping: None, seq: 0 }
     }
 
     pub fn send(&mut self, msg: ClientMsg) {
@@ -61,6 +47,10 @@ impl Session {
         for event in self.net.poll(dt) {
             let msg = match event {
                 NetEvent::Message(msg) => msg,
+                NetEvent::Latency(ms) => {
+                    self.ping = Some(self.ping.map_or(ms, |p| p + (ms - p) * 0.3));
+                    continue;
+                }
                 NetEvent::Closed(reason) => {
                     news.push(News::Closed(reason));
                     continue;
@@ -82,10 +72,7 @@ impl Session {
                         view.push_events(batch);
                     }
                 }
-                ServerMsg::Pong { time, .. } => {
-                    let ms = self.millis().wrapping_sub(time) as f32;
-                    self.ping = Some(self.ping.map_or(ms, |p| p + (ms - p) * 0.3));
-                }
+                ServerMsg::Pong { .. } => {}
                 ServerMsg::Error { code: ErrorCode::BadRequest, message } => {
                     news.push(News::Refused(message));
                 }
@@ -101,16 +88,7 @@ impl Session {
         self.age += dt;
         let events = view.advance(dt);
         self.frame = view.frame();
-        if self.age >= self.next_ping {
-            self.next_ping = self.age + PING_INTERVAL;
-            let time = self.millis();
-            self.send(ClientMsg::Ping { time });
-        }
         events
-    }
-
-    fn millis(&self) -> u32 {
-        self.started.elapsed().as_millis() as u32
     }
 
     /// The number for the next input frame.

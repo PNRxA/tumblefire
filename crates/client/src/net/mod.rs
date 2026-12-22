@@ -12,6 +12,8 @@ use tumblefire_core::protocol::{ClientMsg, ServerMsg};
 
 pub enum NetEvent {
     Message(ServerMsg),
+    /// A round trip took this many milliseconds.
+    Latency(f32),
     /// Nothing will arrive any more. The reason is fit for showing to the player.
     Closed(String),
 }
