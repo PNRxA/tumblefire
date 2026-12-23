@@ -491,7 +491,11 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             (false, false) => ("The door is closed.", "Whoever is here can stay, and return."),
             (false, true) => (
                 "The door is closed, as somebody was removed.",
-                "They still have the code. With a new one, it opens again.",
+                match s.online.refused {
+                    // What would open it is what has just failed.
+                    Some(_) => "They still have the code, and could return if it opens.",
+                    None => "They still have the code. With a new one, it opens again.",
+                },
             ),
         };
         pen.text(title, v2(26.0, 94.0), body(26.0, ink).left());
