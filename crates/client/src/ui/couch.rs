@@ -126,6 +126,17 @@ pub fn panels(pen: &mut Pen, s: &Shared, hud: &HudState) {
             let left = r.position.x + 70.0;
             let room = r.end().x - left - 14.0;
             let line = |pen: &mut Pen, top: &str, below: &str, color: u32| {
+                // What a server says may be long.
+                let small = body(18.0, rgb(color)).left();
+                if pen.width(top, stencil(24.0, rgb(color))) > room * 1.3
+                    && let [first, rest @ ..] = &pen.wrap(top, room, small)[..]
+                {
+                    let y = if rest.is_empty() { mid - 10.0 } else { mid - 20.0 };
+                    pen.text_fit(first, v2(left, y), room, small);
+                    pen.text_fit(&rest.join(" "), v2(left, mid - 1.0), room, small);
+                    let quiet = body(18.0, rgb(PAPER_EDGE)).left();
+                    return pen.text_fit(below, v2(left, mid + 19.0), room, quiet);
+                }
                 let dy = if below.is_empty() { 0.0 } else { 12.0 };
                 pen.text_fit(top, v2(left, mid - dy), room, stencil(24.0, rgb(color)).left());
                 pen.text_fit(below, v2(left, mid + 14.0), room, body(19.0, rgb(PAPER_EDGE)).left());

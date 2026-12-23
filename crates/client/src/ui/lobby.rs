@@ -1243,10 +1243,10 @@ fn footer(site: &Site, root: &Gd<Control>) {
     let note = sketch(ctx, root, rect(320.0, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
         let style = body(24.0, rgb(PAPER)).left();
-        pen.text_fit(online::privacy(&s, true), v2(0.0, 6.0), 560.0, style);
-        let quiet = body(21.0, rgb(PAPER_EDGE)).left();
-        pen.text("Relay only hides yours, but is slower.", v2(0.0, 33.0), quiet);
-        pen.text_fit(online::TRUST, v2(0.0, 58.0), 560.0, quiet);
+        pen.text_fit(online::privacy(&s, true), v2(0.0, 6.0), 640.0, style);
+        let quiet = body(20.0, rgb(PAPER_EDGE)).left();
+        pen.text("Relay only hides yours from them, but is slower.", v2(0.0, 32.0), quiet);
+        pen.text_fit(online::TRUST, v2(0.0, 56.0), 640.0, quiet);
         pen.text("Relay only", v2(750.0, 32.0), body(24.0, rgb(PAPER)).right());
     });
     site.when(&note, home);

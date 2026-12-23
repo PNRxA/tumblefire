@@ -122,10 +122,12 @@ connection after that gets back to their seat with the new one.
 Who can see what:
 
 - Computers connect directly where they can, so **you and your guests can see each other's internet
-  (IP) address**. *Relay only* in the settings hides yours, at the cost of speed. Where there is no
-  direct way, the game is relayed anyway, and says so next to the ping.
-- All of it is encrypted on its way. Still, whoever runs the lilypad server helps the computers find
-  each other, and **could in principle read or change the game**. So play with a server you trust.
+  (IP) address**. *Relay only* in the settings hides yours from them, at the cost of speed. Where
+  there is no direct way, the game is relayed anyway, and says so next to the ping.
+- **Whoever runs the lilypad server sees everybody's address**, and who plays with whom. *Relay only*
+  does not change that.
+- All of it is encrypted on its way. Still, the lilypad server is what brings the computers together,
+  so whoever runs it **could in principle read or change the game**. Play with a server you trust.
 - To connect directly, the game asks your router for an open port, whether you host or join (UPnP,
   NAT-PMP or PCP; many routers have this switched off, and it is not a must). It is a single UDP
   port that leads to nothing but the game, and only while a game with a code is running: it is given
