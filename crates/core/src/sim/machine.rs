@@ -118,6 +118,10 @@ impl Sim {
                 continue;
             }
             let (from, to) = def.ends_at(time);
+            // Maps from a server need not have been checked by anybody.
+            if ![from.x, from.y, to.x, to.y].iter().all(|v| v.is_finite()) {
+                continue;
+            }
             let along = (to - from).normalize_or(Vec2 { x: 1.0, y: 0.0 });
             let side = Vec2 { x: -along.y, y: along.x };
             for &id in ids {
@@ -313,8 +317,9 @@ impl Sim {
             })
             .filter(|hit| hit.1 < e.radius)
             .collect();
+        let damage = e.damage * e.stats.as_ref().map_or(1.0, |s| s.wreck);
         for (index, gap) in hits {
-            self.hurt_brick(index, e.damage * (1.0 - 0.7 * gap / e.radius), e.owner);
+            self.hurt_brick(index, damage * (1.0 - 0.7 * gap / e.radius), e.owner);
         }
     }
 

@@ -85,6 +85,8 @@ pub struct Predictor {
     sim: Sim,
     /// As of the newest message, not the shown moment.
     cards: BTreeMap<PlayerId, Vec<CardId>>,
+    /// Some cards move people differently if they are allies.
+    teams: BTreeMap<PlayerId, u8>,
     mutators: Mutators,
     newest: Option<Snapshot>,
 
@@ -168,6 +170,7 @@ impl Predictor {
             me: w.you,
             sim: Sim::for_prediction(w.map.clone()),
             cards: w.roster.iter().map(|r| (r.id, r.cards.clone())).collect(),
+            teams: w.roster.iter().filter_map(|r| Some((r.id, r.team?))).collect(),
             mutators: w.setup.mutators,
             newest: None,
             active: false,
@@ -206,6 +209,12 @@ impl Predictor {
         for (&id, cards) in &self.cards {
             self.sim.add_blob(id, Stats::for_player(cards, self.mutators));
         }
+        self.sync_teams();
+    }
+
+    /// The rest of the truce is about damage, which is not predicted.
+    fn sync_teams(&mut self) {
+        self.sim.truce.teams.clone_from(&self.teams);
     }
 
     fn deal(&mut self, id: PlayerId, change: impl FnOnce(&mut Vec<CardId>)) {
@@ -392,9 +401,16 @@ impl Predictor {
                     if self.cards.get(&r.id) != Some(&r.cards) {
                         self.deal(r.id, |cards| cards.clone_from(&r.cards));
                     }
+                    match r.team {
+                        Some(team) => self.teams.insert(r.id, team),
+                        None => self.teams.remove(&r.id),
+                    };
+                    self.sync_teams();
                 }
                 GameEvent::PlayerLeft { id } => {
                     self.cards.remove(id);
+                    self.teams.remove(id);
+                    self.sync_teams();
                     self.sim.remove_blob(*id);
                 }
                 GameEvent::CardPicked { id, card, .. } => self.deal(*id, |c| c.push(*card)),
@@ -617,5 +633,40 @@ fn predictable(event: &GameEvent, me: PlayerId) -> bool {
         | GameEvent::CannonFired { id: Some(id), .. }
         | GameEvent::Teleported { id: Some(id), .. } => id == me,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tumblefire_core::room::{Room, RoomConfig};
+
+    /// Who is allied with whom makes a difference to how some cards move people.
+    #[test]
+    fn it_knows_the_teams() {
+        let mut room = Room::new(RoomConfig { teams: 2, bot_fill: 0, ..Default::default() });
+        let ids = [0; 4].map(|_| room.join("X", PlayerLook::default()).unwrap());
+        let mut p = Predictor::new(&room.welcome_for(ids[0]));
+        let pairs = |p: &Predictor| {
+            let allies = |id: &&PlayerId| p.sim.truce.allies(ids[0], **id);
+            ids.iter().filter(allies).copied().collect::<Vec<_>>()
+        };
+        assert_eq!(pairs(&p), [ids[2]]);
+        let entry = |id: PlayerId| room.roster().find(|r| r.id == id).unwrap().clone();
+        let tell = |p: &mut Predictor, event| {
+            p.observe(&EventBatch { tick: 1, events: vec![event] });
+        };
+        let team = entry(ids[0]).team;
+        tell(&mut p, GameEvent::RosterUpdated(RosterEntry { team, ..entry(ids[1]) }));
+        assert_eq!(pairs(&p), [ids[1], ids[2]]);
+        // A new arena does not change that.
+        tell(&mut p, GameEvent::MapChanged(Box::new(room.sim().map().clone())));
+        assert_eq!(pairs(&p), [ids[1], ids[2]]);
+        tell(&mut p, GameEvent::RosterUpdated(RosterEntry { team: None, ..entry(ids[2]) }));
+        assert_eq!(pairs(&p), [ids[1]]);
+        tell(&mut p, GameEvent::PlayerLeft { id: ids[1] });
+        assert_eq!(pairs(&p), []);
+        tell(&mut p, GameEvent::PlayerJoined(RosterEntry { team, ..entry(ids[3]) }));
+        assert_eq!(pairs(&p), [ids[3]]);
     }
 }

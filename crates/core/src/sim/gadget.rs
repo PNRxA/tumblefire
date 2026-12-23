@@ -183,6 +183,7 @@ impl Sim {
                     owner: Some(g.owner).filter(|o| self.blobs.contains_key(o)),
                     spare: None,
                     afflictions: Afflictions::default(),
+                    stats: None,
                 },
             );
         }

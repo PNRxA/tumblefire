@@ -103,6 +103,19 @@ pub enum News {
     Closed(String),
 }
 
+/// Whether the simulation can deal with a message.
+fn is_sane(msg: &ServerMsg) -> bool {
+    match msg {
+        ServerMsg::Welcome(w) => w.map.def.is_sane() && w.extra_props.iter().all(|p| p.1.is_sane()),
+        ServerMsg::Events(batch) => batch.events.iter().all(|e| match e {
+            GameEvent::MapChanged(map) => map.def.is_sane(),
+            GameEvent::PropSpawned { def, .. } => def.is_sane(),
+            _ => true,
+        }),
+        _ => true,
+    }
+}
+
 fn is_private(event: &GameEvent) -> bool {
     matches!(event, GameEvent::CardOffered(_))
 }
@@ -256,6 +269,10 @@ impl Session {
 
     fn hear(&mut self, slot: usize, msg: ServerMsg) -> Option<News> {
         let feeding = self.feed == Some(slot);
+        if !is_sane(&msg) {
+            self.remove(slot);
+            return Some(News::Closed("the server sent an arena that cannot exist".into()));
+        }
         let link = self.link(slot)?;
         if let Some(pilot) = &mut link.pilot {
             pilot.observe(&msg);
@@ -653,6 +670,59 @@ mod tests {
         let b = vec![c(1, false, 9), c(2, false, 1), c(3, false, 30)];
         let all = vec![c(1, false, 9), c(2, true, 50), c(3, false, 30)];
         assert_eq!(all_crumbles(a, b), all);
+    }
+
+    /// Arenas that would break the simulation are not let in, whichever way they come.
+    #[test]
+    fn impossible_arenas_end_the_connection() {
+        let beam = BeamDef {
+            from: Vec2 { x: -9.0, y: 0.0 },
+            to: Vec2 { x: 9.0, y: f32::NAN },
+            on: 1.0,
+            off: 0.0,
+            phase: 0.0,
+            spin: 0.0,
+            damage: 9.0,
+        };
+        let bad = |map: &MapInstance| {
+            let mut map = map.clone();
+            map.def.beams.push(beam);
+            map
+        };
+        let mut crate_ = PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), Vec2::ZERO);
+        crate_.pos.x = f32::INFINITY;
+        for way in 0..4 {
+            let mut server = Server::new(Timing::default());
+            let mut session = Session::new(0, server.join("0"), true);
+            let mut news = vec![];
+            for tick in 0..60 {
+                if tick == 30 {
+                    let mut welcome = server.house.borrow().room.welcome_for(0);
+                    let tick = welcome.tick;
+                    let events = |e| ServerMsg::Events(EventBatch { tick, events: vec![e] });
+                    let msg = match way {
+                        0 => {
+                            welcome.map = bad(&welcome.map);
+                            ServerMsg::Welcome(Box::new(welcome))
+                        }
+                        1 => {
+                            welcome.extra_props.push((900, crate_.clone()));
+                            ServerMsg::Welcome(Box::new(welcome))
+                        }
+                        2 => events(GameEvent::MapChanged(Box::new(bad(&welcome.map)))),
+                        _ => events(GameEvent::PropSpawned { id: 900, def: crate_.clone() }),
+                    };
+                    server.guests[0].1.borrow_mut().push(NetEvent::Message(msg));
+                }
+                session.autoplay();
+                server.tick();
+                news.extend(session.poll(DT as f64));
+                session.advance(DT as f64);
+                assert_eq!(session.links.len(), (tick < 30) as usize, "{way} at {tick}");
+            }
+            let closed = news.iter().filter(|n| matches!(n, (0, News::Closed(_)))).count();
+            assert_eq!(closed, 1, "{way}");
+        }
     }
 
     /// Nonsense from the server must not end the game.

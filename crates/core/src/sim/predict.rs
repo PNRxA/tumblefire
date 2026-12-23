@@ -32,6 +32,8 @@ pub struct Moment {
     pose: Pose,
     vels: RigidBodyVelocity<f32>,
     props: Vec<(PropId, Pose, RigidBodyVelocity<f32>)>,
+    /// When each of the others may run into somebody again.
+    rams: Vec<(PlayerId, Tick)>,
 }
 
 impl Moment {
@@ -125,6 +127,7 @@ impl Sim {
             pose: *body.position(),
             vels: *body.vels(),
             props: props.collect(),
+            rams: self.blobs.iter().map(|(&id, b)| (id, b.ram_from)).collect(),
         })
     }
 
@@ -191,6 +194,8 @@ impl Sim {
         self.rewind_props(snapshot, past, before);
         for p in snapshot.players.iter().filter(|p| p.id != me) {
             self.rewind_other(p);
+            let ram = past.and_then(|m| m.rams.iter().find(|r| r.0 == p.id));
+            self.blobs.get_mut(&p.id).expect("just added").ram_from = ram.map_or(0, |r| r.1);
         }
         let known = |id: &PlayerId| snapshot.players.iter().any(|p| p.id == *id);
         let gone: Vec<PlayerId> = self.blobs.keys().copied().filter(|id| !known(id)).collect();
@@ -258,6 +263,10 @@ impl Sim {
         blob.effects.slow_ticks = own.slow_ticks as u32;
         blob.effects.slow = own.slow.get();
         blob.spare_pulse = own.spare_pulse as u32;
+        // Snapshots do not mention these. What is certain is that they cannot depend on what has
+        // yet to happen again.
+        blob.ram_from = mine.map_or(0, |b| b.ram_from);
+        blob.treat_from = mine.map_or(0, |b| b.treat_from);
         true
     }
 

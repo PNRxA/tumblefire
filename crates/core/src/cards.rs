@@ -420,7 +420,12 @@ pub static CARDS: &[CardDef] = cards! {
 
     25 Uncommon "Chewed Gum", "gum", 0xff8fc8, x 2;
         "Found under a desk. Still ticking.";
-        [+ "Bullets stick, then blow up after 0.6 s", + "2.2 m blast (+0.7 m per extra copy)", - "-10% bullet speed"];
+        [
+            + "Bullets stick, then blow up after 0.6 s",
+            + "2.2 m blast (+0.7 m per extra copy)",
+            + "Other effects of hits wait for that",
+            - "-10% bullet speed"
+        ];
         |s| {
             s.sticky_time = 0.6;
             s.explosive_radius = if s.explosive_radius > 0.0 { s.explosive_radius + 0.7 } else { 2.2 };

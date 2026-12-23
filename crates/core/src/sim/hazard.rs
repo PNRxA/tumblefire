@@ -201,6 +201,10 @@ impl Sim {
         let bonus = culprit.and_then(|id| self.blobs.get(&id)).map_or(1.0, |b| b.stats.crush);
         let damage = speed * CRUSH_DAMAGE * mp / (mp + mb) * factor * bonus;
         if damage >= 1.0 {
+            // Also where that does not hurt.
+            if let Some(by) = culprit {
+                self.blame(blob, by);
+            }
             self.damage_blob(
                 blob,
                 damage.min(CRUSH_MAX_DAMAGE * bonus.max(1.0)),
@@ -271,10 +275,11 @@ impl Sim {
                 blob.hazard_until = tick + interval;
                 blob.refresh_air_jumps();
                 let culprit = blob.recent_attacker(tick);
+                let burn = LAVA_BURN * blob.stats.hazard_taken;
                 let (cause, amount) = (kind.into(), dps * interval as f32 * DT);
                 self.damage_blob(id, amount, culprit, cause, out);
                 if kind == HazardKind::Lava {
-                    self.burn(id, LAVA_BURN, culprit);
+                    self.burn(id, burn, culprit);
                 }
             }
 

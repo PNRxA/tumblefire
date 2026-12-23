@@ -40,6 +40,7 @@ const SWAP_INTERVAL: u32 = crate::ticks(0.8);
 const MAX_HITS_PER_STEP: u32 = 5;
 
 /// Not a rapier body: it sweeps through the world on its own.
+#[derive(Clone)]
 pub struct Bullet {
     pub pos: Vec2,
     pub vel: Vec2,
@@ -65,9 +66,13 @@ pub struct Bullet {
     returning: bool,
 }
 
+#[derive(Clone)]
 struct Stuck {
-    /// Body it clings to, with the place in that body's local space.
+    /// Body it clings to, with the place in that body's local space. `None` once that is gone.
     anchor: Option<(RigidBodyHandle, Vec2)>,
+    tag: Tag,
+    /// Which way its pieces go, if it has any.
+    out: Vec2,
     ticks_left: u32,
 }
 
@@ -94,6 +99,18 @@ impl Bullet {
     fn current_damage(&self) -> f32 {
         let far = (self.stats.distance_damage * self.travelled).min(MAX_DISTANCE_BONUS);
         (self.damage * (1.0 + far)).min(MAX_BULLET_DAMAGE)
+    }
+
+    /// What it adds to the push it gives.
+    fn lift(&self) -> Vec2 {
+        Vec2 { x: 0.0, y: -self.stats.lift * damage::BASE_MASS }
+    }
+
+    /// Goes through a body.
+    fn pass(&mut self, body: Tag) {
+        self.pierce -= 1;
+        self.kind.set(BulletFlags::PIERCING, self.pierce > 0);
+        self.ignore.push((body, self.age + PIERCE_TICKS));
     }
 
     /// Forgets that it came from its owner: from now on it can hit them.
@@ -257,14 +274,14 @@ impl Sim {
     /// Returns whether the bullet still exists.
     fn advance_bullet(&mut self, id: BulletId, b: &mut Bullet) -> bool {
         b.age += 1;
-        b.ticks_left = b.ticks_left.saturating_sub(1);
         if b.stuck.is_some() {
             return self.advance_stuck(id, b);
         }
+        b.ticks_left = b.ticks_left.saturating_sub(1);
         if b.ticks_left == 0 {
             // Grenades that found nothing to stick to still go off.
             if b.kind.contains(BulletFlags::STICKY) {
-                self.detonate(id, b, None);
+                self.detonate(id, b);
             } else {
                 self.expire(id, b);
             }
@@ -302,7 +319,7 @@ impl Sim {
                 b.radius = (b.base_radius * size).min(MAX_SWELL.1.max(b.base_radius));
             }
             if let Some((_, p)) = passage {
-                let from = (b.pos + b.vel * flown).into();
+                let from = b.pos.into();
                 (b.pos, b.vel) = (p.pos, p.vel);
                 b.arm();
                 self.events.push(GameEvent::BulletTeleported {
@@ -329,7 +346,7 @@ impl Sim {
     /// Gravity, drag, homing and the return of boomerangs.
     fn steer_bullet(&self, b: &mut Bullet) {
         let speed = b.vel.length();
-        if b.stats.boomerang && b.age >= BOOMERANG_TICKS && !b.kind.contains(BulletFlags::STICKY) {
+        if b.stats.boomerang && b.age >= BOOMERANG_TICKS {
             let home = self.blob_pos(b.owner).filter(|_| self.blobs[&b.owner].alive());
             if let Some(home) = home {
                 if !b.returning {
@@ -412,30 +429,125 @@ impl Sim {
         if stuck.ticks_left > 0 {
             return true;
         }
-        self.detonate(id, b, None);
+        self.detonate(id, b);
         false
     }
 
-    /// The end of a sticky bullet.
-    fn detonate(&mut self, id: BulletId, b: &Bullet, spare: Option<PlayerId>) {
+    /// What sticky bullets do when they meet something. Buttons and the like notice at once;
+    /// everything else that a hit does has to wait for [`Sim::detonate`].
+    fn stick(
+        &mut self,
+        id: BulletId,
+        b: &mut Bullet,
+        collider: ColliderHandle,
+        tag: Tag,
+        normal: Vec2,
+    ) -> Fate {
+        let solid = match tag {
+            Tag::Static(i) => {
+                self.disturb(i);
+                self.shoot_plates(b.pos, b.radius);
+                true
+            }
+            Tag::Prop(i) => {
+                if b.stats.prop_fuse > 0.0 {
+                    self.prime_prop(i, b.stats.prop_fuse, b.owner);
+                }
+                self.props.get(&i).is_some_and(|p| p.hp.is_none())
+            }
+            Tag::Blob(_) => false,
+        };
+        // Rubber is as good to stick to as anything.
+        if solid && b.bounces > 0 && self.bounce_or_not(id, b, normal, self.is_rubber(tag)) {
+            return Fate::Flying;
+        }
+        let dir = b.vel.normalize_or(-normal);
+        let bodies = &self.world.bodies;
+        let stuck = Stuck {
+            anchor: self.world.colliders[collider]
+                .parent()
+                .map(|h| (h, bodies[h].position().inverse_transform_point(b.pos.into()).into())),
+            tag,
+            out: if matches!(tag, Tag::Static(_)) { reflect(dir, normal) } else { dir },
+            ticks_left: crate::ticks(b.stats.sticky_time),
+        };
+        // This one is not among the others while it is on its way.
+        let room = self.bullets.len() + 1 < MAX_BULLETS;
+        if b.pierce > 0 && room && !matches!(tag, Tag::Static(_)) {
+            // Some of it stays here, the rest flies on.
+            let mut rest = b.clone();
+            (rest.vel, rest.stuck, rest.pierce) = (Vec2::ZERO, Some(stuck), 0);
+            rest.kind -= BulletFlags::PIERCING;
+            self.insert_bullet(rest);
+            b.split = 0;
+            b.kind -= BulletFlags::SPLITTING;
+            b.pass(tag);
+            return Fate::Flying;
+        }
+        (b.vel, b.stuck) = (Vec2::ZERO, Some(stuck));
+        self.place_well(b);
+        Fate::Stuck
+    }
+
+    /// The end of a sticky bullet, which is when it counts as a hit on what it stuck to.
+    fn detonate(&mut self, id: BulletId, b: &mut Bullet) {
         self.expire(id, b);
-        self.burst(b, spare);
+        let stuck = b.stuck.take();
+        // Whoever has died since then is not there any more, even if they are back in the arena.
+        let victim = match &stuck {
+            Some(Stuck { anchor: Some(_), tag: Tag::Blob(p), .. }) => Some(*p),
+            _ => None,
+        };
+        let healed = victim.filter(|&p| self.heals(&b.stats, b.owner, p));
+        let blast = self.blast_of(b, healed);
+        let force = blast.force;
+        let damage = blast.damage * victim.map_or(1.0, |p| self.spite(&b.stats, b.owner, p));
+        // Now, while everybody is still where they are.
+        self.explode(blast);
+        let Some(stuck) = stuck else { return };
+        if let Some(p) = victim {
+            if healed.is_some() {
+                self.heal_blob(p, b.stats.ally_heal);
+            } else {
+                self.rob(b, p);
+                self.arc(b, p, damage);
+            }
+            let mut push = b.lift();
+            if let Some(home) = self.blob_pos(b.owner).filter(|_| b.stats.tether > 0.0) {
+                // The blast has just pushed the other way.
+                let pull = b.stats.knockback + force * damage::BASE_MASS;
+                push += (home - b.pos).normalize_or(Vec2::ZERO) * pull;
+            }
+            self.push(p, push, Some(b.owner));
+        }
+        if b.split > 0 {
+            self.split_bullet(b, stuck.out, stuck.tag);
+        }
+        self.displace(b, victim);
+    }
+
+    /// The explosion of a bullet.
+    fn blast_of(&self, b: &Bullet, spare: Option<PlayerId>) -> Explosion {
+        let damage = b.current_damage() * b.stats.explosive_damage;
+        Explosion {
+            pos: b.pos,
+            radius: b.stats.explosive_radius,
+            damage,
+            force: (b.stats.knockback * 2.2).clamp(4.0, 22.0),
+            owner: Some(b.owner),
+            spare,
+            afflictions: Afflictions::new(&b.stats, damage),
+            stats: Some(b.stats.clone()),
+        }
     }
 
     fn burst(&mut self, b: &Bullet, spare: Option<PlayerId>) {
-        let damage = b.current_damage() * b.stats.explosive_damage;
-        self.queue_explosion(
-            0,
-            Explosion {
-                pos: b.pos,
-                radius: b.stats.explosive_radius,
-                damage,
-                force: (b.stats.knockback * 2.2).clamp(4.0, 22.0),
-                owner: Some(b.owner),
-                spare,
-                afflictions: Afflictions::new(&b.stats, damage),
-            },
-        );
+        self.queue_explosion(0, self.blast_of(b, spare));
+    }
+
+    fn is_rubber(&self, tag: Tag) -> bool {
+        let Tag::Static(i) = tag else { return false };
+        self.map.def.statics.get(i as usize).is_some_and(|s| s.surface == Surface::Rubber)
     }
 
     fn bullet_hit(
@@ -458,24 +570,15 @@ impl Sim {
         let (pos, angle) = (b.pos.into(), normal.angle().into());
 
         if b.stats.sticky_time > 0.0 {
-            let body = self.world.colliders[collider].parent();
-            let anchor = body.map(|h| {
-                let local = self.world.bodies[h].position().inverse_transform_point(b.pos.into());
-                (h, local.into())
-            });
-            b.stuck = Some(Stuck { anchor, ticks_left: crate::ticks(b.stats.sticky_time) });
-            b.vel = Vec2::ZERO;
-            return Fate::Stuck;
+            return self.stick(id, b, collider, tag, normal);
         }
 
         let target = match tag {
             Tag::Static(i) => {
-                let rubber = self.map.def.statics.get(i as usize).map(|s| s.surface)
-                    == Some(Surface::Rubber);
                 self.disturb(i);
                 self.hurt_brick(i, b.current_damage() * b.stats.wreck, Some(b.owner));
                 self.shoot_plates(b.pos, b.radius);
-                if self.bounce_or_not(id, b, normal, rubber) {
+                if self.bounce_or_not(id, b, normal, self.is_rubber(tag)) {
                     return Fate::Flying;
                 }
                 HitTarget::World
@@ -504,18 +607,18 @@ impl Sim {
         match target {
             HitTarget::Player(p) => {
                 spare = Some(p);
-                damage *= self.spite(b, p);
+                damage *= self.spite(&b.stats, b.owner, p);
                 // A tether pulls instead.
                 let way = if b.stats.tether > 0.0 { -dir } else { dir };
-                let lift = Vec2 { x: 0.0, y: -b.stats.lift * damage::BASE_MASS };
-                self.push(p, way * b.stats.knockback + lift);
-                if b.stats.ally_heal > 0.0 && self.truce.allies(b.owner, p) {
+                self.push(p, way * b.stats.knockback + b.lift(), Some(b.owner));
+                if self.heals(&b.stats, b.owner, p) {
                     self.heal_blob(p, b.stats.ally_heal);
+                } else {
+                    self.damage_blob(p, damage, Some(b.owner), DamageKind::Bullet, dir);
+                    self.rob(b, p);
+                    self.arc(b, p, damage);
+                    self.afflict(p, Afflictions::new(&b.stats, damage), Some(b.owner));
                 }
-                self.damage_blob(p, damage, Some(b.owner), DamageKind::Bullet, dir);
-                self.rob(b, p);
-                self.arc(b, p, damage);
-                self.afflict(p, Afflictions::new(&b.stats, damage), Some(b.owner));
             }
             HitTarget::Prop(p) => {
                 self.damage_prop(p, damage * b.stats.wreck, Some(b.owner));
@@ -532,36 +635,50 @@ impl Sim {
             let out = if target == HitTarget::World { reflect(dir, normal) } else { dir };
             self.split_bullet(b, out, tag);
         }
-        if b.stats.well > 0.0 && !pierces {
-            let life = crate::ticks(b.stats.well);
-            self.place_gadget(GadgetKind::Well, b.owner, b.pos, WELL_RADIUS, life, 0.0);
+        if !pierces {
+            self.place_well(b);
         }
-        if b.stats.tether > 0.0 {
-            self.yank(b.owner, b.pos, b.stats.tether);
-        }
-        if let (HitTarget::Player(p), true) = (target, b.stats.swap) {
-            self.swap(b.owner, p);
-        }
+        self.displace(b, spare);
         if pierces {
-            b.pierce -= 1;
-            b.kind.set(BulletFlags::PIERCING, b.pierce > 0);
-            b.ignore.push((tag, b.age + PIERCE_TICKS));
+            b.pass(tag);
             return Fate::Flying;
         }
         Fate::Gone
     }
 
+    fn place_well(&mut self, b: &Bullet) {
+        if b.stats.well > 0.0 {
+            let life = crate::ticks(b.stats.well);
+            self.place_gadget(GadgetKind::Well, b.owner, b.pos, WELL_RADIUS, life, 0.0);
+        }
+    }
+
+    /// Where a hit takes the shooter, and the `victim` if there is one.
+    fn displace(&mut self, b: &Bullet, victim: Option<PlayerId>) {
+        if b.stats.tether > 0.0 {
+            self.yank(b.owner, b.pos, b.stats.tether);
+        }
+        if let Some(p) = victim.filter(|_| b.stats.swap) {
+            self.swap(b.owner, p);
+        }
+    }
+
+    /// Whether bullets do good to somebody, and nothing else.
+    pub(super) fn heals(&self, stats: &Stats, owner: PlayerId, id: PlayerId) -> bool {
+        stats.ally_heal > 0.0 && self.truce.allies(owner, id)
+    }
+
     /// Factor on damage to somebody in particular.
-    fn spite(&self, b: &Bullet, victim: PlayerId) -> f32 {
-        let (Some(me), Some(them)) = (self.blobs.get(&b.owner), self.blobs.get(&victim)) else {
+    pub(super) fn spite(&self, stats: &Stats, owner: PlayerId, victim: PlayerId) -> f32 {
+        let (Some(me), Some(them)) = (self.blobs.get(&owner), self.blobs.get(&victim)) else {
             return 1.0;
         };
         let mut factor = 1.0;
         if me.last_hit.is_some_and(|h| h.0 == victim) {
-            factor += b.stats.grudge;
+            factor += stats.grudge;
         }
         if them.hp < them.stats.max_hp * WEAK {
-            factor += b.stats.finisher;
+            factor += stats.finisher;
         }
         factor
     }
