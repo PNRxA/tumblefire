@@ -133,6 +133,8 @@ impl Room {
 
     fn check_target(&self, by: PlayerId, target: PlayerId) -> Result<(), &'static str> {
         match self.members.get(&target) {
+            // They can be back at any moment, so that is no way to escape.
+            None if self.is_ghost(target) => Ok(()),
             None => Err("they have left already"),
             Some(m) if m.entry.bot => Err("bots are removed in another way"),
             Some(_) if by == target => Err("you can simply leave"),
@@ -177,6 +179,8 @@ impl Room {
 
     pub(super) fn call_vote(&mut self, by: PlayerId, target: PlayerId) {
         let voters = self.electorate();
+        let counted = voters.contains(&target) || self.is_ghost_of_player(target);
+        let with_target = voters.len() + (counted && !voters.contains(&target)) as usize;
         let wait = self.members[&by].vote_after.saturating_sub(self.clock);
         let verdict = if self.settings.host_kicks(self.config.private) {
             Err("in this room the host decides that".to_string())
@@ -184,7 +188,7 @@ impl Room {
             Err("only those who play can vote".into())
         } else if self.vote.is_some() {
             Err("there is a vote going on already".into())
-        } else if voters.len() < MIN_VOTERS {
+        } else if with_target < MIN_VOTERS {
             Err(format!("a vote takes at least {MIN_VOTERS} people"))
         } else if wait > 0 {
             let seconds = wait.div_ceil(TICK_RATE);
@@ -197,7 +201,6 @@ impl Room {
         }
         let until = self.clock + ticks(self.config.timing.vote);
         let votes = BTreeMap::from([(by, true)]);
-        let counted = voters.contains(&target);
         self.vote = Some(Vote { by, target, until, votes, counted, shown: (0, 0, 0) });
         if let Some(m) = self.members.get_mut(&by) {
             m.vote_after = self.clock + ticks(self.config.timing.vote_cooldown);

@@ -83,8 +83,8 @@ What to know about it:
   local. `X-Forwarded-For` is not believed from them, whatever `--trust-proxy` says.
 - If one of them is removed from a room, nobody new can join *that room* with the code for ten
   minutes: entering the code again is all it takes to look like somebody else. Those who are in the
-  room can come back to it as usual. The one who was removed can still play in other rooms, and
-  return after those ten minutes.
+  room can come back to it as usual. But the code also lets in somebody who came by the port and was
+  removed; see [what a removal does](#removing-people).
 - For the same reason, the limits on rooms, wrong room codes and maps start anew for somebody who
   enters the code again.
 - They connect directly to your server where possible, so they and the server learn each other's IP
@@ -154,11 +154,6 @@ When there are `--max-connections`, those that are still in the middle of connec
 well, first those from the address that has most of them. So only finished connections can fill the
 server, whether or not there is a proxy.
 
-Whoever is removed from a room, by its host or by a vote, cannot come back for ten minutes, even if
-they left before the vote was over. As they could claim to be somebody new, nobody new can join that
-room from the same address meanwhile. The others who live there are not affected: who is in the room
-stays, and who loses the connection can return to their place as usual, for 90 seconds.
-
 Addresses of the same machine and of private networks are exempt, since they may stand for many
 people. That includes a proxy in front of the server, so tell the server to believe what the proxy
 says about where people come from: `--trust-proxy`. Do that only if everybody has to go through the
@@ -166,6 +161,27 @@ proxy, and if it sets `X-Forwarded-For` (Caddy does; the nginx example below, to
 
 SIGINT and SIGTERM shut it down cleanly: players are told, then the process exits with 0. There is
 no persistent state, except for the file of `--lilypad-identity`.
+
+## Removing people
+
+Whoever is removed from a room, by its host or by a vote, loses their place in it and cannot come
+back for ten minutes, even if they had left before that was decided. As they could claim to be
+somebody new, nobody new can join that room from the same address meanwhile, or with the code if
+that is how they had come. The others are not affected: who is in the room stays, and who loses the
+connection can return to their place as usual, for 90 seconds.
+
+That stops most people, but it is not a lock. There are no accounts, so the server knows people only
+by their address and by the place they had. Somebody who takes the trouble can be back at once as
+somebody new:
+
+- through another network, such as a phone's;
+- with the code, on a server that has [one](#joining-with-a-code), if they came by the port before;
+  or by the port, if they came with the code. The server cannot tell that it is them, and keeping out
+  everybody who comes the other way would hit all those who have done nothing;
+- from an address of the same machine or a private network, as those are never kept out.
+
+They can also play in other rooms of the server. If somebody keeps coming back, open a private room
+and give its code only to those who should be there.
 
 ## TLS
 

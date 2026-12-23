@@ -72,15 +72,25 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   address as soon as there is one; until then, `GameRoot` waits with the page "Connecting".
 - Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
   If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,
-  the game says so and returns to the menu. What goes on between those who are in is not touched by
-  trouble with the lilypad server.
+  the game says so and returns to the menu.
+- If the lilypad server is gone, nobody new can come. Guests who are connected directly play on.
+  Relayed ones play through that server, so they are thrown out if it stays away for more than a few
+  seconds.
 - When the host leaves, the server says goodbye first, and only then the tunnel is closed.
-- When the host removes somebody, the server closes the door and reports who still has a place
-  (`Doorman::take_removal`); `Online` then cuts off every other computer, so that nobody waits behind
-  the door with a second connection. Whoever shares a computer with somebody who may stay is only out
-  of the room. A guest whose computer was cut off (`Way::Removed`) does not try to come back.
+- The host's room keeps a list of the guests who have a place in it (`Doorman::guests`), including
+  those who may still return. It changes all the time: whoever joins again through Lilypad has
+  another address, so `Online` asks for it at the moment it is needed. Computers without anybody on
+  that list are cut off after 30 seconds, or strangers with the code could take up all connections.
+- When the host removes somebody, the server closes the door (`Doorman::take_removal`), so that
+  nobody comes back as somebody new. Then, and when the host gets a new code, computers without
+  anybody on the list become strangers (`Doorman::set_strangers`): for five seconds they can still
+  return to a place they had, but not take a new one, whether the door is open or not. After that
+  they are cut off. Whoever shares a computer with somebody who may stay is only out of the room. A
+  guest whose computer was cut off (`Way::Removed`) does not try to come back.
 - Quitting waits for Lilypad's goodbyes for half a second at most. Its threads may take longer, and
   Godot unloads the library in the meantime, so `net/stay.rs` keeps it loaded until the process ends.
+  That also covers the threads of the hosted game, of connections by address and of the list of
+  rooms, whether or not Lilypad is in use.
 - The code is shown only to the host, and not while they merely watch. Guests see how they are
   connected instead. The code of the room itself means nothing here and is never shown.
 

@@ -293,6 +293,42 @@ fn nobody_dodges_a_vote() {
     }
 }
 
+/// Those who are away can be back at any moment, so they can be removed as well.
+#[test]
+fn being_away_is_no_way_out() {
+    for by_vote in [false, true] {
+        for spectate in [false, true] {
+            let mut g = Game::new(RoomConfig { private: !by_vote, ..vote_config() }, 3);
+            let (a, b, c) = (g.ids[0], g.ids[1], g.ids[2]);
+            if spectate {
+                watch(&mut g, c, true);
+                let d = g.join();
+                assert_ne!(d, c);
+            }
+            let token = g.room.welcome_for(c).rejoin;
+            g.room.leave(c);
+            g.tick();
+            if by_vote {
+                assert_eq!(refusal(&mut g, a, ClientMsg::CallVote { target: c }), None);
+                assert!(refusal(&mut g, a, ClientMsg::CastVote { yes: true }).is_none());
+                assert_eq!(results(&g, a), [], "one of three is not enough");
+                assert_eq!(refusal(&mut g, b, ClientMsg::CastVote { yes: true }), None);
+            } else {
+                assert_eq!(refusal(&mut g, a, ClientMsg::Kick { target: c }), None);
+            }
+            g.tick();
+            assert_eq!(g.room.take_removed()[0].0, c);
+            let back = g.room.join_as("H", PlayerLook::default(), Some(token));
+            assert_eq!(back, Err(JoinError::Barred));
+            // Once is enough, and nobody else has gone.
+            for msg in [ClientMsg::Kick { target: c }, ClientMsg::CallVote { target: c }] {
+                assert!(refusal(&mut g, a, msg).is_some());
+            }
+            assert_eq!(g.room.take_removed(), []);
+        }
+    }
+}
+
 fn watch(g: &mut Game, id: PlayerId, watch: bool) {
     g.room.handle_msg(id, ClientMsg::SetSpectating(watch));
     g.tick();

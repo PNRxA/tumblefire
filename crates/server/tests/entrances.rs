@@ -279,9 +279,9 @@ async fn removing_somebody_closes_the_door() {
 
 /// So that the host can cut off all others, such as a second connection of whoever was removed.
 #[tokio::test(start_paused = true)]
-async fn a_removal_tells_which_guests_are_left() {
+async fn the_doorman_knows_which_guests_are_left() {
     let (own, [ana, ben, cat], doorman) = start(house(), [ANA, BEN, ANA_ANEW]).await;
-    let networks = |all: &[&str]| Some(all.iter().map(|a| a.parse().unwrap()).collect::<Vec<_>>());
+    let networks = |all: &[&str]| all.iter().map(|a| a.parse().unwrap()).collect::<Vec<IpAddr>>();
     const ANAS: &str = "2001:db8:1::";
     const BENS: &str = "2001:db8:2::";
     const CATS: &str = "2001:db8:3::";
@@ -298,20 +298,28 @@ async fn a_removal_tells_which_guests_are_left() {
     doorman.set_open(false);
     kick(&mut host, mate.welcome.you).await;
     wait_for_error(&mut host, ErrorCode::BadRequest).await;
-    assert_eq!(doorman.take_removal(), None);
+    assert!(!doorman.take_removal());
     doorman.set_open(true);
+    assert_eq!(doorman.guests(), networks(&[ANAS, BENS, CATS]));
 
     // The rest of the couch, whoever is away for a moment, and those who watch. Not the host.
     kick(&mut host, pest.welcome.you).await;
     wait_for_error(&mut pest, ErrorCode::Kicked).await;
     assert!(!doorman.is_open());
-    assert_eq!(doorman.take_removal(), networks(&[ANAS, BENS, CATS]));
-    assert_eq!(doorman.take_removal(), None);
+    assert_eq!(doorman.guests(), networks(&[ANAS, BENS, CATS]));
+    assert!(doorman.take_removal() && !doorman.take_removal());
 
     // Also if the door was closed already.
     kick(&mut host, sister.welcome.you).await;
     wait_for_error(&mut sister, ErrorCode::Kicked).await;
-    assert_eq!(doorman.take_removal(), networks(&[BENS, CATS]));
+    assert_eq!(doorman.guests(), networks(&[BENS, CATS]));
+    assert!(doorman.take_removal());
+
+    // Whoever comes back from elsewhere is there from then on.
+    let back = come_back(&ana, &ben_was).await.unwrap();
+    sync(&mut host, |_| false).await;
+    assert_eq!(doorman.guests(), networks(&[ANAS, CATS]));
+    drop(back);
 
     // Until it is too late to come back.
     for _ in 0..100 {
@@ -319,9 +327,53 @@ async fn a_removal_tells_which_guests_are_left() {
         sync(&mut host, |_| false).await;
         sync(&mut watcher, |_| false).await;
     }
+    assert_eq!(doorman.guests(), networks(&[CATS]));
     kick(&mut host, watcher.welcome.you).await;
     wait_for_error(&mut watcher, ErrorCode::Kicked).await;
-    assert_eq!(doorman.take_removal(), networks(&[]));
+    assert_eq!(doorman.guests(), networks(&[]));
+    assert!(doorman.take_removal());
+}
+
+/// Those who hang about with a code that is no longer the right one.
+#[tokio::test(start_paused = true)]
+async fn strangers_can_only_come_back() {
+    let (own, [ana, ben], doorman) = start(house(), [ANA, BEN]).await;
+    let _host = join(&own, "Host").await;
+    let was = join(&ana, "Ana").await.welcome.clone();
+    doorman.set_strangers([ANA.parse().unwrap()]);
+    assert!(doorman.is_open());
+    let refused = why(HeadlessClient::join(&ana, "New", RoomSelector::Quick).await);
+    assert!(refused.contains("Closed") && refused.contains("nobody new"), "{refused}");
+    assert_eq!(come_back(&ana, &was).await.unwrap().welcome.you, was.you);
+    join(&ben, "Ben").await;
+    doorman.set_strangers([]);
+    join(&ana, "New").await;
+}
+
+/// Being away when the host decides is no way to escape.
+#[tokio::test(start_paused = true)]
+async fn whoever_is_away_can_be_removed() {
+    let (own, [ana, ana_anew], doorman) = start(house(), [ANA, ANA_ANEW]).await;
+    let mut host = join(&own, "Host").await;
+    let mate = join(&own, "Mate").await.welcome.clone();
+    let pest = join(&ana, "Pest").await.welcome.clone();
+    for id in [mate.you, pest.you] {
+        wait_for_event(&mut host, |e| *e == GameEvent::PlayerLeft { id }).await;
+    }
+    // Not those from the host's own computer, though.
+    kick(&mut host, mate.you).await;
+    let refused = wait_for_error(&mut host, ErrorCode::BadRequest).await;
+    assert!(refused.contains("own computer"), "{refused}");
+    assert_eq!(come_back(&own, &mate).await.unwrap().welcome.you, mate.you);
+
+    kick(&mut host, pest.you).await;
+    assert!(!sync(&mut host, |m| matches!(m, ServerMsg::Error { .. })).await);
+    assert!(doorman.take_removal() && !doorman.is_open());
+    assert_eq!(doorman.guests(), Vec::<IpAddr>::new());
+    for url in [&ana, &ana_anew] {
+        assert!(why(come_back(url, &pest).await).contains("nobody new can join") || url == &ana);
+        assert!(HeadlessClient::join(url, "New", RoomSelector::Quick).await.is_err());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -379,7 +431,7 @@ async fn guests_who_were_voted_out_cannot_come_back_as_somebody_new() {
 
     // Another room is fine, and the server stays open.
     assert!(doorman.is_open());
-    assert_eq!(doorman.take_removal(), None);
+    assert!(!doorman.take_removal());
     let code = RoomSelector::Code(room.clone());
     let refused = why(HeadlessClient::join(&ana_anew, "New", code.clone()).await);
     assert!(refused.contains("Kicked") && refused.contains("with a code"), "{refused}");

@@ -238,6 +238,43 @@ impl Drop for Visit {
     }
 }
 
+/// Goodbyes to those who have no place, and are not counted by [`Visitors`] either. Beyond these,
+/// they are cut off, and may miss why.
+const GOODBYES: usize = 64;
+const GOODBYES_PER_ADDRESS: usize = 8;
+
+/// Those goodbyes that are going on.
+#[derive(Clone, Default)]
+pub struct Goodbyes(Arc<Mutex<Vec<IpAddr>>>);
+
+/// Counts as a goodbye for as long as it lives.
+pub struct Goodbye {
+    all: Goodbyes,
+    ip: IpAddr,
+}
+
+impl Goodbyes {
+    /// `None` if there are too many already.
+    pub fn begin(&self, ip: IpAddr) -> Option<Goodbye> {
+        let mut all = self.0.lock().unwrap();
+        let theirs = all.iter().filter(|other| **other == ip).count();
+        if all.len() >= GOODBYES || theirs >= GOODBYES_PER_ADDRESS {
+            return None;
+        }
+        all.push(ip);
+        Some(Goodbye { all: self.clone(), ip })
+    }
+}
+
+impl Drop for Goodbye {
+    fn drop(&mut self) {
+        let mut all = self.all.0.lock().unwrap();
+        if let Some(i) = all.iter().position(|ip| *ip == self.ip) {
+            all.swap_remove(i);
+        }
+    }
+}
+
 /// The address, if it is likely to be somebody's own. Those of this machine and of the local
 /// network may just as well be a proxy's, or belong to a whole living room.
 pub fn identify(ip: IpAddr) -> Option<IpAddr> {
@@ -364,6 +401,22 @@ mod tests {
         drop(turn);
         assert!(visitors.turn(Some(HOME)).await.is_some());
         assert!(visitors.turn(None).await.is_none());
+    }
+
+    #[test]
+    fn goodbyes_have_their_limits() {
+        let goodbyes = Goodbyes::default();
+        let ip = |i: usize| IpAddr::from([9, 9, 9, i as u8]);
+        let mut all: Vec<_> = (0..100).map_while(|_| goodbyes.begin(ip(0))).collect();
+        assert_eq!(all.len(), GOODBYES_PER_ADDRESS);
+        // That is no reason to be short with others.
+        all.extend((1..100).filter_map(|i| goodbyes.begin(ip(i))));
+        assert_eq!(all.len(), GOODBYES);
+        all.remove(0);
+        all.push(goodbyes.begin(ip(0)).unwrap());
+        assert!(goodbyes.begin(ip(200)).is_none());
+        drop(all);
+        assert!(goodbyes.0.lock().unwrap().is_empty());
     }
 
     #[test]
