@@ -160,6 +160,8 @@ pub enum Action {
     Announce,
     /// Let newcomers into it, or stop doing so.
     Door(bool),
+    /// Another code for it, as somebody has the present one who should not.
+    NewCode,
     /// Decide on the rules.
     Setup(Purpose),
     /// Play by the rules in `Shared::form`.

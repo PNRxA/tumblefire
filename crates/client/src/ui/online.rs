@@ -2,6 +2,8 @@
 //! own code, and what both see of that during the game. What there is to show comes from
 //! [`crate::net::online`].
 
+use super::blob::{Pose, blob};
+use super::icons::glyph;
 use super::kit::*;
 use super::pages::{PageNode, page, window, window_with};
 use super::{Action, Ctx, Page, Shared};
@@ -11,9 +13,14 @@ use godot::classes::{Button, Control, DisplayServer, LineEdit};
 use godot::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
+use tumblefire_core::protocol::{ClientMsg, PlayerId, PlayerLook, RosterEntry};
 
 /// Shown wherever this cannot be used.
 pub const NOT_SET_UP: &str = "Online play is not set up in this build";
+/// So many people fit into the list of the host. There are more only if many watch.
+const PEOPLE: usize = 8;
+/// How long a button waits to be pressed again.
+const SURE: f32 = 3.0;
 /// How long a button says that it has copied something.
 const COPIED: f32 = 1.6;
 
@@ -39,11 +46,10 @@ fn route_text(route: Route) -> &'static str {
 }
 
 /// People in the room who are not on this machine.
-fn others(s: &Shared) -> Vec<&str> {
+fn others(s: &Shared) -> Vec<&RosterEntry> {
     let Some(hud) = &s.hud else { return vec![] };
     let here = |id| hud.locals.iter().any(|l| l.id == id);
-    let away = hud.roster.values().filter(|r| !r.bot && !here(r.id));
-    away.map(|r| r.name.as_str()).collect()
+    hud.roster.values().filter(|r| !r.bot && !here(r.id)).collect()
 }
 /// How many people a host would leave behind.
 pub fn left_behind(s: &Shared) -> usize {
@@ -286,7 +292,7 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         c.act(action);
     };
     let c = ctx.clone();
-    let r = rect(x, 530.0, w, 92.0);
+    let r = rect(x, 520.0, 440.0, 86.0);
     let copy = button_with(ctx, &root, r, GO, press, move |pen, size| {
         let s = c.shared.borrow();
         let text = match (failed(&s), &s.online.code) {
@@ -295,27 +301,49 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             _ if time() - copied.get() < COPIED => "COPIED!",
             _ => "COPY THE CODE",
         };
-        pen.text_fit(text, size / 2.0, size.x - 40.0, label_style(40.0));
+        pen.text_fit(text, size / 2.0, size.x - 40.0, label_style(36.0));
+    });
+    let c = ctx.clone();
+    let r = rect(x + 460.0, 520.0, w - 460.0, 86.0);
+    let renew = button(ctx, &root, r, "NEW CODE", BLUE, move || c.act(Action::NewCode));
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(x, 630.0, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        let off = s.online.code.is_none() || failed(&s);
+        if renew.is_disabled() != off {
+            renew.clone().set_disabled(off);
+        }
+        if let Some(why) = &s.online.refused {
+            return pen.complaint(why, V2::ZERO, w);
+        }
+        let hint = "New code: the old one stops working. Friends who are here can stay.";
+        pen.text_fit(hint, v2(6.0, 0.0), w - 12.0, body(24.0, rgb(PAPER_EDGE)).left());
     });
 
     // The door
-    let slip = rect(x, 654.0, w, 164.0);
+    let slip = rect(x, 664.0, w, 158.0);
     let c = ctx.clone();
     sketch(ctx, &root, slip, move |pen| {
         let s = c.shared.borrow();
         pen.slip(Rect2::new(V2::ZERO, slip.size));
         let ink = rgb(INK);
         pen.text("LET PEOPLE IN", v2(26.0, 48.0), stencil(34.0, ink).left());
-        let (title, hint) = if s.online.open {
-            ("The door is open.", "Whoever has the code can come in.")
-        } else {
-            ("The door is closed.", "Whoever is here can stay, and return.")
+        let (title, hint) = match (s.online.open, s.online.removed) {
+            (true, false) => ("The door is open.", "Whoever has the code can come in."),
+            (true, true) => {
+                ("The door is open.", "Whoever you removed still has the code. A new one helps.")
+            }
+            (false, false) => ("The door is closed.", "Whoever is here can stay, and return."),
+            (false, true) => (
+                "The door is closed, as somebody was removed.",
+                "They still have the code. With a new one, it opens again.",
+            ),
         };
         pen.text(title, v2(26.0, 94.0), body(26.0, ink).left());
         pen.text(hint, v2(26.0, 126.0), body(26.0, ink).left());
     });
     let c = ctx.clone();
-    let r = rect(x + w - 160.0, 674.0, 130.0, 54.0);
+    let r = rect(x + w - 160.0, 684.0, 130.0, 54.0);
     let door = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), move || {
         let open = c.shared.borrow().online.open;
         c.act(Action::Door(!open));
@@ -340,7 +368,63 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let list = rect(1030.0, 164.0, 610.0, 774.0);
     let c = ctx.clone();
     sketch(ctx, &root, list, move |pen| guests(pen, &c.shared.borrow(), list.size));
+    removals(ctx, &root, list.position, &copy);
     PageNode::new(root, &copy)
+}
+
+/// One button for each of the people in the list. It has to be pressed twice.
+fn removals(ctx: &Ctx, root: &Gd<Control>, at: V2, otherwise: &Gd<Button>) {
+    // Who may be meant, and when that began.
+    let meant = Rc::new(Cell::new((None, 0.0f32)));
+    let sure = |meant: &Cell<(Option<PlayerId>, f32)>, id| {
+        let (who, since) = meant.get();
+        who == Some(id) && time() - since < SURE
+    };
+    let mut buttons = vec![];
+    for i in 0..PEOPLE {
+        let r = person(i);
+        let r = rect(at.x + r.end().x - 142.0, at.y + r.position.y + 3.0, 136.0, r.size.y - 6.0);
+        let (c, m) = (ctx.clone(), meant.clone());
+        let press = move || {
+            let id = others(&c.shared.borrow()).get(i).map(|p| p.id);
+            let Some(target) = id else { return };
+            if sure(&m, target) {
+                m.set((None, 0.0));
+                c.act(Action::Send(None, ClientMsg::Kick { target }));
+            } else {
+                m.set((Some(target), time()));
+            }
+        };
+        let b = bare_button(ctx, root, r, ("ui_hover", "ui_click"), press);
+        let (c, m, me) = (ctx.clone(), meant.clone(), b.clone());
+        drawn(ctx, &b, move |pen| {
+            let all = Rect2::new(V2::ZERO, r.size);
+            let hot = me.is_hovered() && !nav() || focused(&me);
+            if focused(&me) {
+                pen.focus_ring(all);
+            }
+            let lit = others(&c.shared.borrow()).get(i).is_some_and(|p| sure(&m, p.id));
+            let hold = Hold { lit, hot, pressed: me.is_pressed(), off: false };
+            pen.slab_text(all, hold, if lit { "SURE?" } else { "REMOVE" }, 22.0);
+        });
+        buttons.push(b);
+    }
+    let (c, otherwise) = (ctx.clone(), otherwise.clone());
+    sketch(ctx, root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+        let s = c.shared.borrow();
+        let may = s.online.role == Role::Host && s.hud.as_ref().is_some_and(|h| h.can_kick());
+        let n = if may { others(&s).len() } else { 0 };
+        drop(s);
+        for (i, b) in buttons.iter_mut().enumerate() {
+            if b.is_visible() == (i < n) {
+                continue;
+            }
+            if b.has_focus() {
+                otherwise.clone().grab_focus();
+            }
+            b.set_visible(i < n);
+        }
+    });
 }
 
 /// The code, or why there is none.
@@ -374,7 +458,11 @@ fn bill(pen: &mut Pen, s: &Shared, size: V2) {
             pen.text(hint, v2(0.0, 112.0), words);
         }
         Status::Retrying(why) => {
-            code(pen, -92.0, 80.0);
+            if v.code.is_some() {
+                code(pen, -92.0, 80.0);
+            } else {
+                pen.text_fit("WAITING FOR A NEW CODE", v2(0.0, -92.0), room, display(48.0, ink));
+            }
             pen.paragraph(why, v2(0.0, 0.0), room, words);
             let hint = "Trying again... Friends who are here can play on.";
             pen.paragraph(hint, v2(0.0, 100.0), room, words);
@@ -391,45 +479,61 @@ fn bill(pen: &mut Pen, s: &Shared, size: V2) {
 fn guests(pen: &mut Pen, s: &Shared, size: V2) {
     pen.well(Rect2::new(V2::ZERO, size));
     let end = pen.strip("GUESTS", v2(14.0, 34.0), 30.0, rgb(PAPER));
-    let (names, lines) = (others(s), &s.online.guests);
+    let (people, lines) = (others(s), &s.online.guests);
     let quiet = body(24.0, rgb(PAPER_EDGE));
-    if names.is_empty() && lines.is_empty() {
+    if people.is_empty() && lines.is_empty() {
         let hint = "Send friends the code. They start the game, choose JOIN WITH CODE and type it.";
         pen.notice(size / 2.0, v2(500.0, 330.0), "people", "Nobody yet", hint, rgb(ORANGE));
         return;
     }
-    let count = match names.len() {
+    let count = match people.len() {
         0 => "on their way in".into(),
         1 => "1 person".into(),
         n => format!("{n} people"),
     };
     pen.text(&count, v2(end + 20.0, 35.0), quiet.left());
-    let room = size.x - 60.0;
-    let mut y = 92.0;
-    let style = stencil(27.0, rgb(PAPER));
-    let text = names.join(", ");
-    let all = pen.wrap(&text, room, style.left());
-    for (i, name) in all.iter().take(5).enumerate() {
-        let more = i == 4 && all.len() > 5;
-        let name = if more { format!("{name}...") } else { name.clone() };
-        pen.text_fit(&name, v2(30.0, y), room, style.left());
-        y += 36.0;
-    }
-    y += 16.0;
-    let end = pen.strip("THEIR COMPUTERS", v2(14.0, y), 24.0, rgb(PAPER));
-    pen.text(&lines.len().to_string(), v2(end + 20.0, y + 1.0), quiet.left());
-    y += 34.0;
-    let step = ((size.y - y - 14.0) / lines.len().max(1) as f32).min(50.0);
-    for (i, line) in lines.iter().enumerate() {
-        let r = rect(20.0, y + i as f32 * step, size.x - 40.0, step - 6.0);
+    let ink = rgb(PAPER);
+    for (i, p) in people.iter().take(PEOPLE).enumerate() {
+        let r = person(i);
         pen.fill(r, rgb(DIM));
         let mid = r.center().y;
-        let size = (step * 0.5).min(24.0);
-        let ink = rgb(PAPER);
-        pen.text(&format!("{}", i + 1), v2(48.0, mid), stencil(size, ink));
-        route_sign(pen, v2(96.0, mid), size * 0.45, line.route);
-        pen.text(&line_text(*line), v2(126.0, mid), body(size, ink).left());
+        if p.spectator {
+            glyph(pen, "eye", v2(46.0, mid), 11.0, ink, rgb(DIM));
+        } else {
+            let look = PlayerLook { hat: 0, ..p.look };
+            blob(pen, v2(46.0, mid + 2.0), 15.0, look, Pose::default());
+        }
+        pen.text_fit(&p.name, v2(76.0, mid), 330.0, stencil(25.0, ink).left());
     }
+    let shown = people.len().min(PEOPLE);
+    let mut y = person(shown).position.y + 24.0;
+    if people.len() > PEOPLE {
+        let more = format!("and {} more: see the rules and players", people.len() - PEOPLE);
+        pen.text(&more, v2(30.0, y - 10.0), quiet.left());
+        y += 32.0;
+    }
+    let end = pen.strip("THEIR COMPUTERS", v2(14.0, y), 24.0, rgb(PAPER));
+    pen.text(&lines.len().to_string(), v2(end + 20.0, y + 1.0), quiet.left());
+    y += 30.0;
+    // In two columns, if there are many.
+    let columns = if lines.len() > 5 { 2 } else { 1 };
+    let w = (size.x - 40.0 + 8.0) / columns as f32;
+    let step = ((size.y - y - 10.0) / lines.len().div_ceil(columns).max(1) as f32).min(44.0);
+    for (i, line) in lines.iter().enumerate() {
+        let (column, row) = (i % columns, i / columns);
+        let x = 20.0 + column as f32 * w;
+        let r = rect(x, y + row as f32 * step, w - 8.0, step - 5.0);
+        pen.fill(r, rgb(DIM));
+        let mid = r.center().y;
+        pen.text(&format!("{}", i + 1), v2(x + 24.0, mid), stencil(22.0, ink));
+        route_sign(pen, v2(x + 70.0, mid), 10.0, line.route);
+        pen.text(&line_text(*line), v2(x + 100.0, mid), body(23.0, ink).left());
+    }
+}
+
+/// Where somebody is in the list.
+fn person(i: usize) -> Rect2 {
+    rect(20.0, 66.0 + i as f32 * 46.0, 570.0, 41.0)
 }
 
 /// A line between two ends; or two of them, with a stop on the way.
@@ -493,6 +597,7 @@ pub fn invite(pen: &mut Pen, s: &Shared, size: V2) -> bool {
             let title = match (&v.status, &v.code) {
                 (Status::Failed(_), _) => "NOT ONLINE".into(),
                 (_, Some(code)) => code.clone(),
+                (Status::Retrying(_), _) => "NO CODE YET".into(),
                 _ => "GOING ONLINE...".into(),
             };
             let door = if v.open { "door open" } else { "door closed" };

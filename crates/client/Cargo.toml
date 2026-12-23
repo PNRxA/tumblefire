@@ -20,6 +20,10 @@ tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 webpki-roots = "1"
 
+[target.'cfg(unix)'.dependencies]
+# To stay loaded while the threads of Lilypad are still there.
+libc = "0.2"
+
 [dev-dependencies]
 lilypad-server.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

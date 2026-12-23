@@ -10,7 +10,7 @@ What Tumblefire is built from. Every download contains the full texts, in `licen
 | [Rapier](https://rapier.rs) | physics | Apache-2.0 |
 | [Tokio](https://tokio.rs), [Tungstenite](https://github.com/snapview/tungstenite-rs) | networking | MIT; MIT or Apache-2.0 |
 | [rustls](https://github.com/rustls/rustls), [ring](https://github.com/briansmith/ring) | TLS for `wss://` | Apache-2.0, ISC or MIT; Apache-2.0 and ISC |
-| [Lilypad](https://github.com/PNRxA/lilypad), [iroh](https://www.iroh.computer) | games between friends by code | by the maker of this game; MIT or Apache-2.0 |
+| [Lilypad](https://github.com/PNRxA/lilypad), [iroh](https://www.iroh.computer) | games between friends by code | by the maker of this game, MIT; MIT or Apache-2.0 |
 | [webpki-roots](https://github.com/rustls/webpki-roots) | Mozilla's root certificates | CDLA-Permissive-2.0 |
 | other Rust crates | | see `licenses/rust-crates.txt`, or `python3 tools/package/crate_licenses.py` |
 | [Rubik Wet Paint](https://fonts.google.com/specimen/Rubik+Wet+Paint) | font: logo | SIL OFL 1.1, [text](../godot/assets/fonts/RubikWetPaint-OFL.txt) |

@@ -35,10 +35,11 @@ PLAY
   New Room (share the code it shows) or Room Code.
 
 HOST A SERVER
-  Not needed for games with friends. Download tumblefire-server for your system from the page above and run it. It
-  listens on port 7777 (TCP), which has to be reachable for the others. They
-  enter ws://<your address>:7777 as the server. Everything else, such as Docker
-  and wss://, is in docs/server.md on the page above.
+  Not needed for games with friends. Download tumblefire-server for your system
+  from the page above and run it. It listens on port 7777 (TCP), which has to be
+  reachable for the others. They enter ws://<your address>:7777 as the server.
+  Everything else, such as Docker and wss://, is in docs/server.md on the page
+  above.
 
 LICENCES
   Third-party notices are in the licenses folder.

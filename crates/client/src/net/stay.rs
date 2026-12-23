@@ -1,0 +1,63 @@
+//! Keeps this library loaded until the process ends.
+//!
+//! Godot unloads it when the game quits, but threads that are still running in it would crash
+//! then. Those of Lilypad may be: it says goodbye to the server for some seconds, while we do not
+//! let anybody wait that long for the window to close. If the library stays, they just end with
+//! the process.
+//!
+//! This is for as soon as there are such threads, and not from the start, as the editor could not
+//! load a changed library any more.
+
+use std::ffi::c_void;
+
+/// Whether that has worked. More than once does no harm.
+pub fn stay_loaded() -> bool {
+    pin(stay_loaded as fn() -> bool as *const c_void)
+}
+
+/// Keeps the library that this address belongs to.
+#[cfg(unix)]
+fn pin(address: *const c_void) -> bool {
+    // SAFETY: `dladdr` fills in `info` if it does not return 0, and its name is valid as long as
+    // the library is there. Nothing is loaded and nothing is run by `dlopen`, which only counts
+    // one more user of what is there already, who never gives it back.
+    unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(address, &mut info) == 0 || info.dli_fname.is_null() {
+            return false;
+        }
+        !libc::dlopen(info.dli_fname, libc::RTLD_LAZY | libc::RTLD_NOLOAD).is_null()
+    }
+}
+
+#[cfg(windows)]
+fn pin(address: *const c_void) -> bool {
+    /// Stays until the process ends, no matter how often it is freed.
+    const PIN: u32 = 1;
+    /// The name is an address in it instead.
+    const FROM_ADDRESS: u32 = 4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const c_void, module: *mut *mut c_void) -> i32;
+    }
+    let mut module = std::ptr::null_mut();
+    // SAFETY: with these flags, the name can be any address, and `module` is there to be set.
+    unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, address, &mut module) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_can_be_kept() {
+        // The tests are a program and not a library, so this takes one of the system.
+        #[cfg(unix)]
+        let there = libc::getpid as *const c_void;
+        #[cfg(windows)]
+        let there = stay_loaded as fn() -> bool as *const c_void;
+        assert!(pin(there) && pin(there));
+        #[cfg(unix)]
+        assert!(!pin(std::ptr::null()));
+    }
+}

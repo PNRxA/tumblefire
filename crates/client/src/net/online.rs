@@ -12,6 +12,7 @@ use lilypad::{
     Code, Config, Error, HostOptions, HostStatus, Hosting, JoinOptions, JoinStatus, Joining,
     Lilypad, ServerAddr,
 };
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tumblefire_core::protocol::PROTOCOL_VERSION;
@@ -143,6 +144,10 @@ pub struct View {
     pub status: Status,
     /// Whether newcomers are let in.
     pub open: bool,
+    /// Somebody was removed, and still has the code.
+    pub removed: bool,
+    /// Why there is no new code.
+    pub refused: Option<String>,
     /// The computers of the guests.
     pub guests: Vec<Line>,
     /// To a friend's game.
@@ -151,7 +156,8 @@ pub struct View {
 
 impl View {
     /// `offline` (nothing is set up), `ready`, `starting`, `online0` to `online15` with so many
-    /// guests, `closed`, `retrying`, `failed`, `direct` or `relayed`.
+    /// guests, `closed`, `removed`, `refused`, `renewing`, `retrying`, `failed`, `direct` or
+    /// `relayed`.
     pub fn pretend(state: &str) -> Option<Self> {
         let mut v = Self { available: true, open: true, ..Default::default() };
         let guest = |i: usize| match i % 3 {
@@ -172,6 +178,15 @@ impl View {
             }
             "starting" => {}
             "closed" => (v.status, v.open, v.guests) = (Status::Online, false, vec![guest(0)]),
+            "removed" | "refused" => {
+                (v.status, v.open, v.removed) = (Status::Online, false, true);
+                v.guests = vec![guest(0), guest(1)];
+                v.refused = (state == "refused").then(|| words(&Error::ServerTooOld));
+            }
+            "renewing" => {
+                v.status = Status::Retrying(words(&Error::TooManyAttempts));
+                v.guests = vec![guest(0)];
+            }
             "retrying" => {
                 v.status = Status::Retrying(words(&Error::ServerUnreachable));
                 v.guests = vec![guest(0)];
@@ -181,7 +196,8 @@ impl View {
             _ => return None,
         }
         v.role = Role::Host;
-        v.code = (v.status != Status::Starting && state != "failed").then(|| "7K3M-QX9D".into());
+        let none = ["starting", "renewing", "failed"].contains(&state);
+        v.code = (!none).then(|| "7K3M-QX9D".into());
         Some(v)
     }
 }
@@ -197,6 +213,8 @@ pub enum Way {
     Shut(String),
     /// Nor is there going to be, as the code is wrong.
     Wrong(String),
+    /// The host does not want us there.
+    Removed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +245,7 @@ impl Friend {
                 JoinStatus::Ended(e @ (Error::CodeNotFound | Error::WrongGame)) => {
                     Way::Wrong(words(&e))
                 }
+                JoinStatus::Ended(e @ Error::Kicked) => Way::Removed(words(&e)),
                 JoinStatus::Ended(e) => Way::Shut(words(&e)),
                 JoinStatus::Connecting if self.age > PATIENCE => Way::Shut(words(&Error::TimedOut)),
                 JoinStatus::Connecting => Way::Wait,
@@ -242,9 +261,54 @@ struct Party {
     home: Home,
     /// Once it has a room.
     hosting: Option<Result<Hosting, String>>,
-    /// Since then, in seconds.
+    /// Since then, or since there was to be another code, in seconds.
     age: f64,
     open: bool,
+    /// Somebody was removed: where the others are who had a place then. Until the door is open
+    /// again.
+    left: Option<Vec<IpAddr>>,
+    /// See [`View`].
+    removed: bool,
+    refused: Option<String>,
+}
+
+impl Party {
+    /// Cuts off all computers without anybody who has a place, such as another connection of
+    /// whoever was removed. They hold no place, but could take one as soon as the door is open.
+    fn clear_out(&self) {
+        let (Some(left), Some(Ok(hosting))) = (&self.left, &self.hosting) else { return };
+        let stays = |ip: IpAddr| left.iter().any(|l| same_network(*l, ip));
+        for guest in hosting.peers().iter().filter(|p| !stays(p.stand_in_ip())) {
+            hosting.kick(guest.id);
+        }
+    }
+    /// What the library says to our wish for a new code. If there is none, nothing changes.
+    fn renewed(&mut self, answer: Result<(), Error>) {
+        self.refused = answer.map_err(|e| words(&e)).err();
+        if self.refused.is_some() {
+            return;
+        }
+        // Nobody can come in by the old one any more, so whoever is cut off now stays out.
+        self.clear_out();
+        self.open_up(true);
+        (self.removed, self.age) = (false, 0.0);
+    }
+    fn open_up(&mut self, open: bool) {
+        self.home.doorman.set_open(open);
+        self.open = open;
+        if open {
+            // From now on, others may have a place.
+            self.left = None;
+        }
+    }
+}
+
+/// The server rounds the addresses of guests, of whom each has a network.
+fn same_network(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V6(a), IpAddr::V6(b)) => a.octets()[..8] == b.octets()[..8],
+        _ => a == b,
+    }
 }
 
 /// Something that is over, but may still have something to say.
@@ -304,6 +368,11 @@ impl Online {
         let server = self.server.clone().ok_or("Online play is not set up in this build.")?;
         if self.lily.is_none() {
             let (game, version) = ("tumblefire".into(), PROTOCOL_VERSION.to_string());
+            // It has threads, which may take longer to end than the game. So may ours in `Home`,
+            // which is only there together with it.
+            if !super::stay::stay_loaded() && !cfg!(test) {
+                godot::global::godot_warn!("the library may be unloaded too early");
+            }
             let new = Lilypad::new(Config { server, game, version });
             self.lily = Some(new.map_err(|e| words(&e))?);
         }
@@ -318,7 +387,15 @@ impl Online {
         let who: Who = Arc::new(move |at| peers.guest_ip(at));
         let home = Home::open(who)
             .map_err(|e| short(&format!("The game could not be started on this computer: {e}")))?;
-        self.party = Some(Party { home, hosting: None, age: 0.0, open: true });
+        self.party = Some(Party {
+            home,
+            hosting: None,
+            age: 0.0,
+            open: true,
+            left: None,
+            removed: false,
+            refused: None,
+        });
         self.look();
         Ok(())
     }
@@ -342,9 +419,19 @@ impl Online {
     /// Whether to let newcomers in. Whoever is here already stays, and may return.
     pub fn set_open(&mut self, open: bool) {
         if let Some(party) = &mut self.party {
-            party.home.doorman.set_open(open);
-            party.open = open;
+            party.open_up(open);
+            party.refused = None;
         }
+        self.look();
+    }
+
+    /// Makes the present code useless and gets another one, for when somebody has it who should
+    /// not. Whoever is here can stay. Also opens the door, as nobody can come back uninvited.
+    pub fn new_code(&mut self) {
+        let Some(party) = &mut self.party else { return };
+        let Some(Ok(hosting)) = &party.hosting else { return };
+        let answer = hosting.new_code();
+        party.renewed(answer);
         self.look();
     }
 
@@ -355,8 +442,10 @@ impl Online {
             self.end_party();
         }
         let Some(Via::Code(code)) = via else { return self.leave_friend() };
+        // Going there again by itself never means joining anew: if the connection has ended since,
+        // the reason is still to be told.
         if let Some(friend) = self.friend.as_mut().filter(|f| f.code == *code)
-            && matches!(friend.way(), Way::Wait | Way::Open(_))
+            && (again || matches!(friend.way(), Way::Wait | Way::Open(_)))
         {
             friend.hold = if again { SETTLE } else { 0.0 };
             return;
@@ -431,9 +520,14 @@ impl Online {
             if party.home.is_over() {
                 self.party = None;
                 news = Some(News::Stopped);
-            } else if party.open && !party.home.doorman.is_open() {
-                party.open = false;
-                news = Some(News::Closed);
+            } else if let Some(left) = party.home.doorman.take_removal() {
+                (party.left, party.removed, party.refused) = (Some(left), true, None);
+                party.clear_out();
+                if party.open {
+                    party.open = false;
+                    news = Some(News::Closed);
+                }
+                self.next_look = 0.0;
             }
         }
         if news.is_some() || self.next_look <= 0.0 {
@@ -449,6 +543,7 @@ impl Online {
         if let Some(party) = &self.party {
             view.role = Role::Host;
             view.open = party.home.doorman.is_open();
+            (view.removed, view.refused) = (party.removed, party.refused.clone());
             match &party.hosting {
                 None => {}
                 Some(Err(why)) => view.status = Status::Failed(why.clone()),
@@ -808,39 +903,270 @@ mod tests {
         }
     }
 
+    /// The program that is running here, for [`whoever_has_crashed_gets_back_into_a_full_room`].
+    const CRASH: &str = "TUMBLEFIRE_TEST_CRASH";
+    /// All seats but the host's.
+    const FRIENDS: usize = tumblefire_core::MAX_PLAYERS - 1;
+
+    /// Sits down everywhere, says who that is, and plays until the program is killed.
+    fn sit_until_killed(address: &str, via: &Via) {
+        let server: ServerAddr = address.parse().unwrap();
+        let mut all: Vec<(Online, Seat)> = vec![];
+        for i in 0..FRIENDS {
+            let mut online = Online::with(Some(server.clone()));
+            online.head_for(Some(via), false, false);
+            until("the way there", || {
+                online.update(FRAME);
+                reached(&online, via)
+            });
+            let seat = Seat::sit(&online, via, &format!("Friend {i}"), RoomSelector::Quick);
+            all.push((online, seat));
+            until("a welcome", || {
+                all.iter_mut().for_each(|(_, seat)| seat.poll());
+                assert_eq!(all[i].1.error(), None);
+                all[i].1.welcome().is_some()
+            });
+            let w = all[i].1.welcome().unwrap();
+            println!("\nseat {} {}", w.you, w.rejoin.0);
+        }
+        loop {
+            all.iter_mut().for_each(|(_, seat)| seat.poll());
+            std::thread::sleep(Duration::from_secs_f64(FRAME));
+        }
+    }
+
+    /// Nobody has said goodbye, so for half a minute the host counts the dead connections as well.
     #[test]
-    fn the_door_closes_behind_somebody_who_is_removed() {
+    fn whoever_has_crashed_gets_back_into_a_full_room() {
+        if let Ok(target) = std::env::var(CRASH) {
+            let (address, code) = target.split_once(' ').unwrap();
+            return sit_until_killed(address, &Via::Code(code.into()));
+        }
         let codes = Codes::start();
         let (mut online, mut host, via) = hosted(&codes, false);
+        let Via::Code(code) = &via else { unreachable!() };
+        let mut friends = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("net::online::tests::whoever_has_crashed_gets_back_into_a_full_room")
+            .env(CRASH, format!("{} {code}", codes.address))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let output = std::io::BufReader::new(friends.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(output).map_while(Result::ok) {
+                let mut words = line.split(' ');
+                if words.next() == Some("seat") {
+                    let mut number = || words.next().unwrap().parse::<u128>().unwrap();
+                    let _ = tell.send((number() as PlayerId, RejoinToken(number())));
+                }
+            }
+        });
+        let mut seats = vec![];
+        until("all friends", || {
+            host.poll();
+            online.update(FRAME);
+            seats.extend(told.try_iter());
+            seats.len() == FRIENDS && online.view().guests.len() == FRIENDS
+        });
+        friends.kill().unwrap();
+        friends.wait().unwrap();
+
+        // All of them at once, which is the worst that can happen. The door is closed, too.
+        online.set_open(false);
+        let back = Instant::now();
+        let mut again = vec![];
+        for (id, token) in seats {
+            let theirs = on_the_way(&codes, &via);
+            let seat = Seat::again(&theirs, &via, "Friend", RoomSelector::Quick, Some(token));
+            again.push((theirs, seat, id));
+            until("a welcome", || {
+                host.poll();
+                online.update(FRAME);
+                again.iter_mut().for_each(|(_, seat, _)| seat.poll());
+                let (_, seat, _) = again.last().unwrap();
+                assert_eq!((seat.error(), &seat.closed), (None, &None));
+                seat.welcome().is_some()
+            });
+            let (_, seat, id) = again.last().unwrap();
+            assert_eq!(seat.welcome().unwrap().you, *id);
+        }
+        // The dead ones are still there, or this has not tried anything.
+        online.look();
+        let count = online.view().guests.len();
+        assert_eq!(count, 2 * FRIENDS, "after {:?}", back.elapsed());
+        const { assert!(2 * FRIENDS <= MAX_GUESTS) };
+    }
+
+    /// Goes to a friend's game, without entering the room yet.
+    fn on_the_way(codes: &Codes, via: &Via) -> Online {
         let mut theirs = codes.online();
-        theirs.head_for(Some(&via), false, false);
+        theirs.head_for(Some(via), false, false);
         until("the way there", || {
             theirs.update(FRAME);
-            reached(&theirs, &via)
+            reached(&theirs, via)
         });
-        let mut guest = Seat::sit(&theirs, &via, "Ada", RoomSelector::Quick);
+        theirs
+    }
+    /// Somebody takes a place there.
+    fn seated(theirs: &Online, via: &Via, name: &str, host: &mut Seat) -> Seat {
+        let mut seat = Seat::sit(theirs, via, name, RoomSelector::Quick);
         until("a welcome", || {
-            assert_eq!(online.update(FRAME), None);
             host.poll();
-            guest.poll();
-            guest.welcome().is_some()
+            seat.poll();
+            assert_eq!(seat.error(), None);
+            seat.welcome().is_some()
         });
-        let target = guest.welcome().unwrap().you;
+        seat
+    }
+    /// The host removes them.
+    fn remove(online: &mut Online, host: &mut Seat, who: &Seat) -> Option<News> {
+        let target = who.welcome().unwrap().you;
         host.net.send(ClientMsg::Kick { target });
-        until("the door", || {
+        let mut news = None;
+        // Whether the door was open or not.
+        until("the removal", || {
             host.poll();
-            online.update(FRAME) == Some(News::Closed)
+            news = news.or(online.update(FRAME));
+            let gone = |m: &ServerMsg| {
+                let left = |e: &GameEvent| *e == GameEvent::PlayerLeft { id: target };
+                matches!(m, ServerMsg::Events(batch) if batch.events.iter().any(left))
+            };
+            online.party.as_ref().unwrap().left.is_some() && host.heard.iter().any(gone)
         });
-        assert!(!online.view().open);
-        until("the word", || {
-            guest.poll();
-            guest.error().is_some()
+        news
+    }
+    fn is_removed(theirs: &mut Online, via: &Via) -> bool {
+        theirs.update(FRAME);
+        matches!(theirs.way(via), Way::Removed(why) if why == words(&Error::Kicked))
+    }
+
+    #[test]
+    fn whoever_is_removed_is_out_and_their_couch_mate_stays() {
+        let codes = Codes::start();
+        let (mut online, mut host, via) = hosted(&codes, false);
+        let mut couch = on_the_way(&codes, &via);
+        let pest = seated(&couch, &via, "Pest", &mut host);
+        let mut mate = seated(&couch, &via, "Mate", &mut host);
+        // The pest has come a second time, and waits.
+        let mut spare = on_the_way(&codes, &via);
+        until("both computers", || {
+            online.update(FRAME);
+            online.view().guests.len() == 2
         });
-        assert_eq!(guest.error().unwrap().0, ErrorCode::Kicked);
-        // The host decides when to open it again, and that is not news.
+        assert!(!online.view().removed);
+
+        assert_eq!(remove(&mut online, &mut host, &pest), Some(News::Closed));
+        assert!(!online.view().open && online.view().removed);
+        until("the end of the spare one", || is_removed(&mut spare, &via));
+        // Going back by itself, as after any lost connection, does not lead to a new attempt.
+        let joined = |o: &Online| o.friend.as_ref().map(|f| f.joining.is_ok());
+        spare.head_for(Some(&via), false, true);
+        assert!(is_removed(&mut spare, &via) && joined(&spare) == Some(true));
+        // The other one plays on.
+        let heard = mate.heard.len();
+        until("more for the mate", || {
+            couch.update(FRAME);
+            online.update(FRAME);
+            mate.poll();
+            assert_eq!((mate.error(), &mate.closed), (None, &None));
+            mate.heard.len() > heard + 20
+        });
+        assert!(reached(&couch, &via));
+        assert_eq!(online.view().guests.len(), 1);
+
+        // Until it is their turn, which is no news as the door is closed already.
+        online.party.as_mut().unwrap().left = None;
+        assert_eq!(remove(&mut online, &mut host, &mate), None);
+        until("the end of the couch", || is_removed(&mut couch, &via));
+        until("nobody", || {
+            online.update(FRAME);
+            online.view().guests.is_empty()
+        });
+        // The host decides when to open the door again, and that is not news.
         online.set_open(true);
         assert_eq!(online.update(FRAME), None);
+        assert!(online.view().open && online.view().removed);
+    }
+
+    #[test]
+    fn a_new_code_keeps_out_whoever_has_the_old_one() {
+        let codes = Codes::start();
+        let (mut online, mut host, via) = hosted(&codes, false);
+        let old = online.view().code.clone().unwrap();
+        let mut theirs = on_the_way(&codes, &via);
+        let mut friend = seated(&theirs, &via, "Ada", &mut host);
+        let pests = on_the_way(&codes, &via);
+        let pest = seated(&pests, &via, "Pest", &mut host);
+        remove(&mut online, &mut host, &pest);
+        // They are back at once with the same code. The door is closed, but they stay in front.
+        let mut again = on_the_way(&codes, &via);
+        until("two computers", || {
+            online.update(FRAME);
+            online.view().guests.len() == 2
+        });
+
+        // It has been going on for a while, which is not to be taken for how long this takes.
+        online.party.as_mut().unwrap().age = PATIENCE * 10.0;
+        online.new_code();
+        assert_eq!((&online.view().refused, online.view().removed), (&None, false));
         assert!(online.view().open);
+        until("another code", || {
+            online.update(FRAME);
+            host.poll();
+            let v = online.view();
+            assert!(!matches!(v.status, Status::Failed(_)), "{v:?}");
+            v.status == Status::Online && v.code.is_some()
+        });
+        let new = online.view().code.clone().unwrap();
+        assert_ne!(new, old);
+        until("the end of the pest", || is_removed(&mut again, &via));
+        let mut late = codes.online();
+        late.head_for(Some(&via), false, false);
+        until("no way in", || {
+            late.update(FRAME);
+            late.way(&via) != Way::Wait
+        });
+        assert_eq!(late.way(&via), Way::Wrong(words(&Error::CodeNotFound)));
+        // Others come with the new one, and friends have stayed.
+        let via = Via::Code(new);
+        let newcomers = on_the_way(&codes, &via);
+        seated(&newcomers, &via, "Bo", &mut host);
+        theirs.update(FRAME);
+        friend.poll();
+        assert_eq!((friend.error(), &friend.closed), (None, &None));
+    }
+
+    /// As with one that is older than the library.
+    #[test]
+    fn if_the_server_has_no_new_code_nothing_changes() {
+        let codes = Codes::start();
+        let (mut online, mut host, via) = hosted(&codes, false);
+        let theirs = on_the_way(&codes, &via);
+        let guest = seated(&theirs, &via, "Ada", &mut host);
+        remove(&mut online, &mut host, &guest);
+        let before = online.view().code.clone();
+        online.party.as_mut().unwrap().renewed(Err(Error::ServerTooOld));
+        online.look();
+        let v = online.view();
+        assert_eq!(v.refused, Some(words(&Error::ServerTooOld)));
+        assert!(!v.open && v.removed);
+        assert_eq!((&v.code, &v.status), (&before, &Status::Online));
+        assert!(!online.party.as_ref().unwrap().home.doorman.is_open());
+        // The door still works, and then that is history.
+        online.set_open(true);
+        assert!(online.view().open && online.view().removed);
+        assert_eq!(online.view().refused, None);
+    }
+
+    #[test]
+    fn guests_are_told_apart_by_their_network() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(same_network(ip("2001:db8:1:2::"), ip("2001:db8:1:2:3:4:5:6")));
+        assert!(!same_network(ip("2001:db8:1:2::"), ip("2001:db8:1:3::")));
+        assert!(same_network(ip("192.0.2.1"), ip("192.0.2.1")));
+        assert!(!same_network(ip("192.0.2.1"), ip("192.0.2.2")));
     }
 
     #[test]
@@ -878,7 +1204,10 @@ mod tests {
 
     #[test]
     fn every_pretended_state_exists() {
-        for state in ["offline", "ready", "starting", "retrying", "failed", "closed", "direct"] {
+        for state in [
+            "offline", "ready", "starting", "retrying", "failed", "closed", "removed", "refused",
+            "renewing", "direct",
+        ] {
             assert!(View::pretend(state).is_some(), "{state}");
         }
         assert_eq!(View::pretend("online7").unwrap().guests.len(), 7);

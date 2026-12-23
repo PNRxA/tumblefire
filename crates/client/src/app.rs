@@ -296,6 +296,14 @@ impl Flow {
             self.remedy = Remedy::EnterCode(code.clone());
         }
     }
+    /// The host has thrown us out, which counts whatever else we have heard.
+    pub fn removed(&mut self, why: &str) {
+        if self.remedy != Remedy::Banned {
+            self.reason = sentence(why);
+        }
+        (self.fatal, self.remedy) = (true, Remedy::Banned);
+        self.tickets.clear();
+    }
     /// What there is to do if nothing special is wrong.
     fn again(&self) -> Remedy {
         match self.via() {
@@ -756,6 +764,36 @@ mod tests {
     /// The way to a friend's game, or to the one that runs here.
     fn by(via: Via) -> Target {
         Target::Server { via, room: RoomSelector::Quick }
+    }
+
+    #[test]
+    fn whoever_is_removed_does_not_go_back() {
+        let friends = || by(Via::Code("7K3M-QX9D".into()));
+        // Whether the game has said so or not, or only something else.
+        for heard in [None, Some((ErrorCode::Closed, "")), Some((ErrorCode::Kicked, "the room"))] {
+            let mut f = Flow::default();
+            f.start(friends());
+            f.joined(0, "ABCD", TOKEN);
+            if let Some((code, words)) = heard {
+                f.error(code, words);
+            }
+            f.removed("The host removed you from the game.");
+            assert_eq!((f.closed(""), f.stage(), &f.remedy), (None, Stage::Lost, &Remedy::Banned));
+            f.start(friends());
+            assert_eq!(f.rejoin(0), None);
+        }
+        // It can also turn out while we are on our way back.
+        let mut f = Flow::default();
+        f.start(friends());
+        f.joined(0, "ABCD", TOKEN);
+        let back = Target::Server {
+            via: Via::Code("7K3M-QX9D".into()),
+            room: RoomSelector::Code("ABCD".into()),
+        };
+        assert_eq!(f.closed("the connection was lost"), Some(back));
+        f.removed("The host removed you from the game.");
+        assert_eq!((f.closed(""), &f.remedy), (None, &Remedy::Banned));
+        assert_eq!(f.reason, "The host removed you from the game.");
     }
 
     /// All of them are reached at some port of this machine, and the next stranger may get the

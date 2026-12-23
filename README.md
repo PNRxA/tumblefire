@@ -114,6 +114,9 @@ matter. The code is on the pause menu, too, where you see who has come, and can 
 in: those who are there can stay, and return if they lose the connection. The game lasts as long as
 you are in it, and the next one has a new code. Everybody needs the same version.
 
+You can also remove somebody there. That closes the door, as they still have the code: **New Code**
+makes that one useless and opens the door again.
+
 Computers connect directly where they can, so **you and your guests can see each other's IP
 address**. *Relay only* in the settings hides yours, at the cost of speed. Where there is no direct
 way, the game is relayed anyway, encrypted, and says so next to the ping.

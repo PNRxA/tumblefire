@@ -83,7 +83,7 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--host-online` | straight into a game that friends can join by code, with the rules of an offline game; the code is in the log if the run is scripted |
 | `--join-code=7K3M-QX9D` | straight into a friend's game |
 | `--relay-only` | as if that were on in the settings |
-| `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `retrying`, `failed`, `direct` or `relayed` |
+| `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `removed` (somebody was, by the host), `refused` (there is no new code), `renewing`, `retrying`, `failed`, `direct` or `relayed` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |

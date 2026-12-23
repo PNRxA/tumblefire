@@ -7,6 +7,7 @@ mod local;
 pub mod online;
 pub mod range;
 mod remote;
+mod stay;
 
 pub use demo::{Demo, Scenario};
 pub use laggy::{Lag, Laggy};

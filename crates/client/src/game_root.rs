@@ -673,7 +673,7 @@ impl GameRoot {
                     let target = self.heading.take().expect("just looked");
                     self.enter(target);
                 }
-                Way::Shut(_) | Way::Wrong(_) => self.disconnected(""),
+                Way::Shut(_) | Way::Wrong(_) | Way::Removed(_) => self.disconnected(""),
             }
         }
         if self.args.host_online && self.args.automated() {
@@ -792,6 +792,7 @@ impl GameRoot {
         match self.flow.via().map(|via| self.online.way(via)) {
             Some(Way::Shut(why)) => self.flow.cut_off(&why),
             Some(Way::Wrong(why)) => self.flow.wrong_code(&why),
+            Some(Way::Removed(why)) => self.flow.removed(&why),
             _ => {}
         }
         match self.flow.closed(reason) {
@@ -1248,6 +1249,7 @@ impl GameRoot {
                 self.online.announce(relay_only);
             }
             Action::Door(open) => self.online.set_open(open),
+            Action::NewCode => self.online.new_code(),
             Action::Setup(purpose) => self.open_lobby(purpose),
             Action::Start => self.start_as_decided(),
             Action::Send(slot, msg) => self.tell(slot, msg),

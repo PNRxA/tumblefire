@@ -74,6 +74,12 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   the game says so and returns to the menu. What goes on between those who are in is not touched by
   trouble with the lilypad server.
 - When the host leaves, the server says goodbye first, and only then the tunnel is closed.
+- When the host removes somebody, the server closes the door and reports who still has a place
+  (`Doorman::take_removal`); `Online` then cuts off every other computer, so that nobody waits behind
+  the door with a second connection. Whoever shares a computer with somebody who may stay is only out
+  of the room. A guest whose computer was cut off (`Way::Removed`) does not try to come back.
+- Quitting waits for Lilypad's goodbyes for half a second at most. Its threads may take longer, and
+  Godot unloads the library in the meantime, so `net/stay.rs` keeps it loaded until the process ends.
 - The code is shown only to the host, and not while they merely watch. Guests see how they are
   connected instead. The code of the room itself means nothing here and is never shown.
 
