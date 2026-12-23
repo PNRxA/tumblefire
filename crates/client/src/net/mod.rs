@@ -12,7 +12,7 @@ mod stay;
 pub use demo::{Demo, Scenario};
 pub use laggy::{Lag, Laggy};
 pub use local::{Local, LocalRoom};
-pub use remote::{Remote, RoomLister};
+pub use remote::{NONSENSE, Remote, RoomLister};
 
 use tumblefire_core::protocol::{ClientMsg, ServerMsg};
 

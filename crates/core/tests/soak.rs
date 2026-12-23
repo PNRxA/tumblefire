@@ -224,6 +224,7 @@ fn play(config: RoomConfig, minutes: f32, people: usize, chaos: f64, drastic: bo
                 let first = room.drain_outbox(id);
                 let Some(ServerMsg::Welcome(w)) = first.first() else { panic!("{first:?}") };
                 over_the_wire(&first[0]);
+                assert!(first[0].is_sane(), "{what}");
                 let mut client = Client::new(w, rng.random());
                 first[1..].iter().for_each(|m| client.hear(m));
                 clients.insert(id, client);
@@ -270,6 +271,7 @@ fn play(config: RoomConfig, minutes: f32, people: usize, chaos: f64, drastic: bo
             let messages = room.drain_outbox(id);
             assert!(messages.len() < 40, "{what}: {} messages at once", messages.len());
             for msg in &messages {
+                assert!(msg.is_sane(), "{what}: {msg:?}");
                 client.hear(msg);
                 if let ServerMsg::Error { message, .. } = msg {
                     found.refusals.insert(message.clone());
@@ -284,6 +286,7 @@ fn play(config: RoomConfig, minutes: f32, people: usize, chaos: f64, drastic: bo
                 let players = room.roster().filter(|r| !r.spectator).count();
                 assert_eq!(snapshot.players.len(), players, "{what}");
                 let msg = ServerMsg::Snapshot(snapshot);
+                assert!(msg.is_sane(), "{what}: {msg:?}");
                 found.snapshot = found.snapshot.max(over_the_wire(&msg));
                 client.pilot.observe(&msg);
             }

@@ -409,6 +409,7 @@ mod tests {
         let mut events = vec![];
         for _ in 0..ticks(seconds) {
             for e in demo.poll(1.0 / 60.0) {
+                assert!(matches!(&e, NetEvent::Message(m) if m.is_sane()));
                 if let NetEvent::Message(ServerMsg::Events(b)) = e {
                     events.extend(b.events);
                 }

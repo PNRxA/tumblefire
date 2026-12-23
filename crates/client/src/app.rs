@@ -368,22 +368,32 @@ impl Flow {
             self.tickets.clear();
         }
         // The room does not exist any more: another attempt has to find a new one.
-        if matches!(code, ErrorCode::RoomNotFound | ErrorCode::Closed)
-            && let Some(Target::Server { room, .. }) = &mut self.target
+        if matches!(code, ErrorCode::RoomNotFound | ErrorCode::Closed) {
+            self.ask_anew();
+        }
+    }
+
+    /// Gives up on the room we were in: from now on, we want what the player originally asked for.
+    fn ask_anew(&mut self) {
+        if let Some(Target::Server { room, .. }) = &mut self.target
             && let Some(asked) = self.asked.take()
         {
             *room = asked;
         }
     }
 
-    /// The same for a game that has no address and only one room, about whose code nobody knows.
+    /// The same for what has no address. It may be a friend's game with only one room, which does
+    /// not care what is asked for, or a server with many. Nobody knows about the codes of those
+    /// rooms, so they are not mentioned, and trying again has to find another one if need be.
     fn error_there(&mut self, code: ErrorCode, message: &str) {
         self.reason = match code {
             ErrorCode::VersionMismatch => {
                 "Your friend's game has a different version. Both of you need the same one.".into()
             }
             ErrorCode::RoomFull | ErrorCode::ServerFull => "That game is full.".into(),
-            ErrorCode::RoomNotFound => "That game is over.".into(),
+            ErrorCode::RoomNotFound if self.asked.is_some() || message.is_empty() => {
+                "That game is over.".into()
+            }
             ErrorCode::Closed if message.is_empty() || message.contains("shutting down") => {
                 "The host has ended the game.".into()
             }
@@ -396,6 +406,9 @@ impl Flow {
         };
         if self.remedy == Remedy::Banned {
             self.tickets.clear();
+        }
+        if matches!(code, ErrorCode::RoomNotFound | ErrorCode::Closed | ErrorCode::RoomFull) {
+            self.ask_anew();
         }
     }
 
@@ -652,6 +665,43 @@ mod tests {
             }
             assert_eq!(f.retry(), Some(quick()));
         }
+    }
+
+    /// The same on a server with many rooms that is reached by a code.
+    #[test]
+    fn trying_again_behind_a_code() {
+        let there = || by(Via::Code("7K3M-QX9D".into()));
+        for (error, words) in [
+            (ErrorCode::RoomNotFound, "no room with that code"),
+            (ErrorCode::Closed, "the server is shutting down"),
+            (ErrorCode::RoomFull, "that room is full"),
+        ] {
+            let mut f = Flow::default();
+            f.start(there());
+            f.arrived(Some("ada".into()));
+            f.joined(0, "ABCD", TOKEN);
+            // By itself, back to the same room; and by hand, as long as nobody says that it is gone.
+            for again in [f.closed("lost"), f.closed("lost").or_else(|| f.retry())] {
+                let room = RoomSelector::Code("ABCD".into());
+                let via = Via::Code("7K3M-QX9D".into());
+                assert_eq!(again, Some(Target::Server { via, room }), "{error:?}");
+            }
+            f.error(error, words);
+            assert_eq!((f.closed(""), &f.remedy), (None, &Remedy::Retry));
+            assert_eq!(f.retry(), Some(there()), "{error:?}");
+            // The server knows best whether that is still good for anything.
+            f.arrived(Some("ada".into()));
+            assert_eq!(f.rejoin(0), Some(TOKEN));
+            f.joined(0, "BCDF", RejoinToken(6));
+            assert_eq!(f.stage(), Stage::Playing);
+        }
+        // Nothing is over that has never begun.
+        let mut f = Flow::default();
+        f.start(there());
+        f.error(ErrorCode::RoomNotFound, "there is nothing to watch right now");
+        assert_eq!((f.closed(""), f.dropped, &f.remedy), (None, false, &Remedy::Retry));
+        assert_eq!(f.reason, "There is nothing to watch right now.");
+        assert_eq!(f.retry(), Some(there()));
     }
 
     #[test]

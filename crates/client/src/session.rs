@@ -7,7 +7,7 @@
 //! the prediction), and card offers. When the feed goes away, another link takes over where it
 //! stopped, which nobody can see: each keeps the last moments of events for that.
 
-use crate::net::{Backend, NetEvent};
+use crate::net::{Backend, NONSENSE, NetEvent};
 use crate::predict::Predictor;
 use crate::view::{Frame, View};
 use std::collections::VecDeque;
@@ -101,19 +101,6 @@ pub enum News {
     Error(ErrorCode, String),
     /// The link is gone.
     Closed(String),
-}
-
-/// Whether the simulation can deal with a message.
-fn is_sane(msg: &ServerMsg) -> bool {
-    match msg {
-        ServerMsg::Welcome(w) => w.map.def.is_sane() && w.extra_props.iter().all(|p| p.1.is_sane()),
-        ServerMsg::Events(batch) => batch.events.iter().all(|e| match e {
-            GameEvent::MapChanged(map) => map.def.is_sane(),
-            GameEvent::PropSpawned { def, .. } => def.is_sane(),
-            _ => true,
-        }),
-        _ => true,
-    }
 }
 
 fn is_private(event: &GameEvent) -> bool {
@@ -269,9 +256,9 @@ impl Session {
 
     fn hear(&mut self, slot: usize, msg: ServerMsg) -> Option<News> {
         let feeding = self.feed == Some(slot);
-        if !is_sane(&msg) {
+        if !msg.is_sane() {
             self.remove(slot);
-            return Some(News::Closed("the server sent an arena that cannot exist".into()));
+            return Some(News::Closed(NONSENSE.into()));
         }
         let link = self.link(slot)?;
         if let Some(pilot) = &mut link.pilot {
@@ -672,7 +659,8 @@ mod tests {
         assert_eq!(all_crumbles(a, b), all);
     }
 
-    /// Arenas that would break the simulation are not let in, whichever way they come.
+    /// Arenas that would break the simulation, or that there would be no end to drawing, are not
+    /// let in, whichever way they come.
     #[test]
     fn impossible_arenas_end_the_connection() {
         let beam = BeamDef {
@@ -691,7 +679,9 @@ mod tests {
         };
         let mut crate_ = PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), Vec2::ZERO);
         crate_.pos.x = f32::INFINITY;
-        for way in 0..4 {
+        // Its outline is too long for steps of a pixel to make a difference.
+        let hill = HillZone { pos: Vec2::ZERO, half: Vec2 { x: 1e30, y: 1e30 } };
+        for way in 0..8 {
             let mut server = Server::new(Timing::default());
             let mut session = Session::new(0, server.join("0"), true);
             let mut news = vec![];
@@ -710,7 +700,23 @@ mod tests {
                             ServerMsg::Welcome(Box::new(welcome))
                         }
                         2 => events(GameEvent::MapChanged(Box::new(bad(&welcome.map)))),
-                        _ => events(GameEvent::PropSpawned { id: 900, def: crate_.clone() }),
+                        3 => events(GameEvent::PropSpawned { id: 900, def: crate_.clone() }),
+                        4 => {
+                            welcome.setup.hill = Some(hill);
+                            ServerMsg::Welcome(Box::new(welcome))
+                        }
+                        5 => {
+                            let setup = RoundSetup { hill: Some(hill), ..welcome.setup };
+                            events(GameEvent::RoundSetup(Box::new(setup)))
+                        }
+                        6 => {
+                            welcome.settings.custom_maps.push(bad(&welcome.map).def);
+                            ServerMsg::Welcome(Box::new(welcome))
+                        }
+                        _ => {
+                            welcome.settings.custom_maps.push(bad(&welcome.map).def);
+                            events(GameEvent::SettingsChanged(welcome.settings))
+                        }
                     };
                     server.guests[0].1.borrow_mut().push(NetEvent::Message(msg));
                 }

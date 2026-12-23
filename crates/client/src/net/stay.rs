@@ -1,18 +1,29 @@
 //! Keeps this library loaded until the process ends.
 //!
 //! Godot unloads it when the game quits, but threads that are still running in it would crash
-//! then. Those of Lilypad may be: it says goodbye to the server for some seconds, while we do not
-//! let anybody wait that long for the window to close. If the library stays, they just end with
-//! the process.
+//! then. Any that talk to a server may be: saying goodbye takes a second or more if it is far away
+//! or does not answer, while we do not let anybody wait that long for the window to close. If the
+//! library stays, they just end with the process. So start such threads with [`spawn`], which
+//! clippy insists on; those of Lilypad and of [`super::home`] come after [`stay_loaded`].
 //!
 //! This is for as soon as there are such threads, and not from the start, as the editor could not
 //! load a changed library any more.
 
 use std::ffi::c_void;
+use std::thread::{self, JoinHandle};
 
 /// Whether that has worked. More than once does no harm.
 pub fn stay_loaded() -> bool {
     pin(stay_loaded as fn() -> bool as *const c_void)
+}
+
+/// Like [`thread::spawn`], for a thread that may still be there when the game quits.
+#[expect(clippy::disallowed_methods, reason = "this is what to use instead")]
+pub fn spawn(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    if !stay_loaded() && !cfg!(test) {
+        godot::global::godot_warn!("the library may be unloaded too early");
+    }
+    thread::spawn(work)
 }
 
 /// Keeps the library that this address belongs to.

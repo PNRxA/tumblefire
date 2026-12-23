@@ -1,4 +1,4 @@
-use super::{Backend, NetEvent};
+use super::{Backend, NetEvent, stay};
 use std::error::Error;
 use std::io::{self, ErrorKind};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tumblefire_core::protocol::*;
+use tungstenite::protocol::WebSocketConfig;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Connector, HandshakeError, Message, WebSocket, http::Uri};
 
@@ -21,6 +22,9 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(8);
 const GOODBYE_LIMIT: Duration = Duration::from_secs(1);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_PORT: u16 = 7777;
+/// The largest thing a server has to say is a welcome with the settings, which may have eight maps
+/// in them, and takes about a fifth of this.
+const MAX_SERVER_MSG_BYTES: usize = 512 * 1024;
 
 /// A connection to a dedicated server, serviced by a background thread. Nothing here blocks the
 /// caller, not even dropping it.
@@ -45,7 +49,7 @@ impl Remote {
         let (to_game, incoming) = channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
-        let thread = thread::spawn(move || {
+        let thread = stay::spawn(move || {
             let hello = ClientMsg::Hello(hello);
             let result =
                 open(&url, &hello, tls, &flag).and_then(|ws| pump(ws, &from_game, &to_game));
@@ -157,7 +161,10 @@ fn open(
     stream.set_write_timeout(Some(CONNECT_TIMEOUT))?;
 
     let connector = Some(Connector::Rustls(tls));
-    let result = tungstenite::client_tls_with_config(uri.clone(), stream, None, connector);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_SERVER_MSG_BYTES))
+        .max_frame_size(Some(MAX_SERVER_MSG_BYTES));
+    let result = tungstenite::client_tls_with_config(uri.clone(), stream, Some(config), connector);
     let (mut ws, _) = result.map_err(|e| match e {
         HandshakeError::Interrupted(_) => format!("{host}:{port} did not answer in time"),
         HandshakeError::Failure(tungstenite::Error::Tls(e)) => {
@@ -261,6 +268,9 @@ fn pump(
     }
 }
 
+/// What to say if [`ServerMsg::is_sane`] says no.
+pub const NONSENSE: &str = "the server sent something that makes no sense";
+
 /// How long to wait for the list of rooms.
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -278,7 +288,7 @@ impl RoomLister {
         let (answer, answers) = channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
-        thread::spawn(move || {
+        stay::spawn(move || {
             let tls = tls_config(bundled_roots());
             let mut ws = None;
             while asked.recv().is_ok() {
@@ -335,7 +345,8 @@ fn list_rooms(
     let deadline = Instant::now() + LIST_TIMEOUT;
     while Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) {
         match ws.read() {
-            Ok(Message::Binary(bytes)) => match decode(&bytes) {
+            Ok(Message::Binary(bytes)) => match decode::<ServerMsg>(&bytes) {
+                Ok(msg) if !msg.is_sane() => return Err(NONSENSE.into()),
                 Ok(ServerMsg::RoomList(rooms)) => return Ok(rooms),
                 Ok(ServerMsg::Error { code: ErrorCode::VersionMismatch, .. }) => {
                     return Err("this server runs a different version of Tumblefire".into());
@@ -482,6 +493,38 @@ mod tests {
         let most = start.elapsed().as_secs_f32() * 1000.0 + 1.0;
         assert!((0.0..=most).contains(&ms), "{ms} of {most} ms");
         drop(remote);
+        server.join().unwrap();
+    }
+
+    /// Neither is worth waiting for, or keeping.
+    #[test]
+    fn servers_cannot_send_too_much() {
+        let long = |n| ServerMsg::Error { code: ErrorCode::BadRequest, message: "x".repeat(n) };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for n in [MAX_SERVER_MSG_BYTES - 100, MAX_SERVER_MSG_BYTES + 1] {
+                let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+                ws.read().unwrap();
+                // Whoever has had enough does not wait for the end of it.
+                let _ = ws.send(Message::Binary(encode(&long(n)).into()));
+                while ws.read().is_ok() {}
+            }
+            // The list of rooms, too, is only as long as it can be.
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            ws.read().unwrap();
+            let list = ServerMsg::RoomList(vec![RoomSummary::default(); 9 * MAX_LISTED_ROOMS]);
+            ws.send(Message::Binary(encode(&list).into())).unwrap();
+        });
+        let mut remote = Remote::connect(url.clone(), hello());
+        assert!(matches!(wait(&mut remote), NetEvent::Message(ServerMsg::Error { .. })));
+        drop(remote);
+        let reason = failure(&url);
+        assert!(reason.contains("connection lost"), "{reason}");
+        let lister = RoomLister::new(url);
+        lister.ask();
+        let answer = lister.answers.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(answer, Err(NONSENSE.to_string()));
         server.join().unwrap();
     }
 

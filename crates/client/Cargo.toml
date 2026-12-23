@@ -21,7 +21,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 webpki-roots = "1"
 
 [target.'cfg(unix)'.dependencies]
-# To stay loaded while the threads of Lilypad are still there.
+# To stay loaded while there still are threads that talk to a server.
 libc = "0.2"
 
 [dev-dependencies]

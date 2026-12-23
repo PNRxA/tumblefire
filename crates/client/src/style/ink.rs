@@ -88,8 +88,7 @@ pub fn scrawl(b: &mut Brush, a: Vector2, z: Vector2, width: f32, color: Color, s
 /// Diagonal stripes across a convex outline.
 pub fn stripes(b: &mut Brush, pts: &[Vector2], width: f32, color: Color) {
     let (mid, half) = bounds(pts);
-    let mut x = -half.x - half.y * 2.0;
-    while x < half.x {
+    for x in steps(-half.x - half.y * 2.0, half.x, width * 2.0) {
         let bar = [
             mid + v2(x, half.y),
             mid + v2(x + width, half.y),
@@ -97,7 +96,6 @@ pub fn stripes(b: &mut Brush, pts: &[Vector2], width: f32, color: Color) {
             mid + v2(x + half.y * 2.0, -half.y),
         ];
         b.poly(&clip(&bar, pts), color);
-        x += width * 2.0;
     }
 }
 
