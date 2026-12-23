@@ -3,12 +3,14 @@
 //! `TIMED=1` in the environment, the time as well.
 
 use std::time::Instant;
+use tumblefire_core::bots::THINKING;
 use tumblefire_core::cards::CARDS;
 use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
+use tumblefire_core::room::{Room, RoomConfig};
 use tumblefire_core::sim::Sim;
 use tumblefire_core::stats::Stats;
-use tumblefire_core::{Vec2, maps};
+use tumblefire_core::{Vec2, maps, ticks};
 
 /// 8 blobs, at least 80 bullets and 40 props that never come to rest.
 #[test]
@@ -122,4 +124,104 @@ fn crowd(map: usize, cards: impl Fn(&mut Stats), enough: usize, crates: usize) {
     // else's turn.
     let limit = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
     assert!(median < limit, "{median} ms");
+}
+
+/// `n` times a polygon with a dozen corners, on top of each other: a few bytes in a share code.
+fn stack(n: usize, half: Vec2, y: f32) -> impl Iterator<Item = StaticDef> {
+    let corner = |i: usize| {
+        let to = Vec2::from_angle((i as f32 + 0.5) / 12.0 * std::f32::consts::TAU);
+        vec2(to.x * half.x, to.y * half.y)
+    };
+    let shape = Shape::Poly { points: (0..12).map(corner).collect() };
+    let block = move |i| StaticDef::block(0.0, y + i as f32 * 0.001, 1.0, 1.0);
+    (0..n).map(move |i| StaticDef { shape: shape.clone(), ..block(i) })
+}
+
+/// As big as can be, and full of things that cost the physics next to nothing.
+fn demanding_maps() -> Vec<MapDef> {
+    let map = |name: &str, floor: f32, statics: Vec<StaticDef>| MapDef {
+        name: name.into(),
+        half_size: vec2(32.0, 18.0),
+        kill_margin: 1.5,
+        spawns: (0..8).map(|i| vec2(i as f32 * 6.0 - 21.0, floor - 0.6)).collect(),
+        statics,
+        ..Default::default()
+    };
+    let block = |y: f32| StaticDef::block(0.0, y + 0.5, 60.0, 1.0);
+    let with = |y: f32, more: &mut dyn Iterator<Item = StaticDef>| {
+        std::iter::once(block(y)).chain(more).collect()
+    };
+    let shelf = |i: usize| StaticDef {
+        one_way: true,
+        ..StaticDef::block((i % 8) as f32 * 7.6 - 26.6, 8.0 - (i / 8) as f32 * 2.2, 6.0, 0.3)
+    };
+    let mut caves = stack(33, vec2(37.0, 8.0), -9.0);
+    vec![
+        map("Out of Reach", 9.5, with(9.5, &mut stack(65, vec2(37.5, 1.5), 14.0))),
+        map("Underfoot", 9.5, with(9.5, &mut stack(65, vec2(37.5, 1.5), 11.0))),
+        map("Boulder", -11.0, with(-11.0, &mut stack(65, vec2(30.0, 12.0), 4.0))),
+        map("Cave", 0.9, with(0.9, &mut caves.by_ref().chain(stack(33, vec2(37.0, 8.0), 9.4)))),
+        map("Shelves", 9.5, with(9.5, &mut (0..88).map(shelf))),
+    ]
+}
+
+/// The physics have [`maps::validate_fully`] to keep them from having too much to do, but that does
+/// not say how much there is for bots to think about.
+#[test]
+fn bots_do_not_think_for_too_long() {
+    let built_in = maps::all();
+    let demanding = demanding_maps();
+    for (map, mode) in built_in
+        .iter()
+        .chain(&demanding)
+        .flat_map(|m| [(m, Mode::LastStanding), (m, Mode::KingOfTheHill)])
+    {
+        assert_eq!(maps::validate_fully(map), Ok(()), "{}", map.name);
+        let ours = built_in.contains(map);
+        let config = RoomConfig {
+            maps: vec![map.clone()],
+            bots: vec![BotLevel::Expert.into(); 8],
+            bot_fill: 0,
+            attract: true,
+            mode,
+            seed: 1,
+            ..Default::default()
+        };
+        let mut room = Room::new(config);
+        let (mut total, mut loading, mut most, mut deaths) = (0, 0, 0, 0);
+        // What there is to know about a map takes longer to find out, once on every new one.
+        let mut known = None;
+        let seconds = if ours { 10.0 } else { 45.0 };
+        for _ in 0..ticks(seconds) {
+            let before = room.sim().map().started;
+            room.tick();
+            let work = room.thinking();
+            total += work;
+            let loaded = room.sim().map().started != before;
+            if loaded || known != Some(before) {
+                loading = loading.max(work);
+            } else {
+                most = most.max(work);
+            }
+            known = Some(before);
+            let died = |e: &&GameEvent| matches!(e, GameEvent::Died { .. });
+            deaths += room.last_events().iter().filter(died).count();
+        }
+        let mean = total / ticks(seconds) as u64;
+        println!(
+            "{} {mode:?}: {mean} on average, {most} at most, {loading} at first, {deaths} deaths",
+            map.name
+        );
+        if ours {
+            // They have all the time they want.
+            assert!(most < THINKING * 3 / 4 && mean < THINKING / 10, "{}", map.name);
+            assert!(loading < THINKING * 3 / 2, "{}", map.name);
+        } else {
+            // A few questions more after it has run out.
+            assert!(most < THINKING + THINKING / 10, "{}", map.name);
+            assert!(mean < THINKING / 2, "{}", map.name);
+            assert!(loading < THINKING * 9, "{}", map.name);
+            assert!(deaths > 5, "{}: only {deaths} deaths", map.name);
+        }
+    }
 }

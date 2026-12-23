@@ -68,7 +68,20 @@ impl Room {
     /// Whether a member who is dead will be back, or is alive.
     fn in_play(&self, m: &Member) -> bool {
         let alive = self.sim.blobs().get(&m.entry.id).is_some_and(|b| b.alive());
-        alive || (self.setup.mode == Mode::Stock && !m.waiting && m.lives > 0 && self.respawning())
+        alive
+            || (self.phase == Phase::Playing
+                && self.setup.mode == Mode::Stock
+                && !m.waiting
+                && m.lives > 0
+                && self.respawning())
+    }
+
+    /// Whether a member is alive, or still has a part in the round and only waits to come back.
+    pub(super) fn engaged(&self, m: &Member) -> bool {
+        match self.phase {
+            Phase::Playing if self.endless() => !m.waiting,
+            _ => self.in_play(m),
+        }
     }
 
     pub(super) fn may_respawn(&self, m: &Member) -> bool {
@@ -343,6 +356,7 @@ impl Room {
             })
             .collect();
         let spots = hill_spots(&arenas, HILL_HALF);
+        let work: u64 = arenas.iter().map(Arena::work).sum();
         let best = spots.iter().map(|s| s.1).fold(f32::MIN, f32::max);
         let good: Vec<Vec2> = spots.iter().filter(|s| s.1 > best - 1.0).map(|s| s.0).collect();
         let middle = || {
@@ -351,6 +365,7 @@ impl Room {
         };
         let feet =
             if good.is_empty() { middle() } else { good[self.rng.random_range(0..good.len())] };
+        self.thinking += work;
         // `feet` is where a blob would stand.
         HillZone { pos: feet - vec2(0.0, HILL_HALF.y - 0.6), half: HILL_HALF }
     }

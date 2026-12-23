@@ -28,6 +28,7 @@ standard library there (`crates/core/clippy.toml`), and Rapier is built with
 
 A player who leaves keeps a ghost in the room (`room/ghosts.rs`) for `Timing::rejoin_grace`, with
 score, statistics and cards. The private token from the first welcome turns it back into a player.
+Somebody who goes from playing to watching keeps their claims in the same way.
 
 - **Protocol**: `crates/core/src/protocol/`. One postcard-encoded message per binary frame. The
   rules are at the top of `mod.rs`. Bump `PROTOCOL_VERSION` with any change to those types.
@@ -38,7 +39,8 @@ score, statistics and cards. The private token from the first welcome turns it b
   code in the simulation that honours it. Print the list with
   `cargo run -p tumblefire-core --example catalog > docs/cards.md`.
 - **Maps** are `MapDef` data in `maps/mod.rs`, sent to clients in full.
-- **Bots** turn what they see of the simulation into the same input frames that people send.
+- **Bots** turn what they see of the simulation into the same input frames that people send. What
+  they may think about per tick is limited (`bots::THINKING`), in units of work rather than time.
 - **Godot** holds a single node. The scene is built and drawn in Rust; the only assets are fonts,
   sounds and the icon.
 

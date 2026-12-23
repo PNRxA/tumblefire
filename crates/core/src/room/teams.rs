@@ -161,12 +161,12 @@ impl Room {
         }
         let want = want.min(max).max(solid);
         // Nor should whoever has just won the match.
-        let (phase, over) = (self.phase, self.phase == Phase::RoundEnd && self.over);
+        let (phase, over) = (self.phase, self.phase == Phase::RoundEnd && self.champions.is_some());
         while self.fighters().count() > want
-            && self.remove_one_bot(|m, alive| {
+            && self.remove_one_bot(|m, engaged| {
                 let idle = boundary
                     || phase == Phase::Warmup
-                    || (phase != Phase::MatchEnd && !alive && !over);
+                    || (phase != Phase::MatchEnd && !engaged && !over);
                 !m.entry.placed && idle
             })
         {}
@@ -206,18 +206,18 @@ impl Room {
         }
     }
 
-    /// Removes the most expendable bot among those that `may_go(member, alive)`: one brought by
-    /// `bot_fill` rather than by the host, a dead one, from the largest team, then the one with
-    /// the fewest points, then the newest. Returns whether there was one.
+    /// Removes the most expendable bot among those that `may_go(member, engaged)` (see
+    /// [`Room::engaged`]): one brought by `bot_fill` rather than by the host, one that is out of
+    /// the round, from the largest team, then the one with the fewest points, then the newest.
+    /// Returns whether there was one.
     pub(super) fn remove_one_bot(&mut self, may_go: impl Fn(&Member, bool) -> bool) -> bool {
-        let alive = |id| self.sim.blobs().get(&id).is_some_and(|b| b.alive());
         let key = |m: &Member| {
             let r = &m.entry;
             let mates = r.team.map_or(0, |t| self.team_size(t));
-            (r.placed, alive(r.id), Reverse(mates), r.score, Reverse(r.id))
+            (r.placed, self.engaged(m), Reverse(mates), r.score, Reverse(r.id))
         };
         let bots = self.members.values().filter(|m| m.bot.is_some());
-        let least = bots.filter(|m| may_go(m, alive(m.entry.id))).min_by_key(|m| key(m));
+        let least = bots.filter(|m| may_go(m, self.engaged(m))).min_by_key(|m| key(m));
         let Some(id) = least.map(|m| m.entry.id) else { return false };
         self.drop_bot(id);
         true

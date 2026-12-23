@@ -154,6 +154,30 @@ fn a_winner_who_leaves_has_still_won() {
     assert_eq!(g.entry(b).score, 0);
 }
 
+/// Passing the time until the other one is back is not part of the match.
+#[test]
+fn a_held_match_does_not_count_accidents() {
+    let mut g = Game::new(config(0), 2);
+    let (a, b) = (g.ids[0], g.ids[1]);
+    let mine = token(&g, b);
+    g.finish_round(Some(b));
+    g.until(Phase::CardPick);
+    let before = (g.entry(a).kills, g.entry(a).deaths);
+    g.room.leave(b);
+    g.tick();
+    assert_eq!(g.phase(), Phase::Warmup);
+    for _ in 0..3 {
+        g.room.eliminate(a);
+        g.run(2.5);
+        assert!(g.state(a).alive());
+    }
+    rejoin(&mut g, mine);
+    g.room.eliminate(b);
+    g.until(Phase::Countdown);
+    assert_eq!((g.entry(a).kills, g.entry(a).deaths), before);
+    assert_eq!((g.entry(b).score, g.entry(b).deaths), (1, 0));
+}
+
 #[test]
 fn leaving_alive_counts_as_out() {
     let (mut g, b) = second_round(config(0));

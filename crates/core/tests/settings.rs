@@ -106,13 +106,14 @@ fn changes_in_every_phase() {
             // A match about to start simply starts again.
             let now = matches!(phase, Phase::Warmup | Phase::Countdown);
             assert_eq!(g.room.setup().lives, if now { 5 } else { before.lives });
+            let won = phase == Phase::RoundEnd && g.room.roster().any(|r| r.score > 0);
             // This does not.
             set(&mut g, |s| (s.mode, s.teams) = (mode, teams)).unwrap();
             g.tick();
             let expected = if now { Phase::Warmup } else { Phase::MatchEnd };
             assert_eq!(g.phase(), expected, "{phase:?}");
             let cut = |e: &GameEvent| matches!(e, GameEvent::MatchEnded { cut_short: true, .. });
-            let interrupted = !now && phase != Phase::MatchEnd;
+            let interrupted = !now && phase != Phase::MatchEnd && !won;
             assert_eq!(g.seen(g.ids[0], cut), interrupted as usize);
             g.until(Phase::Countdown);
             let setup = g.room.setup().clone();
@@ -197,6 +198,27 @@ fn rounds_begin_in_order() {
         |e: &GameEvent| matches!(e, GameEvent::Spawned { kind: SpawnKind::RoundStart, .. });
     let spawn = log.iter().position(spawned).unwrap();
     assert!(phase < map && map + 1 == setup && setup < cards && cards < spawn);
+}
+
+/// Changing the mode while the last round is being celebrated does not undo the victory.
+#[test]
+fn a_match_that_is_won_is_not_cut_short() {
+    for won in [true, false] {
+        let goal = if won { 1 } else { 2 };
+        let mut g = Game::new(RoomConfig { points_to_win: goal, ..config(0) }, 3);
+        let b = g.ids[1];
+        g.finish_round(Some(b));
+        set(&mut g, |s| s.mode = Mode::Stock).unwrap();
+        g.tick();
+        assert_eq!(g.phase(), Phase::MatchEnd);
+        let end = g.log[&b].iter().find_map(|e| match e {
+            GameEvent::MatchEnded { standings, cut_short, .. } => {
+                Some((standings[0].id, standings[0].score, *cut_short))
+            }
+            _ => None,
+        });
+        assert_eq!(end, Some((b, 1, !won)));
+    }
 }
 
 #[test]
@@ -414,6 +436,27 @@ fn bad_maps_are_explained() {
         assert_eq!(set(&mut g, |s| s.custom_maps = vec![map]).unwrap_err(), *why);
     }
     assert!(g.room.settings().custom_maps.is_empty());
+}
+
+/// They turn the same way at every corner, but the physics fills the gaps between the tips.
+#[test]
+fn stars_are_refused() {
+    use tumblefire_core::math::Vec2;
+    // {5/2}, {7/2}, {7/3}, {8/3}, {12/5}: every so many corners of a regular polygon.
+    for (n, step) in [(5, 1), (12, 1), (5, 2), (7, 2), (7, 3), (8, 3), (12, 5)] {
+        for mirrored in [1.0, -1.0] {
+            let corner = |i: usize| {
+                let a = (i * step % n) as f32 * std::f32::consts::TAU / n as f32;
+                Vec2::from_angle(a * mirrored + 0.3) * 2.0
+            };
+            let mut map = arena();
+            let shape = Shape::Poly { points: (0..n).map(corner).collect() };
+            map.statics.push(StaticDef { shape, ..StaticDef::block(0.0, 0.0, 1.0, 1.0) });
+            let why = maps::validate(&map).map_err(|e| e.to_string());
+            let star = Err("platform 2: the outline crosses itself".to_string());
+            assert_eq!(why, if step == 1 { Ok(()) } else { star }, "{n}/{step}");
+        }
+    }
 }
 
 /// Whatever arrives, the answer is a verdict and not a crash.

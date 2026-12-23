@@ -163,6 +163,9 @@ impl Body {
 
         // Small enough steps not to skip through a thin platform.
         let parts = (self.vel.length() * STEP / 0.35).ceil().clamp(1.0, 5.0);
+        let def = &arena.map.def;
+        let machines = def.bounce_pads.len() + 2 * def.portals.len();
+        arena.charge(8 + (parts as usize * machines + def.cannons.len()) as u64);
         for _ in 0..parts as u32 {
             let dt = STEP / parts;
             self.pos += self.vel * dt;
@@ -191,8 +194,16 @@ impl Body {
             (self.pos, self.vel) = (pos, vel);
             self.grounded |= grounded;
             self.wall = wall.or(self.wall);
-            for (portal, end) in arena.map.def.portals.iter().flat_map(|p| [(p, 0), (p, 1)]) {
+            // Finding out about the frame of a machine takes a while, so not without need.
+            let close = |pos: Vec2, at: Vec2, half: Vec2| {
+                let (d, reach) = (pos - at, half + vec2(radius, radius) * 1.01);
+                d.dot(d) <= reach.dot(reach)
+            };
+            for (portal, end) in def.portals.iter().flat_map(|p| [(p, 0), (p, 1)]) {
                 let (here, there) = (portal.ends[end], portal.ends[1 - end]);
+                if !close(self.pos, here.pos, vec2(0.1, portal.half)) {
+                    continue;
+                }
                 let d = (self.pos - here.pos).rotated(-here.facing);
                 let inwards = self.vel.dot(Vec2::from_angle(here.facing)) < 0.0;
                 if inwards && d.x.abs() < radius + 0.1 && d.y.abs() < portal.half {
@@ -202,7 +213,10 @@ impl Body {
                     self.pos = there.pos + out * (radius + 0.15);
                 }
             }
-            for pad in &arena.map.def.bounce_pads {
+            for pad in &def.bounce_pads {
+                if !close(self.pos, pad.pos, pad.half) {
+                    continue;
+                }
                 let d = (self.pos - pad.pos).rotated(-pad.rot);
                 let near = d.x.abs() < pad.half.x + radius && d.y.abs() < pad.half.y + radius;
                 let power = pad.launch.length();
@@ -213,11 +227,14 @@ impl Body {
             }
         }
         let now = arena.map.time_at(arena.tick as f64) + t;
-        for cannon in &arena.map.def.cannons {
+        for cannon in &def.cannons {
+            if self.pos.distance(cannon.pos) >= CannonDef::REACH {
+                continue;
+            }
             let left = (1.0 - cannon.charge_at(now)) * cannon.period;
             let out = Vec2::from_angle(cannon.facing_at(now + left));
             let leaving = self.vel.length() > cannon.power * 0.6;
-            if self.pos.distance(cannon.pos) < CannonDef::REACH && !leaving {
+            if !leaving {
                 // As if there were no wait.
                 (self.pos, self.vel) = (cannon.pos + out * CannonDef::REACH, out * cannon.power);
                 self.grounded = false;
@@ -245,7 +262,7 @@ pub struct Outcome {
 }
 
 /// Plays out a plan. `age` is how long ago it was started; `dodge` (0..=1) is how much bullets
-/// matter.
+/// matter. Gives up when the arena's work is [`spent`](Arena::spent).
 pub fn play_out(
     arena: &Arena,
     mut body: Body,
@@ -257,7 +274,7 @@ pub fn play_out(
     let (mut cost, mut t) = (0.0, 0.0);
     let mut hit = 0u32;
     let (mut lockout, mut doomed) = (0.0, false);
-    while t < HORIZON {
+    while t < HORIZON && !arena.spent() {
         let jump = lockout <= 0.0 && plan.jumps(age + t, STEP, &body);
         lockout = if jump { 0.15 } else { lockout - STEP };
         body.step(arena, t, plan.axis_at(age + t), jump, plan.down && age + t < 0.3);

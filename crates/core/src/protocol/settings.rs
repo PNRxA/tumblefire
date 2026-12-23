@@ -249,7 +249,7 @@ pub enum VoteResult {
     Failed,
     /// Nobody could be bothered.
     TimedOut,
-    /// The target left by themselves.
+    /// The target left by themselves, and did not come back in time.
     TargetLeft,
     /// There are too few people left for a vote.
     Cancelled,

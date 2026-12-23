@@ -157,10 +157,12 @@ impl Social {
     }
     /// Returns what to tell everybody.
     pub fn vote_ended(&mut self, target: Who, result: VoteResult) -> String {
+        let mut name = target.name;
         if let Some(v) = self.vote.as_mut().filter(|v| v.target.id == target.id) {
             v.verdict = Some((result, 0.0));
+            // They may have left in the meantime, so that nobody knows them any more.
+            name = v.target.name.clone();
         }
-        let name = target.name;
         match result {
             VoteResult::Passed => format!("{name} has been voted out"),
             VoteResult::Failed => format!("{name} may stay"),

@@ -30,15 +30,15 @@ mod teams;
 pub use config::{BotSpec, RoomConfig, Timing};
 pub use settings::map_problem;
 
-use crate::bots::{BOT_NAMES, Bot};
+use crate::bots::{BOT_NAMES, Bot, Grid};
 use crate::cards::CardId;
 use crate::math::vec2;
 use crate::protocol::*;
 use crate::sim::Sim;
 use crate::stats::Stats;
 use crate::{DT, MAX_PLAYERS, SNAPSHOT_RATE, TICK_RATE, TICKS_PER_SNAPSHOT, Vec2, ticks};
-use flow::Offer;
-use ghosts::Ghost;
+use flow::{Champions, Offer};
+use ghosts::{Ghost, Pause};
 use inputs::InputQueue;
 use modes::Progress;
 use rand::seq::SliceRandom;
@@ -47,6 +47,7 @@ use settings::MapKey;
 use social::Vote;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 const EMOTE_COOLDOWN_TICKS: u32 = ticks(0.5);
 /// Messages kept for a member whose transport does not collect them. Beyond this they are
@@ -103,6 +104,8 @@ struct Member {
     damage: u32,
     /// Has not been in the arena since joining.
     waiting: bool,
+    /// While they are watching, if they have played in this match.
+    pause: Option<Pause>,
     offer: Option<Offer>,
     /// Catch-up cards still to be picked, including one being offered.
     owed: u8,
@@ -131,6 +134,9 @@ impl Member {
         self.offer = None;
         self.owed = 0;
         self.more_picks = 0;
+        if let Some(pause) = &mut self.pause {
+            pause.forgo_cards();
+        }
     }
 }
 
@@ -164,8 +170,8 @@ pub struct Room {
     settling: Option<Tick>,
     /// Outcome of the last round of this match.
     last_round: Option<Option<Side>>,
-    /// Somebody has won the match, whether they are still here or not.
-    over: bool,
+    /// Whoever has won the match, once somebody has, whether they are still here or not.
+    champions: Option<Champions>,
     /// The match is on hold: one is alone, but somebody may come back.
     held: bool,
     /// The round in which somebody new has already taken the place of somebody who left.
@@ -186,6 +192,11 @@ pub struct Room {
     removed: Vec<(PlayerId, String)>,
     /// The bots of the config are placed when the first human comes.
     lineup_due: bool,
+
+    /// What the bots know about the map.
+    grid: Option<Arc<Grid>>,
+    /// See [`Room::thinking`].
+    thinking: u64,
 
     /// Events of the current tick, not yet put into outboxes.
     pending: Vec<GameEvent>,
@@ -216,7 +227,7 @@ impl Room {
             sudden_death: None,
             settling: None,
             last_round: None,
-            over: false,
+            champions: None,
             held: false,
             stand_in: None,
             cut_short: false,
@@ -231,6 +242,8 @@ impl Room {
             standings: vec![],
             map_bag: vec![],
             last_map: None,
+            grid: None,
+            thinking: 0,
             pending: vec![],
             recent: vec![],
             rng: StdRng::seed_from_u64(config.seed ^ 0x5eed),
@@ -293,6 +306,10 @@ impl Room {
     }
     pub fn bot_level(&self, id: PlayerId) -> Option<BotLevel> {
         self.members.get(&id)?.bot.as_ref().map(|b| b.level())
+    }
+    /// How much work the bots were during the last tick, see [`crate::bots::Arena::work`].
+    pub fn thinking(&self) -> u64 {
+        self.thinking
     }
     /// Whether a snapshot should be sent after the current tick.
     pub fn snapshot_due(&self) -> bool {
@@ -514,6 +531,7 @@ impl Room {
             wants: None,
             damage: 0,
             waiting: true,
+            pause: None,
             offer: None,
             owed: 0,
             more_picks: 0,
