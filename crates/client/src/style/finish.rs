@@ -430,6 +430,10 @@ impl Finish {
         let item = self.tape.get_canvas_item();
         rs.canvas_item_clear(item);
         let size = self.tape.get_size();
+        // The engine takes the parts to copy for pixels of the picture, which is as large as the
+        // window (without black borders), while everything else here is in units of 1920x1080.
+        let scale =
+            self.tape.get_viewport().map_or(Transform2D::IDENTITY, |v| v.get_stretch_transform());
         let mut copies = self.copies.iter();
         self.slipped.clear();
         for (y, h, far) in strips(damage, self.take).filter(|s| !is_kept(keep, s.0, s.1)) {
@@ -437,7 +441,7 @@ impl Finish {
             let r = Rect2::new(Vector2::new(0.0, y * size.y), Vector2::new(size.x, h * size.y));
             if let Some(&copy) = copies.next() {
                 // A little more, as reading it blends neighbouring pixels.
-                rs.canvas_item_set_copy_to_backbuffer(copy, true, r.grow(2.0));
+                rs.canvas_item_set_copy_to_backbuffer(copy, true, scale * r.grow(2.0));
             }
             // Red: how far to the side. Green: how badly the colours have come apart.
             rs.canvas_item_add_rect(item, r, Color::from_rgb(far * 0.5 + 0.5, damage, 0.0));
