@@ -9,9 +9,9 @@ use super::pages::{PageNode, page, window, window_with};
 use super::{Action, Ctx, Page, Shared};
 use crate::app::{Remedy, Via};
 use crate::net::online::{CODE_LEN, Line, Role, Route, Status, code, tidy};
-use godot::classes::{Button, Control, DisplayServer, LineEdit};
+use godot::classes::{Button, Control, DisplayServer, InputEvent, LineEdit};
 use godot::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tumblefire_core::protocol::{ClientMsg, PlayerId, PlayerLook, RosterEntry};
 
@@ -35,7 +35,8 @@ pub fn privacy(s: &Shared, hosts: bool) -> &'static str {
 }
 
 /// What nobody can rule out, whatever is switched on.
-pub const TRUST: &str = "Whoever runs the Lilypad server could read or change the game.";
+pub const TRUST: &str = "Whoever runs the Lilypad server sees everybody's IP address, and \
+                         could read or change the game.";
 
 /// `direct, 23 ms`
 pub fn line_text(line: Line) -> String {
@@ -109,6 +110,105 @@ pub fn relay_switch(ctx: &Ctx, parent: &Gd<Control>, r: Rect2) -> Gd<Button> {
 
 /// Everything a code can consist of: for those who hold a gamepad.
 const KEYS: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Where the dash goes.
+const HALF: usize = CODE_LEN / 2;
+
+/// How many letters and digits.
+fn sound(text: &str) -> usize {
+    text.chars().filter(char::is_ascii_alphanumeric).count()
+}
+
+/// What a field for the code of a friend makes of a text from elsewhere: a code, or a part of one.
+/// `None` if that is a longer text without any.
+pub fn read(text: &str) -> Option<String> {
+    match sound(text) {
+        0 => None,
+        1..=CODE_LEN => Some(tidy(text)),
+        _ => find_code(text),
+    }
+}
+
+/// Somebody has changed the text in the field from `before` to `now`, by typing, deleting or
+/// pasting, and the caret is at `caret` in that. How it is to look, and where the caret goes.
+/// `None` if there is no code in what they have pasted.
+fn retyped(before: &str, now: &str, caret: usize) -> Option<(String, usize)> {
+    let end = |text: String| (text.len(), text);
+    let left: String = now.chars().take(caret).collect();
+    // What came in, if nothing was replaced by it.
+    let more = now.chars().count().saturating_sub(before.chars().count());
+    let from = left.chars().count().saturating_sub(more);
+    let new: String = left.chars().skip(from).collect();
+    let rest: String = left.chars().take(from).chain(now.chars().skip(caret)).collect();
+    let added = more > 0 && rest == before;
+    let (at, text) = if added && sound(&new) >= CODE_LEN {
+        end(read(&new)?)
+    } else if added && sound(now) > CODE_LEN {
+        // Nothing falls off the end because of another letter in the middle.
+        (from, before.into())
+    } else if sound(now) > CODE_LEN {
+        end(read(now)?)
+    } else {
+        let (text, n) = (tidy(now), sound(&left));
+        // Next to the dash, it stays on the side where it was.
+        let behind = n > HALF || n == HALF && left.ends_with('-');
+        (n + (behind && text.len() > HALF) as usize, text)
+    };
+    Some((text, at))
+}
+
+/// The same after a press on DELETE, which is for whoever has no key for it.
+fn shortened(text: &str, caret: usize) -> (String, usize) {
+    // Of what is behind the caret at the very beginning, the last.
+    let caret = if caret == 0 { text.len() } else { caret };
+    let (left, right) = text.split_at(caret.min(text.len()));
+    let mut left = left.trim_end_matches('-').to_string();
+    left.pop();
+    let at = left.len();
+    retyped(text, &format!("{left}{right}"), at).expect("nothing was pasted")
+}
+
+/// The code of a friend somewhere in a text, such as a message that was copied as a whole. Some
+/// words look like codes as well, so the one that looks most like it was given out by the game is
+/// taken.
+pub fn find_code(text: &str) -> Option<String> {
+    // Letters and digits without anything else in between, and where they are.
+    let mut words: Vec<(usize, usize)> = vec![];
+    for (i, _) in text.char_indices().filter(|(_, c)| c.is_ascii_alphanumeric()) {
+        match words.last_mut().filter(|w| w.1 == i) {
+            Some(word) => word.1 = i + 1,
+            None => words.push((i, i + 1)),
+        }
+    }
+    let digits = |part: &str| part.contains(|c: char| c.is_ascii_digit());
+    let small = |part: &str| part.contains(|c: char| c.is_ascii_lowercase());
+    let mut best: Option<(u8, String)> = None;
+    let mut consider = |rank: u8, part: &str| {
+        if let Some(code) = code(part)
+            && best.as_ref().is_none_or(|b| b.0 < rank)
+        {
+            best = Some((rank, code));
+        }
+    };
+    // Nearly all codes have digits, and nearly no words.
+    for &(from, to) in &words {
+        if digits(&text[from..to]) {
+            consider(3, &text[from..to]);
+        }
+    }
+    for pair in words.windows(2).filter(|w| w.iter().all(|w| w.1 - w.0 == HALF)) {
+        let (part, between) = (&text[pair[0].0..pair[1].1], text[pair[0].1..pair[1].0].trim());
+        let both = pair.iter().all(|w| digits(&text[w.0..w.1]));
+        match between {
+            "-" | "\u{2010}" | "\u{2011}" | "\u{2013}" if digits(part) => consider(5, part),
+            "-" | "\u{2010}" | "\u{2011}" | "\u{2013}" => {
+                consider(if small(part) { 1 } else { 4 }, part)
+            }
+            "" if digits(part) => consider(if both { 2 } else { 1 }, part),
+            _ => {}
+        }
+    }
+    best.map(|b| b.1)
+}
 
 /// Where somebody types the code of a friend.
 pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
@@ -128,30 +228,68 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     );
     let mid = W / 2.0;
     let c = ctx.clone();
+    // There was no code in what they have just pasted.
+    let astray = Rc::new(Cell::new(false));
+    let (lost, complaint) = (astray.clone(), astray.clone());
     sketch(ctx, &root, rect(mid, 286.0, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
-        let bad = wrong(&s);
+        let bad = wrong(&s) || lost.get();
         pen.at(V2::ZERO, -0.01, V2::ONE, |pen| {
             pen.poster(v2(860.0, 252.0), rgb(if bad { BAD_ON_PAPER } else { BLUE }));
         });
-        if bad {
+        if lost.get() {
+            let hint = "There is no code in what you have copied";
+            pen.text(hint, v2(0.0, -78.0), body(30.0, rgb(BAD_ON_PAPER)));
+        } else if bad {
             pen.paragraph(&s.reason, v2(0.0, -80.0), 780.0, body(26.0, rgb(BAD_ON_PAPER)));
         } else {
             let hint = "Type the code that your friend sees on their screen";
             pen.text(hint, v2(0.0, -78.0), body(30.0, rgb(INK)));
         }
     });
-    let mut field = line_edit(&root, rect(mid - 290.0, 246.0, 580.0, 124.0), "", 40, 82);
+    // Long enough for a whole message.
+    let mut field = line_edit(&root, rect(mid - 290.0, 246.0, 580.0, 124.0), "", 4000, 82);
     field.set_placeholder("7K3M-QX9D");
+    // What is in there, and whether that is a code from before, which a letter replaces.
+    let shown = Rc::new(RefCell::new(String::new()));
+    let old = Rc::new(Cell::new(false));
     let (mut me, c) = (field.clone(), ctx.clone());
-    let typed = move |text: &str| {
-        let text = tidy(text);
-        me.set_text(&text);
-        me.set_caret_column(text.len() as i32);
+    let (now, stale) = (shown.clone(), old.clone());
+    let show = move |new: Option<(String, usize)>| {
+        astray.set(new.is_none());
+        let (text, caret) = new.unwrap_or_else(|| {
+            let text = now.borrow().clone();
+            let end = text.len();
+            (text, end)
+        });
+        if me.get_text().to_string() != text {
+            me.set_text(&text);
+        }
+        me.set_caret_column(caret as i32);
+        stale.set(false);
+        *now.borrow_mut() = text.clone();
         c.shared.borrow_mut().typed = text;
     };
-    let mut type_in = typed.clone();
-    field.signals().text_changed().connect(move |text: GString| type_in(&text.to_string()));
+    let (mut set, me, before) = (show.clone(), field.clone(), shown.clone());
+    field.signals().text_changed().connect(move |text: GString| {
+        let before = before.borrow().clone();
+        set(retyped(&before, &text.to_string(), me.get_caret_column() as usize));
+    });
+    let mut me = field.clone();
+    field.signals().gui_input().connect(move |event: Gd<InputEvent>| {
+        // The dash comes back whenever it is deleted, so it must not be in the way.
+        let pressed = |action: &str| event.is_action_pressed_ex(action).allow_echo(true).done();
+        let (at, text) = (me.get_caret_column(), me.get_text().to_string());
+        let dash = HALF as i32;
+        if me.has_selection() || text.as_bytes().get(HALF) != Some(&b'-') {
+            return;
+        }
+        if at == dash + 1 && pressed("ui_text_backspace") {
+            me.set_caret_column(dash);
+        } else if at == dash && pressed("ui_text_delete") {
+            me.set_caret_column(dash + 1);
+        }
+    });
 
     // Keys, for whoever has none, and one for what a friend has sent.
     let (w, h, gap) = (90.0, 62.0, 8.0);
@@ -173,27 +311,34 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     for i in 0..KEYS.len() {
         let letter = &KEYS[i..=i];
-        let (mut set, text) = (typed.clone(), field.clone());
-        let press = move || set(&format!("{}{letter}", text.get_text()));
+        let (mut set, me, before, old) = (show.clone(), field.clone(), shown.clone(), old.clone());
+        let press = move || {
+            let before = if old.get() { String::new() } else { before.borrow().clone() };
+            let (left, right) = before.split_at(before.len().min(me.get_caret_column() as usize));
+            let caret = left.len() + 1;
+            set(retyped(&before, &format!("{left}{letter}{right}"), caret));
+        };
         key(Rect2::new(at(i), v2(w, h)), letter, Box::new(press));
     }
     let side = at(0).x + 8.0 * (w + gap);
     let tall = 2.0 * h + gap;
-    let (mut set, text) = (typed.clone(), field.clone());
+    let (mut set, me, before) = (show.clone(), field.clone(), shown.clone());
     key(
         rect(side, at(0).y, 150.0, tall),
         "DELETE",
         Box::new(move || {
-            let mut text = text.get_text().to_string().replace('-', "");
-            text.pop();
-            set(&text);
+            let before = before.borrow().clone();
+            set(Some(shortened(&before, me.get_caret_column() as usize)));
         }),
     );
-    let mut set = typed;
+    let mut set = show;
     key(
         rect(side, at(16).y, 150.0, tall),
         "PASTE",
-        Box::new(move || set(&DisplayServer::singleton().clipboard_get().to_string())),
+        Box::new(move || {
+            let code = read(&DisplayServer::singleton().clipboard_get().to_string());
+            set(code.map(|code| (code.clone(), code.len())));
+        }),
     );
 
     let c = ctx.clone();
@@ -204,8 +349,11 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 620.0);
         }
         let style = body(26.0, rgb(PAPER)).left();
-        pen.text_fit(privacy(&s, false), v2(4.0, -13.0), 620.0, style);
-        pen.text_fit(TRUST, v2(4.0, 19.0), 620.0, body(23.0, rgb(PAPER_EDGE)).left());
+        pen.text_fit(privacy(&s, false), v2(4.0, -17.0), 620.0, style);
+        let quiet = body(22.0, rgb(PAPER_EDGE)).left();
+        for (line, y) in pen.wrap(TRUST, 620.0, quiet).iter().zip([11.0, 34.0]) {
+            pen.text(line, v2(4.0, y), quiet);
+        }
     });
     relay_switch(ctx, &root, rect(side + 23.0, 722.0, 104.0, 44.0));
 
@@ -250,6 +398,9 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             _ => &s.typed,
         };
         last.set_text(text);
+        old.set(code(text).is_some());
+        complaint.set(false);
+        *shown.borrow_mut() = text.clone();
         continue_typing(&mut last);
     });
     node
@@ -366,7 +517,7 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
     let c = ctx.clone();
     let r = rect(x, 854.0, w, 84.0);
-    button(ctx, &root, r, "PLAY", ORANGE, move || c.act(Action::Back));
+    button(ctx, &root, r, "PLAY", ORANGE, move || c.act(Action::Resume));
 
     // Who has come
     let list = rect(1030.0, 164.0, 610.0, 774.0);
@@ -468,13 +619,26 @@ fn bill(pen: &mut Pen, s: &Shared, size: V2) {
                 pen.text_fit("WAITING FOR A NEW CODE", v2(0.0, -92.0), room, display(48.0, ink));
             }
             pen.paragraph(why, v2(0.0, 0.0), room, words);
-            let hint = "Trying again... Friends who are here can play on.";
-            pen.paragraph(hint, v2(0.0, 100.0), room, words);
+            pen.paragraph(meanwhile(&v.guests), v2(0.0, 100.0), room, words);
         }
         Status::Failed(why) => {
             pen.text("NOT ONLINE", v2(0.0, -96.0), display(66.0, rgb(BAD_ON_PAPER)));
             pen.paragraph(why, v2(0.0, 4.0), room, words);
             pen.text("The game goes on without new guests.", v2(0.0, 108.0), words);
+        }
+    }
+}
+
+/// What becomes of the guests while the lilypad server cannot be reached. That need not be the
+/// trouble, and those who are relayed play on if it is not.
+fn meanwhile(guests: &[Line]) -> &'static str {
+    let relayed = guests.iter().filter(|g| g.route == Route::Relayed).count();
+    match (guests.len(), relayed) {
+        (0, _) => "Trying again...",
+        (_, 0) => "Trying again... Friends who are here can play on.",
+        (n, r) if n == r => "Trying again... Friends are relayed, and may drop out.",
+        _ => {
+            "Trying again... Friends with a direct connection can play on. Relayed ones may drop out."
         }
     }
 }
@@ -578,7 +742,7 @@ pub fn ending(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
     let c = ctx.clone();
     let r = rect(560.0, 620.0, 390.0, 90.0);
-    let stay = button(ctx, &root, r, "KEEP PLAYING", ORANGE, move || c.act(Action::Back));
+    let stay = button(ctx, &root, r, "KEEP PLAYING", ORANGE, move || c.act(Action::Resume));
     let c = ctx.clone();
     let r = rect(980.0, 620.0, 380.0, 90.0);
     button(ctx, &root, r, "END IT", RED, move || c.act(Action::LeaveAnyway));
@@ -665,5 +829,88 @@ mod tests {
             s.settings.relay_only = true;
             assert!(privacy(&s, hosts).contains("cannot see your IP address"));
         }
+    }
+
+    /// Types and deletes in a field, as Godot would: `|` is the caret.
+    fn edit(field: &str, now: &str) -> String {
+        let caret = now.find('|').unwrap();
+        let (text, at) = retyped(field, &now.replace('|', ""), caret).unwrap();
+        format!("{}|{}", &text[..at], &text[at..])
+    }
+
+    #[test]
+    fn a_code_can_be_corrected_in_the_middle() {
+        // The M is deleted, and then a z is typed.
+        assert_eq!(edit("7K3M-QX9D", "7K3|-QX9D"), "7K3|Q-X9D");
+        assert_eq!(edit("7K3Q-X9D", "7K3z|Q-X9D"), "7K3Z|-QX9D");
+        assert_eq!(edit("7K3M-QX9D", "7K3M-X|9D"), "7K3M-X|9D");
+        assert_eq!(edit("7K3M-X9D", "7K3M-Xa|9D"), "7K3M-XA|9D");
+        // At the beginning and at the end.
+        assert_eq!(edit("7K3M-QX9D", "|K3M-QX9D"), "|K3MQ-X9D");
+        assert_eq!(edit("7K3M", "7K3Mq|"), "7K3M-Q|");
+        assert_eq!(edit("7K3", "7K3M|"), "7K3M|");
+        // It stays where it is at the dash.
+        assert_eq!(edit("7K3M-QX9D", "7K3M-|X9D"), "7K3M-|X9D");
+        assert_eq!(edit("7K3M-QX9D", "7K3M|QX9D"), "7K3M|-QX9D");
+        // One letter too many: the others are not pushed out.
+        assert_eq!(edit("7K3M-QX9D", "7K3Mz|-QX9D"), "7K3M|-QX9D");
+        assert_eq!(edit("7K3M-QX9D", "7K3M-QX9Dz|"), "7K3M-QX9D|");
+    }
+
+    #[test]
+    fn the_keys_on_the_screen_delete_letters() {
+        let steps = ["7K3M-QX9", "7K3M-QX", "7K3M-Q", "7K3M", "7K3", "7K", "7", "", ""];
+        let mut field = ("7K3M-QX9D".to_string(), 9);
+        for text in steps {
+            field = shortened(&field.0, field.1);
+            assert_eq!(field, (text.into(), text.len()));
+        }
+        assert_eq!(shortened("7K3M-QX9D", 5), ("7K3Q-X9D".into(), 3));
+        assert_eq!(shortened("7K3M", 0), ("7K3".into(), 3));
+    }
+
+    #[test]
+    fn a_code_is_found_in_a_message() {
+        for message in [
+            "Join me: 7K3M-QX9D",
+            "Want to play? The code is 7k3m-qx9d, see you there",
+            "7K3M-QX9D is the code. Hurry up!",
+            "part-time players welcome, tomorrow at 8: *7K3M-QX9D*",
+            "Tumblefire, 2026-12-23\n7K3M\u{2011}QX9D",
+            "Kommst du rüber? Code:7K3M\u{2013}QX9D",
+            "tomorrow evening: 7k3mqx9d",
+            "come on over 7k3m qx9d",
+        ] {
+            assert_eq!(read(message).as_deref(), Some("7K3M-QX9D"), "{message}");
+            // The same with Ctrl+V, into an empty field, instead of what is there, or behind it.
+            let end = message.chars().count();
+            let done = Some(("7K3M-QX9D".to_string(), 9));
+            assert_eq!(retyped("", message, end), done, "{message}");
+            assert_eq!(retyped("AAAA-BBBB", message, end), done, "{message}");
+            assert_eq!(retyped("AAAA", &format!("AAAA{message}"), end + 4), done, "{message}");
+        }
+        assert_eq!(read("Join: BCDF-GHJK, part-time").as_deref(), Some("BCDF-GHJK"));
+        assert_eq!(read("the code is bcdf-ghjk").as_deref(), Some("BCDF-GHJK"));
+        // By itself, however it is written, or only a part.
+        assert_eq!(read(" 7 k 3 m q x 9 d ").as_deref(), Some("7K3M-QX9D"));
+        assert_eq!(read("tomorrow").as_deref(), Some("TOMO-RROW"));
+        assert_eq!(read("7k3").as_deref(), Some("7K3"));
+        // Better none than a wrong one.
+        for message in ["", "...", "Shall we play something tomorrow?", "https://example.com/abc"] {
+            assert_eq!(read(message), None, "{message}");
+        }
+    }
+
+    #[test]
+    fn relayed_friends_are_not_told_that_they_can_stay() {
+        let line = |route| Line { route, ping: 20 };
+        let (direct, relayed) = (line(Route::Direct), line(Route::Relayed));
+        assert!(meanwhile(&[direct, direct]).contains("who are here can play on"));
+        for guests in [&[relayed][..], &[direct, relayed]] {
+            assert!(!meanwhile(guests).contains("who are here"));
+            assert!(meanwhile(guests).contains("may drop out"));
+        }
+        assert!(!meanwhile(&[relayed]).contains("play on"));
+        assert!(!meanwhile(&[]).contains("Friends"));
     }
 }

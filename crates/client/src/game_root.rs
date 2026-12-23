@@ -894,8 +894,8 @@ impl GameRoot {
                 News::Closed(reason) => {
                     godot_print!("P{} disconnected: {reason}", slot + 1);
                     if self.session.as_ref().is_some_and(|s| s.is_in()) {
-                        let why = self.errors.remove(&slot).map(|e| e.0);
-                        self.couch.dropped(slot, why);
+                        let why = self.errors.remove(&slot);
+                        self.couch.dropped(slot, why.as_ref().map(|(code, why)| (*code, &**why)));
                         self.update_locals();
                     } else {
                         return self.disconnected(&reason);
@@ -1098,7 +1098,7 @@ impl GameRoot {
         for slot in self.couch.waiting() {
             let net = self.backend(slot, &target);
             let (Some(session), Some(net)) = (&mut self.session, net) else {
-                let full = self.flow.offline().then_some(ErrorCode::RoomFull);
+                let full = self.flow.offline().then_some((ErrorCode::RoomFull, ""));
                 self.couch.dropped(slot, full);
                 continue;
             };
@@ -1266,6 +1266,7 @@ impl GameRoot {
             Action::Back => {
                 self.ui().back();
             }
+            Action::Resume => self.ui().resume(),
             Action::Retry => {
                 if let Some(target) = self.flow.retry() {
                     self.connect(target);

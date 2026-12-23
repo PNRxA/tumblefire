@@ -402,6 +402,35 @@ fn look_of(s: &Shared) -> PlayerLook {
 }
 // ---------------------------------------------------------------- join
 
+/// What somebody has put into the field for the code of a room.
+#[derive(Debug, PartialEq)]
+enum Typed {
+    /// A room's, or a part of one.
+    Room(String),
+    /// A friend's, which is longer.
+    Friend(String),
+}
+
+fn sort_out(text: &str) -> Typed {
+    let letters = text.chars().filter(char::is_ascii_alphanumeric).count();
+    if letters <= ROOM_CODE_LEN {
+        return Typed::Room(normalize_code(text));
+    }
+    if let Some(code) = online::find_code(text) {
+        return Typed::Friend(code);
+    }
+    // In a message; they have no vowels, unlike words.
+    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let room = |w: &&str| {
+        let vowel = |c: char| "AEIOUY".contains(c.to_ascii_uppercase());
+        w.len() == ROOM_CODE_LEN && w.chars().all(|c| c.is_ascii_alphabetic() && !vowel(c))
+    };
+    if let Some(code) = words.find(room) {
+        return Typed::Room(normalize_code(code));
+    }
+    online::read(text).map_or(Typed::Room(String::new()), Typed::Friend)
+}
+
 fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(560.0, 270.0, 800.0, 520.0);
@@ -426,20 +455,28 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.text(hint, v2(0.0, 6.0), body(30.0, rgb(INK)));
         }
     });
-    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", 40, 82);
+    // Long enough for a whole message.
+    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", 4000, 82);
     let (mut me, c, lost) = (code.clone(), ctx.clone(), astray.clone());
     code.signals().text_changed().connect(move |text: GString| {
         let text = text.to_string();
-        // That is longer.
-        let friends = text.chars().filter(char::is_ascii_alphanumeric).count() > ROOM_CODE_LEN;
-        lost.set(friends);
-        if friends && c.shared.borrow().online.available {
-            return c.act(Action::TypeFriend(text));
-        }
-        let fixed = normalize_code(&text);
+        let left = text.chars().take(me.get_caret_column() as usize);
+        let caret = left.filter(char::is_ascii_alphanumeric).count();
+        let there = c.shared.borrow().online.available;
+        let fixed = match sort_out(&text) {
+            Typed::Friend(code) if there => return c.act(Action::TypeFriend(code)),
+            Typed::Friend(code) => {
+                lost.set(true);
+                normalize_code(&code)
+            }
+            Typed::Room(code) => {
+                lost.set(false);
+                code
+            }
+        };
         if fixed != text {
             me.set_text(&fixed);
-            me.set_caret_column(fixed.len() as i32);
+            me.set_caret_column(caret.min(fixed.len()) as i32);
         }
     });
     let submit = |c: Ctx, field: Gd<LineEdit>, watch: bool| {
@@ -459,9 +496,9 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     button(ctx, &root, r, "WATCH", PLAIN, submit(ctx.clone(), code.clone(), true));
     let c = ctx.clone();
     button(ctx, &root, rect(600.0, 662.0, 220.0, 90.0), "BACK", GREY, move || c.act(Action::Back));
-    let c = ctx.clone();
+    let (c, lost) = (ctx.clone(), astray.clone());
     sketch(ctx, &root, rect(W / 2.0, 592.0, 1.0, 1.0), move |pen| {
-        let line = match astray.get() {
+        let line = match lost.get() {
             true => format!("That is a friend's code. {}.", online::NOT_SET_UP),
             false => format!("on {}", c.shared.borrow().server),
         };
@@ -469,11 +506,14 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
     let mut field = code.clone();
     let mut node = PageNode::new(root, &code);
-    let c = ctx.clone();
+    let (c, lost) = (ctx.clone(), astray);
     // Selected as soon as the field gets the focus, so that typing replaces it.
-    node.refresh = Box::new(move || match &c.shared.borrow().remedy {
-        Remedy::EnterCode(code) if code.len() == ROOM_CODE_LEN => field.set_text(code),
-        _ => field.set_text(""),
+    node.refresh = Box::new(move || {
+        lost.set(false);
+        match &c.shared.borrow().remedy {
+            Remedy::EnterCode(code) if code.len() == ROOM_CODE_LEN => field.set_text(code),
+            _ => field.set_text(""),
+        }
     });
     node
 }
@@ -550,16 +590,18 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     sketch(ctx, &root, rect(field + 146.0, 910.0, 1.0, 1.0), move |pen| {
         // Connections stay as they were made.
         let hint = match c.shared.borrow().online.role {
-            Role::None => ["hides your IP address, but is slower,", "and leaves your router alone"],
-            _ => ["", "from the next game on"],
+            Role::None => &[
+                "Hides your IP address from other players,",
+                "not from the Lilypad server. It is slower,",
+                "and leaves your router alone.",
+            ][..],
+            _ => &["from the next game on"],
         };
-        let style = body(21.0, rgb(INK)).left();
-        match hint {
-            ["", one] => pen.text(one, V2::ZERO, style),
-            [above, below] => {
-                pen.text(above, v2(0.0, -11.0), style);
-                pen.text(below, v2(0.0, 12.0), style);
-            }
+        // There is more room above.
+        let top = (hint.len() - 1) as f32 * -15.5;
+        for (i, line) in hint.iter().enumerate() {
+            let at = v2(0.0, top + 22.0 * i as f32);
+            pen.text_fit(line, at, 318.0, body(20.0, rgb(INK)).left());
         }
     });
 
@@ -715,7 +757,8 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     let x = left.position.x + 50.0;
     let w = left.size.x - 100.0;
-    let resume = button(ctx, &root, rect(x, 260.0, w, 100.0), "RESUME", ORANGE, act(Action::Back));
+    let resume =
+        button(ctx, &root, rect(x, 260.0, w, 100.0), "RESUME", ORANGE, act(Action::Resume));
     let c = ctx.clone();
     let setup = act(Action::Setup(Purpose::Live));
     button_with(ctx, &root, rect(x, 384.0, w, 92.0), GO, setup, move |pen, size| {
@@ -904,7 +947,7 @@ fn couch_pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         move || c.act(a.clone())
     };
     let at = |i: usize| rect(x, r.position.y + 72.0 + i as f32 * 72.0, w, 56.0);
-    let resume = button(ctx, &root, at(0), "RESUME", ORANGE, act(Action::Back));
+    let resume = button(ctx, &root, at(0), "RESUME", ORANGE, act(Action::Resume));
     let purple = PLAIN;
     button(ctx, &root, at(1), "ROOM AND BUILD", purple, act(Action::Open(Page::Pause)));
     button(ctx, &root, at(2), "SETTINGS", purple, act(Action::Open(Page::Settings)));
@@ -993,5 +1036,30 @@ fn build_view(
         let y = bar.position.y;
         pen.text(&format!("{value:.decimals$}{unit}"), v2(x, y + 36.0), stencil(39.0, rgb(color)));
         pen.text(name, v2(x, y + 70.0), body(20.0, rgb(PAPER_EDGE)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_of_rooms_and_of_friends() {
+        let room = |s: &str| Typed::Room(s.into());
+        let friend = |s: &str| Typed::Friend(s.into());
+        for (text, what) in [
+            ("", room("")),
+            ("kq", room("KQ")),
+            (" kqxz ", room("KQXZ")),
+            ("KQXZB", friend("KQXZ-B")),
+            ("7K3M-QX9D", friend("7K3M-QX9D")),
+            ("Join me: 7K3M-QX9D", friend("7K3M-QX9D")),
+            ("Come to room KQXZ!", room("KQXZ")),
+            ("room KQXZ", room("KQXZ")),
+            // Nothing is better than something wrong.
+            ("Where are you all?", room("")),
+        ] {
+            assert_eq!(sort_out(text), what, "{text:?}");
+        }
     }
 }

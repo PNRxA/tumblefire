@@ -174,6 +174,8 @@ pub enum Action {
     Open(Page),
     /// Close the current page.
     Back,
+    /// Close all of them, and go on playing.
+    Resume,
     /// Give up on the current game or connection attempt.
     Leave,
     /// The same, although it ends the game for others.
@@ -428,6 +430,15 @@ impl Ui {
             self.stack.pop();
         }
         can
+    }
+
+    /// Closes all pages, if there is a game behind them.
+    pub fn resume(&mut self) {
+        if self.ctx.shared.borrow().stage == Stage::Playing {
+            self.stack.clear();
+        } else {
+            self.back();
+        }
     }
 
     /// Whether a page covers the game for everybody.

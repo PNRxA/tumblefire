@@ -8,6 +8,7 @@
 //! While only one person plays, their device is not set in stone: it is the one they used first,
 //! or use to walk through the menus.
 
+use crate::app::sentence;
 use tumblefire_core::protocol::ErrorCode;
 
 pub const SEATS: usize = 4;
@@ -19,6 +20,8 @@ const LEAVE_SHOWN: f64 = 0.35;
 /// Seconds between attempts to get back in, and how many there are.
 const RETRY_SECONDS: f64 = 1.5;
 const RETRIES: u32 = 6;
+/// There is not much room for what a server says.
+const WORDS: usize = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Device {
@@ -316,8 +319,8 @@ impl Couch {
         self.seats().filter(|(_, s)| s.status == Status::Out).map(|s| s.0).collect()
     }
 
-    /// One of several connections ended; `why` if the server said so.
-    pub fn dropped(&mut self, slot: usize, why: Option<ErrorCode>) {
+    /// One of several connections ended; `why` if the server said so, and its words.
+    pub fn dropped(&mut self, slot: usize, why: Option<(ErrorCode, &str)>) {
         let Some(seat) = self.seats.get_mut(slot).and_then(Option::as_mut) else { return };
         // It takes the server a moment to say why, and then to hang up.
         if matches!(seat.status, Status::Refused(_)) {
@@ -325,18 +328,22 @@ impl Couch {
         }
         seat.tries += 1;
         let reason = match why {
-            Some(ErrorCode::RoomFull) => "The room is full",
-            Some(ErrorCode::ServerFull) => "The server is full",
-            Some(ErrorCode::RoomNotFound | ErrorCode::Closed) => "The room is gone",
-            Some(ErrorCode::Kicked) => "Removed from the room",
-            Some(_) => "The server said no",
-            None if seat.tries > RETRIES => "Lost the connection",
+            Some((ErrorCode::RoomFull, _)) => "The room is full".into(),
+            Some((ErrorCode::ServerFull, _)) => "The server is full".into(),
+            // There are many reasons, and some pass.
+            Some((ErrorCode::Closed, words)) if !words.trim().is_empty() => {
+                sentence(&words.chars().take(WORDS).collect::<String>())
+            }
+            Some((ErrorCode::RoomNotFound | ErrorCode::Closed, _)) => "The room is gone".into(),
+            Some((ErrorCode::Kicked, _)) => "Removed from the room".into(),
+            Some(_) => "The server said no".into(),
+            None if seat.tries > RETRIES => "Lost the connection".into(),
             None => {
                 seat.status = Status::Waiting(RETRY_SECONDS);
                 return;
             }
         };
-        seat.status = Status::Refused(reason.into());
+        seat.status = Status::Refused(reason);
     }
 }
 
@@ -477,7 +484,7 @@ mod tests {
         c.set_status(1, Status::Connecting);
         c.set_status(2, Status::Connecting);
         // The third one does not fit in, and does not hurt the others.
-        c.dropped(2, Some(ErrorCode::RoomFull));
+        c.dropped(2, Some((ErrorCode::RoomFull, "that room is full")));
         c.dropped(2, None);
         assert_eq!(c.seat(2).unwrap().status, Status::Refused("The room is full".into()));
         assert!(c.waiting().is_empty());
@@ -496,5 +503,23 @@ mod tests {
         assert!(matches!(c.seat(1).unwrap().status, Status::Refused(_)));
         c.disconnect();
         assert_eq!(c.waiting(), [0, 1, 2]);
+    }
+
+    /// The game goes on without the one who could not come in.
+    #[test]
+    fn a_closed_door_is_not_the_end_of_the_room() {
+        let refused = |why: &str| {
+            let mut c = with_pads(1);
+            c.set_status(0, Status::In);
+            c.set_status(1, Status::Connecting);
+            c.dropped(1, Some((ErrorCode::Closed, why)));
+            match c.seat(1).unwrap().status.clone() {
+                Status::Refused(why) => why,
+                other => panic!("{other:?}"),
+            }
+        };
+        let shut = "nobody new can join at the moment";
+        assert_eq!(refused(shut), "Nobody new can join at the moment.");
+        assert_eq!(refused(""), "The room is gone");
     }
 }
