@@ -2,7 +2,7 @@
 //! Godot types; [`super::talk`] draws it.
 
 use super::state::Who;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use tumblefire_core::TICK_RATE;
 use tumblefire_core::protocol::*;
 
@@ -62,7 +62,8 @@ pub struct Social {
     pub menus: BTreeMap<usize, Menu>,
     /// Seconds until somebody may say something again, by seat.
     quiet: BTreeMap<usize, f64>,
-    pub muted: BTreeSet<PlayerId>,
+    /// With their names, since numbers are used again eventually.
+    pub muted: BTreeMap<PlayerId, String>,
 }
 
 impl Social {
@@ -87,7 +88,7 @@ impl Social {
     /// Whether to show it: somebody said something, and we want to know.
     pub fn say(&mut self, who: Who, preset: u8) -> bool {
         let preset = preset as usize;
-        if self.muted.contains(&who.id) || preset >= CHAT_PRESETS.len() {
+        if self.is_muted(who.id) || preset >= CHAT_PRESETS.len() {
             return false;
         }
         if self.log.len() >= LOG_MAX {
@@ -134,10 +135,19 @@ impl Social {
             }
         }
     }
-    pub fn toggle_mute(&mut self, id: PlayerId) {
-        if !self.muted.remove(&id) {
-            self.muted.insert(id);
-            self.log.retain(|l| l.who.id != id);
+    pub fn toggle_mute(&mut self, who: Who) {
+        if self.muted.remove(&who.id).is_none() {
+            self.log.retain(|l| l.who.id != who.id);
+            self.muted.insert(who.id, who.name);
+        }
+    }
+    pub fn is_muted(&self, id: PlayerId) -> bool {
+        self.muted.contains_key(&id)
+    }
+    /// Somebody has this number now. Whoever had it before may have been somebody else.
+    pub fn meet(&mut self, id: PlayerId, name: &str) {
+        if self.muted.get(&id).is_some_and(|before| before != name) {
+            self.muted.remove(&id);
         }
     }
 
@@ -223,10 +233,10 @@ mod tests {
         let mut s = Social::default();
         assert!(s.say(who(2, "Pip"), 0));
         assert!(!s.say(who(2, "Pip"), 99), "from a newer version");
-        s.toggle_mute(2);
+        s.toggle_mute(who(2, "Pip"));
         assert!(s.log.is_empty() && !s.say(who(2, "Pip"), 0));
         assert!(s.say(who(3, "Bao"), 0));
-        s.toggle_mute(2);
+        s.toggle_mute(who(2, "Pip"));
         assert!(s.say(who(2, "Pip"), 0));
         for _ in 0..9 {
             s.say(who(2, "Pip"), 0);

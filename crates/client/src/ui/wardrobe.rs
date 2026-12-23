@@ -395,10 +395,11 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.at(v2(36.0, 20.0), -0.1, V2::ONE, |pen| {
                 pen.tag("NEW", V2::ZERO, 28.0, rgb(ORANGE));
             });
-            if live {
-                let seat = s.selected;
-                s.extra.book.seats[seat].fresh.remove(&item);
-            }
+        }
+        // Also when wearing it already.
+        if live && fresh {
+            let seat = s.selected;
+            s.extra.look_at(seat, item);
         }
     };
     let spec = Spec { columns: 6, height: 158.0, gap: 14.0 };

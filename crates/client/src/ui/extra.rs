@@ -12,6 +12,8 @@ use tumblefire_core::protocol::PlayerLook;
 #[derive(Default)]
 pub struct Extra {
     pub book: Book,
+    /// Something in it is not new any more, which has to be written down.
+    pub looked: bool,
     /// Something to look at in the mirror that has not been unlocked.
     pub trying: Option<Item>,
     /// Shoulder buttons pressed: how many tabs to go to the right.
@@ -30,6 +32,13 @@ pub struct Extra {
     pub range: Option<Setup>,
     /// What came of the last thing done with the file.
     pub notice: String,
+}
+
+impl Extra {
+    /// Somebody has had a good look at something they have unlocked.
+    pub fn look_at(&mut self, seat: usize, item: Item) {
+        self.looked |= self.book.seats[seat].fresh.remove(&item);
+    }
 }
 
 impl super::Shared {

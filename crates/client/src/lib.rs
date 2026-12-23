@@ -16,6 +16,7 @@
 //! * [`progress`] - statistics, and what they unlock; [`career`] keeps them up to date.
 //! * [`guide`] - what there is on the maps; [`tutorial`] - the lesson for new players.
 //! * [`settings`] / [`args`] - what the player configured / command line options.
+//! * [`files`] - keeping statistics and settings safe on the disk.
 
 mod app;
 mod arena;
@@ -29,6 +30,7 @@ mod cues;
 mod editor;
 #[cfg(test)]
 mod feel;
+mod files;
 mod fx;
 mod game_root;
 mod guide;

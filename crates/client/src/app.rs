@@ -4,9 +4,9 @@
 use crate::net::Scenario;
 use std::collections::BTreeMap;
 use tumblefire_core::protocol::{
-    BotLevel, ErrorCode, MapDef, RejoinToken, RoomSelector, RoomSettings,
+    BotLevel, ErrorCode, MapDef, PlayerId, RejoinToken, RoomSelector, RoomSettings,
 };
-use tumblefire_core::room::BotSpec;
+use tumblefire_core::room::{BotSpec, RoomConfig};
 
 /// Somewhere to play.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,35 @@ pub enum Target {
         level: Option<BotLevel>,
         test: bool,
     },
+}
+
+impl Target {
+    /// What the room in this process is to be like. `special`: for the lesson and the like, which
+    /// have their own ideas. `rules`: those of offline games. `here`: how many people play.
+    pub fn room(
+        &self,
+        special: Option<RoomConfig>,
+        rules: Option<&(RoomSettings, Vec<BotSpec>)>,
+        here: u8,
+        seed: u64,
+    ) -> RoomConfig {
+        let mut config = special.unwrap_or(RoomConfig { seed, ..Default::default() });
+        match self {
+            Self::Map { map, bots, level, .. } => {
+                config.maps = vec![(**map).clone()];
+                // That counts everybody.
+                config.bot_fill = if *bots == 0 { 0 } else { bots + here };
+                config.bot_level = *level;
+            }
+            Self::Offline => {
+                if let Some((settings, bots)) = rules.cloned() {
+                    (config.settings, config.bots) = (Some(Box::new(settings)), bots);
+                }
+            }
+            Self::Tutorial | Self::Practice | Self::Server { .. } | Self::Demo(_) => {}
+        }
+        config
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,8 +88,10 @@ pub enum Remedy {
 /// What to do in the next room that is entered, other than playing.
 #[derive(Debug, Default)]
 pub struct Plans {
-    /// Only watch.
+    /// Only watch. This is how it begins; see [`Plans::watches`].
     pub spectate: bool,
+    /// By seat, who has last been watching in this room, or wants to, rather than play.
+    watching: BTreeMap<usize, bool>,
     /// What a room that is being opened is going to be like.
     pub founding: Option<(RoomSettings, Vec<BotSpec>)>,
     /// A map to put into the room on the server that is being opened.
@@ -84,6 +115,25 @@ impl Plans {
         if matches!(target, Target::Tutorial | Target::Practice | Target::Map { .. }) {
             self.spectate = false;
         }
+        self.watching.clear();
+    }
+
+    /// Takes note of what somebody in the room does.
+    pub fn saw(&mut self, slot: usize, watches: bool) {
+        self.watching.insert(slot, watches);
+    }
+    /// Somebody has got up: whoever sits there next is somebody else.
+    pub fn left(&mut self, slot: usize) {
+        self.watching.remove(&slot);
+    }
+    /// Whether this seat is to enter the room only to watch. Whoever returns does what they did
+    /// before. Somebody new watches if all the others do.
+    pub fn watches(&self, slot: usize) -> bool {
+        let others = || match self.watching.is_empty() {
+            true => self.spectate,
+            false => self.watching.values().all(|&w| w),
+        };
+        self.watching.get(&slot).copied().unwrap_or_else(others)
     }
 }
 
@@ -105,6 +155,9 @@ pub struct Flow {
     /// room at hand, is for the server to know. Survives everything but the next `Welcome`.
     /// Everybody on the couch has one of their own.
     tickets: BTreeMap<usize, (String, RejoinToken)>,
+    /// Whom nobody here wants to hear, with their names, and in which room of which server. That
+    /// is over in the next one.
+    muted: Option<(String, String, BTreeMap<PlayerId, String>)>,
     /// Whether the current attempt is an automatic one.
     pub reconnecting: bool,
     /// Retrying would not help (or was refused).
@@ -155,6 +208,18 @@ impl Flow {
             let was = std::mem::replace(room, RoomSelector::Code(code.into()));
             self.asked.get_or_insert(was);
         }
+    }
+
+    /// Remembers who is muted in this room, for when we come back.
+    pub fn keep_muted(&mut self, muted: BTreeMap<PlayerId, String>) {
+        let place = self.url().map(String::from).zip(self.code.clone());
+        self.muted = place.map(|(url, code)| (url, code, muted));
+    }
+    /// Those who were muted in this room. Call after [`Flow::joined`].
+    pub fn muted(&self) -> BTreeMap<PlayerId, String> {
+        let here =
+            |m: &&(String, String, _)| self.url() == Some(&m.0) && self.code == Some(m.1.clone());
+        self.muted.as_ref().filter(here).map(|m| m.2.clone()).unwrap_or_default()
     }
 
     /// For [`tumblefire_core::protocol::Hello::rejoin`].
@@ -256,7 +321,11 @@ impl Flow {
 
     /// Back to the menu, whatever is going on.
     pub fn leave(&mut self) {
-        *self = Self { tickets: std::mem::take(&mut self.tickets), ..Default::default() };
+        *self = Self {
+            tickets: std::mem::take(&mut self.tickets),
+            muted: self.muted.take(),
+            ..Default::default()
+        };
     }
 
     fn room_code(&self) -> Option<&str> {
@@ -282,7 +351,7 @@ pub fn sentence(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tumblefire_core::room::RoomConfig;
+    use tumblefire_core::protocol::Mutators;
 
     const TOKEN: RejoinToken = RejoinToken(5);
 
@@ -302,6 +371,7 @@ mod tests {
             founding: Some((RoomConfig::default().initial_settings(), vec![])),
             hosting: Some(map()),
             from_workshop: true,
+            ..Default::default()
         };
         let mut p = plans();
         p.heading_for(&create);
@@ -313,6 +383,95 @@ mod tests {
             assert_eq!(p.from_workshop, target == test(true), "{target:?}");
             assert_eq!(p.spectate, matches!(target, Target::Offline | Target::Server { .. }));
         }
+    }
+
+    /// The rules of offline games are for those only.
+    #[test]
+    fn the_lesson_has_its_own_rules() {
+        let mut rules = RoomConfig::default().initial_settings();
+        (rules.bot_fill, rules.points_to_win) = (6, 9);
+        rules.mutators = Mutators::empty();
+        let rules = (rules, vec![BotSpec::default()]);
+        let room = |t: &Target, special| t.room(special, Some(&rules), 1, 5);
+
+        let lesson = || Some(crate::tutorial::room(5));
+        let config = room(&Target::Tutorial, lesson());
+        assert!(config.bots.is_empty());
+        let mine = config.initial_settings();
+        assert_eq!(mine, lesson().unwrap().initial_settings());
+        assert_eq!(mine.bot_fill, 0);
+        assert!(mine.mutators.contains(Mutators::WINNER_PICKS));
+
+        let config = room(&Target::Offline, None);
+        assert_eq!(
+            (config.initial_settings(), config.bots, config.seed),
+            (rules.0.clone(), rules.1.clone(), 5)
+        );
+        let map = Box::new(tumblefire_core::maps::all().remove(3));
+        let target = Target::Map { map: map.clone(), bots: 2, level: None, test: true };
+        let config = room(&target, None);
+        assert_eq!((config.bot_fill, config.maps.len()), (3, 1));
+        assert!(config.settings.is_none() && config.maps[0] == *map);
+        for other in [Target::Practice, quick()] {
+            assert!(room(&other, None).settings.is_none(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn everybody_watches_or_plays_as_they_did() {
+        let mut p = Plans { spectate: true, ..Default::default() };
+        p.heading_for(&quick());
+        assert!(p.watches(0) && p.watches(1), "came to watch");
+        p.saw(0, true);
+        assert!(p.watches(1), "and the others with them");
+        // The first one plays now: so does whoever joins them, and whoever returns.
+        p.saw(0, false);
+        assert!(!p.watches(0) && !p.watches(1));
+        // One of them watches, and loses their connection.
+        p.saw(1, true);
+        assert!(p.watches(1) && !p.watches(0) && !p.watches(2));
+        // Somebody else sits down there.
+        p.left(1);
+        assert!(!p.watches(1));
+        // The next room is another matter.
+        p.saw(0, true);
+        p.spectate = false;
+        p.heading_for(&quick());
+        assert!(!p.watches(0) && !p.watches(1));
+    }
+
+    #[test]
+    fn who_is_muted_is_remembered_for_that_room() {
+        let pip = || BTreeMap::from([(4, "Pip".to_string())]);
+        let mut f = Flow::default();
+        f.start(quick());
+        f.joined(0, "ABCD", TOKEN);
+        assert!(f.muted().is_empty());
+        f.keep_muted(pip());
+        // By itself, by hand, and by way of the menu.
+        assert!(f.closed("lost").is_some());
+        f.joined(0, "ABCD", TOKEN);
+        assert_eq!(f.muted(), pip());
+        f.closed("lost");
+        f.closed("lost");
+        f.retry();
+        f.joined(0, "ABCD", TOKEN);
+        assert_eq!(f.muted(), pip());
+        f.leave();
+        f.start(quick());
+        f.joined(0, "ABCD", TOKEN);
+        assert_eq!(f.muted(), pip());
+        // Numbers mean somebody else elsewhere.
+        f.start(quick());
+        f.joined(0, "BCDF", TOKEN);
+        assert!(f.muted().is_empty());
+        f.start(Target::Server { url: "ws://b".into(), room: RoomSelector::Quick });
+        f.joined(0, "ABCD", TOKEN);
+        assert!(f.muted().is_empty());
+        f.start(Target::Offline);
+        f.joined(0, "ABCD", TOKEN);
+        f.keep_muted(pip());
+        assert!(f.muted().is_empty());
     }
 
     #[test]

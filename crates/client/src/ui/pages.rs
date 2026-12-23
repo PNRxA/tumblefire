@@ -194,6 +194,12 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let a = act(Action::Open(Page::Profile));
     button(ctx, &root, rect(x, 662.0, 298.0, 54.0), "PROFILE", PLAIN, a);
     strip(ctx, &root, rect(1090.0, 772.0, 620.0, 146.0));
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(1090.0, 936.0, 620.0, 108.0), move |pen| {
+        for (text, y) in c.shared.borrow().trouble.iter().zip([22.0, 80.0]) {
+            pen.complaint(text, v2(0.0, y), 620.0);
+        }
+    });
 
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 1052.0, 1.0, 1.0), move |pen| {

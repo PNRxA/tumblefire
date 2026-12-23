@@ -112,7 +112,7 @@ fn rows(s: &Shared) -> Vec<Row> {
                 None => Kind::Human,
             },
             host: hud.host == Some(r.id),
-            muted: hud.social.muted.contains(&r.id),
+            muted: hud.social.is_muted(r.id),
         };
         return all.into_iter().map(row).collect();
     }

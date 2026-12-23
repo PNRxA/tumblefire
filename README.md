@@ -97,7 +97,8 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
   again. If you left in the middle of a round, you wait for the next one.
 - **Statistics and unlocks**: what you play against nobody but beginner bots, to fewer than three
   points, with one hit being enough, or on maps from the workshop is "just for fun". It is counted
-  apart and unlocks nothing.
+  apart and unlocks nothing. Whoever leaves any other match before it is over ends their
+  winning streak, unless the connection is to blame or nobody else is left.
 - **Bots** fill rooms up to three players by default. The host of a room changes that in the pause
   menu, down to none.
 

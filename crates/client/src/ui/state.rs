@@ -150,7 +150,8 @@ pub struct Local {
     catch_up_known: u8,
     /// Died, but will be back soon: how many seconds are left.
     respawning: Option<f64>,
-    /// Has asked to watch (or to play), which will happen after this round.
+    /// Has asked to watch (or to play), which will happen after this round, unless the room says
+    /// no: see [`HudState::refused`].
     pub changing: Option<bool>,
 }
 
@@ -265,6 +266,7 @@ impl HudState {
         fresh.states = std::mem::take(&mut self.states);
         fresh.gone = std::mem::take(&mut self.gone);
         fresh.social = std::mem::take(&mut self.social);
+        fresh.introduce();
         if fresh.phase.phase == self.phase.phase && fresh.phase.round == self.phase.round {
             fresh.banner = self.banner.take();
             fresh.result = self.result.take();
@@ -625,9 +627,7 @@ impl HudState {
                 self.roster.insert(r.id, r.clone());
                 // Ids are used again eventually, by somebody else.
                 let back = self.gone.remove(&r.id).is_some_and(|name| name == r.name);
-                if !back {
-                    self.social.muted.remove(&r.id);
-                }
+                self.social.meet(r.id, &r.name);
                 let text = if back { "is back" } else { "joined" };
                 self.toast(ToastKind::Join, Some(r.into()), text);
                 self.sounds.push("player_join");
@@ -868,6 +868,10 @@ impl HudState {
         let old = self.roster.insert(new.id, new.clone());
         let local = self.locals.iter_mut().find(|l| l.id == new.id);
         let mine = local.map(|l| l.changing = l.changing.filter(|&w| w != new.spectator)).is_some();
+        // Another name does not make them somebody else.
+        if let Some(name) = self.social.muted.get_mut(&new.id) {
+            name.clone_from(&new.name);
+        }
         let Some(old) = old else { return };
         if old.spectator != new.spectator {
             let text = if new.spectator { "is watching now" } else { "joins the game" };
@@ -889,15 +893,40 @@ impl HudState {
             l.changing = (watch != now).then_some(watch);
         }
     }
+    /// The room did not do what somebody here asked for. It does not say what that was, but if
+    /// they were waiting to watch or to play, they are better off asking again than waiting for
+    /// something that never comes.
+    pub fn refused(&mut self, slot: usize) {
+        if let Some(l) = self.local_mut(slot) {
+            l.changing = None;
+        }
+    }
     /// How a room is whose time stands still.
     pub fn look_at(&mut self, settings: RoomSettings, roster: Vec<RosterEntry>) {
         self.settings = settings;
         self.copy_settings();
         self.roster = roster.into_iter().map(|r| (r.id, r)).collect();
+        self.introduce();
+    }
+    /// Brings what we remember about people in line with a new roster.
+    fn introduce(&mut self) {
         for l in &mut self.locals {
             let watches = self.roster.get(&l.id).is_some_and(|r| r.spectator);
             l.changing = l.changing.filter(|&w| w != watches);
         }
+        self.roster.values().for_each(|r| self.social.meet(r.id, &r.name));
+    }
+    /// We have been in this room before, and did not want to hear these people.
+    pub fn mute(&mut self, muted: BTreeMap<PlayerId, String>) {
+        self.social.muted = muted;
+        self.introduce();
+    }
+    /// Who is here to watch, or is going to be, by seat.
+    pub fn intentions(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.locals.iter().filter_map(|l| {
+            let watches = self.roster.get(&l.id)?.spectator;
+            Some((l.slot, l.changing.unwrap_or(watches)))
+        })
     }
 
     /// The copy in `room` is from when we joined.
@@ -968,7 +997,7 @@ pub fn stacks(cards: &[CardId]) -> Vec<(CardId, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tumblefire_core::room::RoomConfig;
+    use tumblefire_core::room::{Guest, RoomConfig};
 
     fn entry(id: PlayerId, name: &str) -> RosterEntry {
         let look = PlayerLook { color: id, ..Default::default() };
@@ -1037,6 +1066,100 @@ mod tests {
             dir: QAngle::default(),
             respawn_ticks: respawn,
         }
+    }
+
+    /// The room can say no right away, or only when the round is over.
+    #[test]
+    fn a_wish_that_is_refused_is_over() {
+        use tumblefire_core::room::Room;
+        let mut settings = RoomConfig::default().initial_settings();
+        (settings.max_players, settings.bot_fill) = (2, 0);
+        let config = RoomConfig { settings: Some(Box::new(settings)), ..Default::default() };
+        let mut room = Room::new(config);
+        let look = PlayerLook::default();
+        let players = ["Pip", "Bao"].map(|n| room.join(n, look).unwrap());
+        let guest = Guest { name: "Me".into(), look, token: None, spectate: true };
+        let me = room.admit(guest).unwrap();
+        let mut h = HudState::new(0, &room.welcome_for(me));
+        room.drain_outbox(me);
+        assert!(h.spectates(0));
+        let wish = |h: &mut HudState, room: &mut Room| {
+            h.wish(0, false);
+            room.handle_msg(me, ClientMsg::SetSpectating(false));
+        };
+        // What the game does with messages.
+        let hear = |h: &mut HudState, room: &mut Room| {
+            let mut refused = 0;
+            for msg in room.drain_outbox(me) {
+                match msg {
+                    ServerMsg::Events(batch) => batch.events.iter().for_each(|e| h.apply(e)),
+                    ServerMsg::Error { code: ErrorCode::BadRequest, .. } => {
+                        h.refused(0);
+                        refused += 1;
+                    }
+                    _ => {}
+                }
+            }
+            refused
+        };
+        wish(&mut h, &mut room);
+        assert_eq!(h.locals[0].changing, Some(false));
+        assert_eq!(hear(&mut h, &mut room), 1, "the room is full");
+        assert_eq!(h.locals[0].changing, None);
+
+        // There is a place, but somebody else takes it before the end of the round.
+        while room.welcome_for(me).phase.phase != Phase::Playing {
+            room.tick();
+            hear(&mut h, &mut room);
+        }
+        room.leave(players[1]);
+        wish(&mut h, &mut room);
+        assert_eq!(hear(&mut h, &mut room), 0);
+        assert_eq!(h.locals[0].changing, Some(false));
+        room.join("Zoe", look).unwrap();
+        let mut refused = 0;
+        for _ in 0..60 * 60 {
+            room.tick();
+            refused += hear(&mut h, &mut room);
+            if refused > 0 {
+                break;
+            }
+            assert_eq!(h.locals[0].changing, Some(false));
+        }
+        assert_eq!((refused, h.locals[0].changing), (1, None));
+    }
+
+    /// The news about it can be among what the server had to drop.
+    #[test]
+    fn a_wish_that_came_true_unseen_is_over() {
+        let mut h = hud(Phase::Playing);
+        h.wish(0, true);
+        h.resync(&welcome(Phase::Playing));
+        assert_eq!(h.locals[0].changing, Some(true));
+        let mut w = welcome(Phase::CardPick);
+        w.roster[0].spectator = true;
+        h.resync(&w);
+        assert_eq!(h.locals[0].changing, None);
+    }
+
+    #[test]
+    fn mutes_come_along_into_the_same_room() {
+        let mut before = hud(Phase::Playing);
+        before.social.toggle_mute(before.who(2));
+        before.social.toggle_mute(before.who(3));
+        before.apply(&GameEvent::RosterUpdated(entry(2, "Pip the Loud")));
+        let muted = before.social.muted.clone();
+        // Meanwhile the first one has left, and somebody else has got the number of the second.
+        let mut w = welcome(Phase::Playing);
+        w.roster = vec![entry(1, "You"), entry(3, "Zoe")];
+        let mut h = HudState::new(0, &w);
+        h.mute(muted);
+        assert!(h.social.is_muted(2) && !h.social.is_muted(3));
+        h.apply(&GameEvent::PlayerJoined(entry(2, "Pip the Loud")));
+        assert!(h.social.is_muted(2), "back again");
+        h.apply(&GameEvent::PlayerLeft { id: 2 });
+        h.apply(&GameEvent::PlayerJoined(entry(2, "Mia")));
+        assert!(!h.social.is_muted(2));
     }
 
     #[test]
