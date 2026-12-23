@@ -18,10 +18,11 @@ mod nav;
 mod planner;
 
 pub use crate::protocol::BotLevel;
-pub use arena::{Arena, Brief};
+pub use arena::{Arena, Brief, THINKING};
 pub use autopilot::Autopilot;
 pub use cards::choose_card;
 pub use hill::hill_spots;
+pub use nav::Grid;
 
 use crate::math::{lerp_angle, vec2};
 use crate::protocol::*;
@@ -189,6 +190,8 @@ pub struct Bot {
     plan: Plan,
     planned_at: Tick,
     replan_at: Tick,
+    /// The candidate to go on with, if there was no time for all of them.
+    undecided: usize,
     jump_held: bool,
     /// Holding jump, but only to fall slowly.
     gliding: bool,
@@ -230,6 +233,7 @@ impl Bot {
             plan: Plan::STAY,
             planned_at: 0,
             replan_at: 0,
+            undecided: 0,
             jump_held: false,
             gliding: false,
             jump_next: false,
@@ -259,7 +263,7 @@ impl Bot {
             self.forget();
             return InputFrame::new(self.seq, 0.0, Vec2::ZERO, Buttons::empty());
         };
-        if self.nav.as_ref().is_none_or(|n| n.started != arena.map.started) {
+        if self.nav.as_ref().is_none_or(|n| !n.fits(arena)) {
             self.forget();
             self.nav = Some(Nav::new(arena));
         }
@@ -321,6 +325,7 @@ impl Bot {
         self.progress.1 = 0;
         self.plan = Plan::STAY;
         self.replan_at = 0;
+        self.undecided = 0;
         self.astray = None;
         self.jump_held = false;
         (self.gliding, self.jump_next) = (false, false);
@@ -425,9 +430,11 @@ impl Bot {
         shot.angle = lead(&shot, target, target_vel, arena);
 
         // Lines of fire are checked now and then, not constantly.
-        if self.seq.is_multiple_of(8) {
+        if self.seq.is_multiple_of(8) && !arena.spent() {
             let direct = arena.trace_shot(&Shot { bounces: 0, ..shot }, target, target_vel, 0.4);
-            if direct.miss <= slack {
+            if arena.spent() {
+                // That says nothing.
+            } else if direct.miss <= slack {
                 self.clear = self.clear.or(Some(arena.tick));
                 self.trick = None;
             } else {
@@ -599,7 +606,8 @@ impl Bot {
 
     // ---------------------------------------------------------------- movement
 
-    /// Picks a manoeuvre when it is time to. Returns whether even the best one looks fatal.
+    /// Picks a manoeuvre when it is time to. Returns whether even the best one looks fatal. If the
+    /// others have left no time for all of the candidates, the rest follows on the next tick.
     fn steer(
         &mut self,
         arena: &Arena,
@@ -609,7 +617,7 @@ impl Bot {
         stats: &Stats,
         skill: &Skill,
     ) -> bool {
-        if arena.tick < self.replan_at {
+        if arena.tick < self.replan_at || arena.spent() {
             return false;
         }
         self.replan_at = arena.tick + skill.replan + self.rng.random_range(0..3);
@@ -628,9 +636,15 @@ impl Bot {
         let start = play_out(arena, *body, &self.plan, self.plan_age(arena.tick), threats, 1.0);
         let mut best = (self.judge(arena, &start, body, &aims, &self.plan) - 1.5, None);
         let mut doomed = start.doomed;
-        for plan in Plan::candidates() {
+        let first = std::mem::take(&mut self.undecided);
+        for (i, plan) in Plan::candidates().enumerate().skip(first) {
             let outcome = play_out(arena, *body, &plan, 0.0, threats, skill.dodge);
             let mut score = self.judge(arena, &outcome, body, &aims, &plan);
+            if arena.spent() {
+                (self.undecided, self.replan_at) = (i, arena.tick + 1);
+                doomed = false;
+                break;
+            }
             score += self.rng.random_range(0.0..1.5);
             if score < best.0 {
                 best = (score, Some(plan));
@@ -736,7 +750,7 @@ impl Bot {
         if let Some(nav) = &mut self.nav
             && (goal.distance(self.goal) > 0.7 || nav.distance(pos).is_none())
         {
-            nav.set_goal(goal);
+            nav.set_goal(goal, arena);
             self.goal = goal;
         }
     }

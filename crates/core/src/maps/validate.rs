@@ -7,6 +7,7 @@ use crate::protocol::*;
 use crate::sim::{Sim, collider};
 use crate::stats::Stats;
 use crate::{MAX_PLAYERS, Vec2, ticks};
+use std::f32::consts::PI;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -178,11 +179,13 @@ fn shape(s: &Shape, lo: f32, hi: f32) -> Check {
                 return Err(format!("a corner is more than {hi} m from the centre"));
             }
             let n = points.len();
-            let turn = |i: usize| {
+            // The next side, as seen from this one.
+            let bend = |i: usize| {
                 let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
                 let (e, f) = (b - a, c - b);
-                e.x * f.y - e.y * f.x
+                vec2(e.dot(f), e.x * f.y - e.y * f.x)
             };
+            let turn = |i: usize| bend(i).y;
             let area: f32 = (1..n - 1)
                 .map(|i| {
                     let (e, f) = (points[i] - points[0], points[i + 1] - points[0]);
@@ -197,15 +200,9 @@ fn shape(s: &Shape, lo: f32, hi: f32) -> Check {
             {
                 return Err("the outline must be convex, without repeated corners".into());
             }
-            // Going around more than once would pass the test above.
-            let span = |f: fn(&Vec2) -> f32| {
-                let (lo, hi) = points
-                    .iter()
-                    .map(f)
-                    .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
-                hi - lo
-            };
-            if area.abs() > span(|p| p.x) * span(|p| p.y) * 1.01 {
+            // Going around more than once, like the outline of a star, would pass the test above.
+            let around: f32 = (0..n).map(|i| bend(i).angle()).sum();
+            if around.abs() > PI * 3.0 {
                 return Err("the outline crosses itself".into());
             }
             Ok(())
@@ -220,7 +217,7 @@ fn motion(def: &MapDef, m: &MotionDef) -> Check {
     }
     if m.period != 0.0 {
         within("period", m.period, 0.5..=120.0)?;
-        if m.offset.length() * std::f32::consts::PI / m.period > 16.0 {
+        if m.offset.length() * PI / m.period > 16.0 {
             return Err("it moves too fast".into());
         }
     }

@@ -13,6 +13,9 @@ pub(super) struct Vote {
     /// On [`Room::clock`].
     until: u32,
     votes: BTreeMap<PlayerId, bool>,
+    /// Whether the target could vote as well when it began. They count as long as it lasts, or
+    /// leaving or watching would be a way out.
+    counted: bool,
     /// As last reported.
     shown: (u8, u8, u8),
 }
@@ -76,9 +79,9 @@ impl Room {
     fn switch(&mut self, id: PlayerId, watch: bool) {
         if watch {
             let Some(m) = self.members.get_mut(&id) else { return };
+            m.stop_playing(self.clock, 0);
             m.entry.spectator = true;
             m.entry.team = None;
-            m.forgo_cards();
             m.waiting = true;
             let entry = m.entry.clone();
             self.sim.remove_blob(id);
@@ -95,12 +98,16 @@ impl Room {
             if let Some(&score) = team.and_then(|t| self.team_scores.get(t as usize)) {
                 m.entry.score = score;
             }
+            let missed = m.resume_playing();
             let entry = m.entry.clone();
             let stats = Stats::for_player(&entry.cards, self.setup.mutators);
             self.sim.add_blob(id, stats);
             self.emit(GameEvent::RosterUpdated(entry));
             self.sync_truce();
-            self.place_newcomer(id, true);
+            match missed {
+                Some(missed) => self.place_returned(id, missed),
+                None => self.place_newcomer(id, true),
+            }
         }
         self.balance_bots(false);
     }
@@ -108,7 +115,8 @@ impl Room {
     // ---------------------------------------------------------------- removing people
 
     /// Those removed against their will since the last call, and what to tell them. They are no
-    /// longer members; the transport should close their connections.
+    /// longer members; the transport should close their connections, unless they have left
+    /// already.
     pub fn take_removed(&mut self) -> Vec<(PlayerId, String)> {
         std::mem::take(&mut self.removed)
     }
@@ -138,14 +146,20 @@ impl Room {
     }
 
     fn expel(&mut self, id: PlayerId, why: &str) {
-        let Some(m) = self.members.remove(&id) else { return };
-        self.sim.remove_blob(id);
-        self.emit(GameEvent::PlayerLeft { id });
+        let token = if let Some(m) = self.members.remove(&id) {
+            self.sim.remove_blob(id);
+            self.emit(GameEvent::PlayerLeft { id });
+            m.token
+        } else if let Some(token) = self.banish(id) {
+            token
+        } else {
+            return;
+        };
         self.barred.retain(|b| self.clock < b.1);
         if self.barred.len() >= MAX_BARRED {
             self.barred.remove(0);
         }
-        self.barred.push((m.token, self.clock.saturating_add(ticks(self.config.timing.ban))));
+        self.barred.push((token, self.clock.saturating_add(ticks(self.config.timing.ban))));
         self.removed.push((id, why.into()));
         self.sync_truce();
         self.balance_bots(false);
@@ -178,7 +192,8 @@ impl Room {
         }
         let until = self.clock + ticks(self.config.timing.vote);
         let votes = BTreeMap::from([(by, true)]);
-        self.vote = Some(Vote { by, target, until, votes, shown: (0, 0, 0) });
+        let counted = voters.contains(&target);
+        self.vote = Some(Vote { by, target, until, votes, counted, shown: (0, 0, 0) });
         if let Some(m) = self.members.get_mut(&by) {
             m.vote_after = self.clock + ticks(self.config.timing.vote_cooldown);
         }
@@ -212,23 +227,30 @@ impl Room {
     /// Ends the vote if there is a result. Called on every tick, since people leave.
     pub(super) fn count_votes(&mut self) {
         let voters = self.electorate();
-        let there = self.vote.as_ref().is_some_and(|v| self.members.contains_key(&v.target));
+        let here = |id| self.members.contains_key(&id);
+        // Whoever has left can be back at any moment, so that is no way to escape.
+        let (here, near) = self
+            .vote
+            .as_ref()
+            .map_or((false, false), |v| (here(v.target), self.is_ghost(v.target)));
         let host_decides = self.settings.host_kicks(self.config.private);
         let Some(vote) = &mut self.vote else { return };
         vote.votes.retain(|id, _| voters.contains(id));
         let yes = vote.votes.values().filter(|&&v| v).count();
         let no = vote.votes.len() - yes;
-        let needed = voters.len() / 2 + 1;
         let (by, target) = (vote.by, vote.target);
-        let result = if !there {
+        let count = voters.len() + (vote.counted && !voters.contains(&target)) as usize;
+        let needed = count / 2 + 1;
+        let timed_out = self.clock >= vote.until;
+        let result = if !here && (!near || timed_out) {
             Some(VoteResult::TargetLeft)
-        } else if voters.len() < MIN_VOTERS || host_decides {
+        } else if count < MIN_VOTERS || host_decides {
             Some(VoteResult::Cancelled)
         } else if yes >= needed {
             Some(VoteResult::Passed)
-        } else if no + needed > voters.len() {
+        } else if no + needed > count {
             Some(VoteResult::Failed)
-        } else if self.clock >= vote.until {
+        } else if timed_out {
             Some(VoteResult::TimedOut)
         } else {
             None

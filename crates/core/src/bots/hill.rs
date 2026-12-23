@@ -7,6 +7,8 @@ use crate::math::vec2;
 const RADIUS: f32 = 0.5;
 /// So many places are looked at closely.
 const SHORTLIST: usize = 24;
+/// Enough to find them on any map that has some, in terms of [`Arena::work`].
+const SEARCH: u64 = 4_000_000;
 
 /// Places for a hill of this size: where a blob would stand in the middle of it, and how good the
 /// place is (in metres of detour, higher is better). Good is central, wide, never crossed by a
@@ -15,28 +17,38 @@ const SHORTLIST: usize = 24;
 pub fn hill_spots(moments: &[Arena], half: Vec2) -> Vec<(Vec2, f32)> {
     let Some(arena) = moments.first() else { return vec![] };
     let size = arena.map.def.half_size;
-    let mut spots: Vec<(Vec2, f32)> = vec![];
+    let mut places: Vec<(Vec2, f32)> = vec![];
     let (columns, rows) = ((size.x * 1.4) as i32, (size.y * 3.2) as i32);
-    for i in -columns..=columns {
+    let work = || moments.iter().map(Arena::work).sum::<u64>();
+    for i in (-columns..=columns).take_while(|_| work() < SEARCH) {
         for j in -rows..=rows {
             let p = vec2(i as f32 * 0.5, j as f32 * 0.5);
-            let Some(feet) = stand(arena, p) else { continue };
             if p.y.abs() < size.y - 1.0
                 && p.x.abs() < size.x - half.x
-                && moments.iter().all(|m| comfortable(m, feet, half))
+                && let Some(feet) = stand(arena, p)
             {
-                spots.push((feet, -feet.x.abs() * 0.6 - feet.y.abs() * 0.3));
+                places.push((feet, -feet.x.abs() * 0.6 - feet.y.abs() * 0.3));
             }
         }
     }
-    spots.sort_by(|a, b| b.1.total_cmp(&a.1));
-    spots.dedup_by(|a, b| a.0.distance(b.0) < 0.3);
-    spots.truncate(SHORTLIST);
+    // The best ones first, since most of the work is to see whether they are comfortable.
+    places.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut spots: Vec<(Vec2, f32)> = vec![];
+    for place in places {
+        if spots.len() == SHORTLIST || work() > SEARCH {
+            break;
+        }
+        if spots.last().is_none_or(|s| s.0.distance(place.0) >= 0.3)
+            && moments.iter().all(|m| comfortable(m, place.0, half))
+        {
+            spots.push(place);
+        }
+    }
 
     let mut nav = Nav::new(arena);
     let spawns = &arena.map.def.spawns;
     spots.retain_mut(|(at, score)| {
-        nav.set_goal(*at);
+        nav.set_goal(*at, arena);
         let ways: Vec<f32> = spawns.iter().filter_map(|&s| nav.distance(s)).collect();
         let (near, far) = ways.iter().fold((f32::MAX, 0f32), |(n, f), &w| (n.min(w), f.max(w)));
         *score -= (far - near).max(0.0) * 0.15 + (4.0 - near).max(0.0) * 0.5;

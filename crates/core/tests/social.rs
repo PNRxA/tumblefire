@@ -234,6 +234,8 @@ fn votes_when_people_leave() {
     g.room.handle_msg(a, call(d));
     g.room.leave(d);
     g.tick();
+    assert_eq!(results(&g, b), [], "they could be back at any moment");
+    g.run(3.1);
     assert_eq!(results(&g, b), [VoteResult::TargetLeft]);
     // The caller, which leaves it to the others; that they called it counts even if they return.
     assert_eq!(refusal(&mut g, a, call(c)), None);
@@ -254,6 +256,187 @@ fn votes_when_people_leave() {
     g.tick();
     assert_eq!(results(&g, b).last(), Some(&VoteResult::Cancelled));
     assert!(refusal(&mut g, b, call(e)).unwrap().contains("at least 3"));
+}
+
+/// Neither leaving for a moment nor watching gets anybody out of it, not even among three.
+#[test]
+fn nobody_dodges_a_vote() {
+    for others in [2, 3] {
+        for way in ["back", "gone", "watching"] {
+            let mut g = Game::new(vote_config(), others + 1);
+            let (a, d) = (g.ids[0], g.ids[others]);
+            let token = g.room.welcome_for(d).rejoin;
+            assert_eq!(refusal(&mut g, a, ClientMsg::CallVote { target: d }), None);
+            if way == "watching" {
+                g.room.handle_msg(d, ClientMsg::SetSpectating(true));
+                assert!(g.entry(d).spectator);
+            } else {
+                g.room.leave(d);
+            }
+            g.run(0.5);
+            if way == "back" {
+                g.room.join_as("H", PlayerLook::default(), Some(token)).unwrap();
+                g.tick();
+            }
+            assert_eq!(results(&g, a), []);
+            let voters = g.ids[1..others].to_vec();
+            for id in voters {
+                assert_eq!(refusal(&mut g, id, ClientMsg::CastVote { yes: true }), None);
+            }
+            g.tick();
+            assert_eq!(results(&g, a), [VoteResult::Passed], "{way}");
+            assert_eq!(g.room.take_removed()[0].0, d);
+            assert!(g.room.roster().all(|r| r.id != d) && !g.room.knows(token));
+            let back = g.room.join_as("H", PlayerLook::default(), Some(token));
+            assert_eq!(back, Err(JoinError::Barred));
+        }
+    }
+}
+
+fn watch(g: &mut Game, id: PlayerId, watch: bool) {
+    g.room.handle_msg(id, ClientMsg::SetSpectating(watch));
+    g.tick();
+    assert_eq!(g.entry(id).spectator, watch);
+}
+
+/// Going back and forth between playing and watching is no way to get more cards, or others.
+#[test]
+fn watching_for_a_moment_yields_no_cards() {
+    let timing = Timing { card_pick: 8.0, ..timing() };
+    let mut g = Game::new(RoomConfig { timing, ..config(0) }, 4);
+    let (a, b, c, d) = (g.ids[0], g.ids[1], g.ids[2], g.ids[3]);
+    let s = spectator(&mut g);
+    g.finish_round(Some(a));
+    g.until(Phase::CardPick);
+    g.tick();
+    let offer = g.last_offer(c).unwrap();
+    g.pick(b, 0);
+    for _ in 0..5 {
+        for id in [a, b, c] {
+            watch(&mut g, id, true);
+            g.run(0.05);
+            watch(&mut g, id, false);
+        }
+    }
+    assert!(g.last_offer(a).is_none(), "the winner of the round");
+    assert_eq!(g.seen(b, |e| matches!(e, GameEvent::CardOffered(_))), 1);
+    let again = g.last_offer(c).unwrap();
+    assert_eq!((again.offer_id, again.cards), (offer.offer_id, offer.cards.clone()));
+    // Nor is leaving in between.
+    let token = g.room.welcome_for(b).rejoin;
+    g.room.leave(b);
+    let guest = Guest { token: Some(token), spectate: true, ..Default::default() };
+    assert_eq!(g.room.admit(guest), Ok(b));
+    watch(&mut g, b, false);
+    assert_eq!(g.seen(b, |e| matches!(e, GameEvent::CardOffered(_))), 1);
+
+    // Too late for a pick of the usual kind.
+    g.run(4.0);
+    for _ in 0..3 {
+        for id in [a, b, c] {
+            watch(&mut g, id, true);
+            watch(&mut g, id, false);
+        }
+    }
+    let late = g.last_offer(c).unwrap();
+    assert_eq!((late.catch_up, late.more, late.cards), (true, 0, offer.cards));
+    g.pick(c, 0);
+    g.pick(d, 0);
+    g.run(0.5);
+    assert_eq!(g.phase(), Phase::Countdown);
+    let cards = |g: &Game| [a, b, c, d].map(|id| g.entry(id).cards.len());
+    assert_eq!(cards(&g), [0, 1, 1, 1]);
+
+    // Two rounds missed, two cards to pick. Whoever has never played gets what others have.
+    g.finish_round(Some(a));
+    watch(&mut g, b, true);
+    for _ in 0..2 {
+        g.until(Phase::CardPick);
+        g.tick();
+        g.pick(c, 0);
+        g.pick(d, 0);
+        g.finish_round(Some(a));
+    }
+    watch(&mut g, b, false);
+    watch(&mut g, s, false);
+    for (id, owed) in [(b, 2), (s, 3)] {
+        for _ in 0..owed {
+            g.pick(id, 0);
+        }
+        watch(&mut g, id, true);
+        watch(&mut g, id, false);
+        assert_eq!(g.entry(id).cards.len(), 3);
+        assert_eq!(g.last_offer(id).unwrap().more, 0);
+    }
+}
+
+/// A match between two survives one of them having a look from outside.
+#[test]
+fn watching_for_a_moment_keeps_the_match() {
+    for patient in [true, false] {
+        let mut g = Game::new(config(0), 2);
+        let (a, b) = (g.ids[0], g.ids[1]);
+        g.finish_round(Some(b));
+        g.until(Phase::CardPick);
+        g.tick();
+        g.pick(a, 0);
+        watch(&mut g, a, true);
+        g.run(if patient { 20.0 } else { timing().rejoin_grace });
+        assert_eq!(g.phase(), Phase::Warmup);
+        watch(&mut g, a, false);
+        g.until(Phase::Countdown);
+        let now = (g.entry(a).cards.len(), g.entry(b).score, g.room.phase().round);
+        assert_eq!(now, if patient { (1, 1, 2) } else { (0, 0, 1) });
+    }
+}
+
+/// Whoever has won the match is at the top, whatever they do while it is being celebrated.
+#[test]
+fn winners_stay_winners() {
+    let ways = ["wish", "watch", "kick", "leave", "return", "goal"];
+    for (way, teams) in ways.into_iter().flat_map(|w| [(w, 0), (w, 2)]) {
+        let config = RoomConfig { points_to_win: 1, private: true, teams, ..config(0) };
+        let mut g = Game::new(config, 4);
+        g.until(Phase::Playing);
+        let (host, b) = (g.ids[0], g.ids[1]);
+        let team = g.entry(b).team;
+        let token = g.room.welcome_for(b).rejoin;
+        let watching = ClientMsg::SetSpectating(true);
+        if way == "wish" {
+            g.room.handle_msg(b, watching.clone());
+        }
+        let before = g.entry(b).deaths;
+        g.finish_round(Some(b));
+        match way {
+            "watch" => g.room.handle_msg(b, watching),
+            "kick" => g.room.handle_msg(host, ClientMsg::Kick { target: b }),
+            "leave" | "return" => g.room.leave(b),
+            "goal" => {
+                let mut s = g.room.settings().clone();
+                s.points_to_win = 5;
+                g.room.handle_msg(host, ClientMsg::SetSettings(Box::new(s)));
+            }
+            _ => {}
+        }
+        g.tick();
+        if way == "return" {
+            g.room.join_as("H", PlayerLook::default(), Some(token)).unwrap();
+        }
+        g.until(Phase::MatchEnd);
+        g.tick();
+        let end = g.log[&host].iter().find_map(|e| match e {
+            GameEvent::MatchEnded { standings, teams, cut_short } => {
+                Some((standings.clone(), teams.clone(), *cut_short))
+            }
+            _ => None,
+        });
+        let (standings, sides, cut_short) = end.expect("an end");
+        let place = standings.iter().position(|s| s.id == b).expect("among them");
+        assert!(place <= (teams > 0) as usize, "{way}: {standings:?}");
+        assert_eq!((standings[place].score, standings[place].deaths), (1, before), "{way}");
+        assert_eq!((standings.len(), cut_short), (4, false), "{way}");
+        assert_eq!(sides.first().map(|t| (Some(t.team), t.score)), team.map(|t| (Some(t), 1)));
+    }
 }
 
 /// The state a client has to keep, fed with nothing but messages.

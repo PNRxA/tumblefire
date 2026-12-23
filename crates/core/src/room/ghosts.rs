@@ -21,6 +21,9 @@
 //! When only one player is left, the round ends as usual, but the match is put on hold rather than
 //! dropped: it goes on as soon as there are two again.
 //!
+//! Those who only watch for a while are treated alike, except that they are still there: see
+//! [`Pause`].
+//!
 //! Ghosts are not members: nobody waits for them, and they do not take up a place. If all the
 //! others have gone, too, the match stands still until somebody comes or the last ghost fades.
 
@@ -37,10 +40,55 @@ pub(super) struct Ghost {
     missed: u8,
 }
 
-impl Ghost {
-    pub fn member(&self) -> &Member {
-        &self.member
+/// What somebody who has gone from playing to watching left behind, for when they change their
+/// mind. Without it, going back and forth would be a way to get another hand of cards.
+pub(super) struct Pause {
+    /// [`Room::clock`] when they stopped.
+    since: u32,
+    side: Side,
+    /// Card picks that took place without them.
+    missed: u8,
+    offer: Option<Offer>,
+    owed: u8,
+    more_picks: u8,
+}
+
+impl Pause {
+    pub fn forgo_cards(&mut self) {
+        self.offer = None;
+        (self.missed, self.owed, self.more_picks) = (0, 0, 0);
     }
+}
+
+impl Member {
+    /// From now on they only watch. `missed` is how many picks they have missed already.
+    pub fn stop_playing(&mut self, clock: u32, missed: u8) {
+        self.pause = Some(Pause {
+            since: clock,
+            side: self.entry.side(),
+            missed,
+            offer: self.offer.take(),
+            owed: std::mem::take(&mut self.owed),
+            more_picks: std::mem::take(&mut self.more_picks),
+        });
+    }
+
+    /// Returns how many picks they have missed, or `None` if they are new to the match.
+    pub fn resume_playing(&mut self) -> Option<u8> {
+        let pause = self.pause.take()?;
+        (self.offer, self.owed, self.more_picks) = (pause.offer, pause.owed, pause.more_picks);
+        Some(pause.missed)
+    }
+
+    /// The others get to pick cards, except for the winner of the round.
+    pub fn sit_out_pick(&mut self, winner: Option<Side>, picks: u8) {
+        if let Some(pause) = self.pause.as_mut().filter(|p| winner != Some(p.side)) {
+            pause.missed = (pause.missed + picks).min(30);
+        }
+    }
+}
+
+impl Ghost {
     pub fn color(&self) -> u8 {
         self.member.entry.look.color
     }
@@ -55,6 +103,7 @@ impl Ghost {
     pub fn reset(&mut self) {
         self.forgo_cards();
         let m = &mut self.member;
+        m.pause = None;
         (m.entry.score, m.entry.kills, m.entry.deaths, m.damage) = (0, 0, 0, 0);
         m.entry.cards.clear();
     }
@@ -62,6 +111,7 @@ impl Ghost {
     /// Everybody but the winner of the round gets to pick cards.
     pub fn miss_pick(&mut self, winner: Option<Side>, picks: u8) {
         self.member.picks = 0;
+        self.member.sit_out_pick(winner, picks);
         if winner != Some(self.member.entry.side()) && !self.member.entry.spectator {
             self.missed = (self.missed + picks).min(30);
         }
@@ -76,6 +126,20 @@ impl Room {
     /// Whether somebody who left might still return.
     pub fn haunted(&self) -> bool {
         !self.ghosts.is_empty()
+    }
+
+    /// Whether somebody may come back into the match: a ghost, or somebody who has only just begun
+    /// to watch.
+    pub(super) fn awaited(&self) -> bool {
+        let grace = ticks(self.config.timing.rejoin_grace);
+        let recent = |p: &Pause| self.clock.wrapping_sub(p.since) < grace;
+        self.haunted() || self.members.values().any(|m| m.pause.as_ref().is_some_and(recent))
+    }
+
+    /// Forgets somebody at once. Returns the token that they could have come back with.
+    pub(super) fn banish(&mut self, id: PlayerId) -> Option<RejoinToken> {
+        let i = self.ghosts.iter().position(|g| g.member.entry.id == id)?;
+        Some(self.ghosts.remove(i).member.token)
     }
 
     /// Whether any of them has something to come back to.
@@ -144,7 +208,12 @@ impl Room {
         spectate: bool,
     ) -> Option<(PlayerId, u8)> {
         let i = self.ghosts.iter().position(|g| g.member.token == token)?;
-        let Ghost { mut member, missed, .. } = self.ghosts.remove(i);
+        let Ghost { mut member, mut missed, .. } = self.ghosts.remove(i);
+        if spectate && !member.entry.spectator {
+            member.stop_playing(self.clock, std::mem::take(&mut missed));
+        } else if !spectate {
+            missed += member.resume_playing().unwrap_or(0);
+        }
         let id = member.entry.id;
         if member.asked != (name.clone(), look) {
             // They changed their mind about that in the meantime.
@@ -164,9 +233,7 @@ impl Room {
             member.entry.score = score;
         }
         self.emit(GameEvent::PlayerJoined(member.entry.clone()));
-        if spectate {
-            member.forgo_cards();
-        } else {
+        if !spectate {
             let stats = Stats::for_player(&member.entry.cards, self.setup.mutators);
             self.sim.add_blob(id, stats);
         }
@@ -175,7 +242,7 @@ impl Room {
         Some((id, missed))
     }
 
-    /// Finds a place in the current phase for somebody who is back.
+    /// Finds a place in the current phase for somebody who is back, or plays again after watching.
     pub(super) fn place_returned(&mut self, id: PlayerId, missed: u8) {
         let out = self.members[&id].spent == Some(self.rounds);
         self.enter_arena(id, !out || self.endless());
@@ -186,7 +253,7 @@ impl Room {
         let fresh = self.sim.tick() + ticks(self.config.timing.catch_up_pick);
         let deadline = self.time_to_pick();
         let over = self.decided() && self.phase == Phase::RoundEnd;
-        let member = self.members.get_mut(&id).expect("just returned");
+        let member = self.members.get_mut(&id).expect("they are back");
         member.owed = if over { 0 } else { member.owed.saturating_add(missed) };
         match &mut member.offer {
             _ if over => member.offer = None,

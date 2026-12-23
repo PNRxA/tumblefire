@@ -17,6 +17,18 @@ pub(super) struct Offer {
     bot_pick_at: Option<Tick>,
 }
 
+/// The winners of a match, as they were when they won it.
+pub(super) struct Champions {
+    team: Option<u8>,
+    standings: Vec<Standing>,
+}
+
+impl Champions {
+    fn include(&self, id: PlayerId) -> bool {
+        self.standings.iter().any(|s| s.id == id)
+    }
+}
+
 /// Joining the card pick later than this before its end yields a catch-up card instead.
 const LATE_PICK_TICKS: u32 = ticks(4.0);
 
@@ -56,6 +68,7 @@ impl Room {
     }
 
     fn drive_bots(&mut self) {
+        self.thinking = 0;
         if self.members.values().all(|m| m.bot.is_none()) {
             return;
         }
@@ -65,19 +78,26 @@ impl Room {
         let props = states.iter().filter_map(|s| Some((*s, &*defs.get(&s.id)?.def)));
         let (map, tick) = (self.sim.map(), self.sim.tick());
         let brief = self.brief();
-        let arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props)
+        let mut arena = Arena::new(map, tick, self.sim.closing(), &players, &bullets, props)
             .with_brief(brief)
+            .with_grid(self.grid.take())
             .with_state(
                 &self.sim.crumble_states(),
                 &self.sim.plate_states(),
                 &self.sim.brick_states(),
             );
         let mut inputs = vec![];
-        for (&id, member) in &mut self.members {
+        let mut bots: Vec<_> = self.members.iter_mut().filter(|(_, m)| m.bot.is_some()).collect();
+        // Those who come first can think as long as they want to, so everybody has a turn at that.
+        let first = tick as usize % bots.len();
+        bots.rotate_left(first);
+        for (&id, member) in bots {
             if let (Some(bot), Some(blob)) = (&mut member.bot, self.sim.blobs().get(&id)) {
                 inputs.push((id, bot.think(&arena, id, blob.stats())));
             }
         }
+        self.thinking = arena.work();
+        self.grid = arena.take_grid();
         for (id, input) in inputs {
             self.sim.set_input(id, input);
         }
@@ -86,6 +106,9 @@ impl Room {
     pub(super) fn on_event(&mut self, event: &GameEvent) {
         if !matches!(self.phase, Phase::Warmup | Phase::Playing) {
             return; // victory laps do not count
+        }
+        if self.phase == Phase::Warmup && self.held {
+            return; // nor does passing the time until the match goes on
         }
         match *event {
             GameEvent::Damaged { id, source: Some(by), amount, .. }
@@ -196,7 +219,7 @@ impl Room {
         let timing = &self.config.timing;
         match self.phase {
             Phase::Warmup => {
-                if self.held && !enough && self.ghosts.is_empty() {
+                if self.held && !enough && !self.awaited() {
                     self.start_warmup();
                 } else if !enough {
                     self.phase_end = None;
@@ -212,7 +235,7 @@ impl Room {
                 }
             }
             Phase::Countdown | Phase::CardPick if !enough => self.hold_match(),
-            Phase::Playing if !enough && self.ghosts.is_empty() => self.start_warmup(),
+            Phase::Playing if !enough && !self.awaited() => self.start_warmup(),
             Phase::Countdown => {
                 if expired {
                     self.start_fighting();
@@ -258,7 +281,7 @@ impl Room {
     /// Clears everything a match accumulates.
     pub(super) fn reset_match(&mut self) {
         self.round = 0;
-        (self.over, self.held) = (false, false);
+        (self.champions, self.held) = (None, false);
         self.last_round = None;
         self.standings.clear();
         self.team_scores.fill(0);
@@ -267,6 +290,7 @@ impl Room {
             (m.entry.score, m.entry.kills, m.entry.deaths, m.damage) = (0, 0, 0, 0);
             m.entry.cards.clear();
             m.forgo_cards();
+            m.pause = None;
             self.sim.set_stats(id, Stats::for_player(&[], self.setup.mutators));
         }
         self.emit(GameEvent::MatchReset);
@@ -281,7 +305,7 @@ impl Room {
     /// One alone cannot play, but if somebody may return, neither of them should lose what they
     /// have.
     fn hold_match(&mut self) {
-        if self.ghosts.is_empty() || self.round == 0 {
+        if !self.awaited() || self.round == 0 {
             return self.start_warmup();
         }
         self.held = true;
@@ -402,8 +426,16 @@ impl Room {
             }
             None => {}
         }
-        self.over = self.decided();
         self.enter(Phase::RoundEnd, Some(self.config.timing.round_end));
+        if self.decided() {
+            let (mut standings, teams) = self.rank();
+            let team = teams.first().map(|t| t.team);
+            match team {
+                Some(_) => standings.retain(|s| self.members[&s.id].entry.team == team),
+                None => standings.truncate(1),
+            }
+            self.champions = Some(Champions { team, standings });
+        }
         self.emit(self.round_ended(winner));
     }
 
@@ -418,15 +450,47 @@ impl Room {
     }
 
     fn team_standings(&self, standings: &[Standing]) -> Vec<TeamStanding> {
-        let of = |id| self.members.get(&id).and_then(|m| m.entry.team);
+        let champions = self.champions.as_ref();
+        let of = |id| match champions.filter(|c| c.include(id)) {
+            Some(champions) => champions.team,
+            None => self.members.get(&id).and_then(|m| m.entry.team),
+        };
         let teams = self.team_scores.iter().zip(0..).map(|(&score, team)| {
             let mates = || standings.iter().filter(|s| of(s.id) == Some(team));
             let kills = mates().map(|s| s.kills).fold(0, u16::saturating_add);
             TeamStanding { team, score, kills, damage: mates().map(|s| s.damage).sum() }
         });
         let mut teams: Vec<TeamStanding> = teams.collect();
-        teams.sort_by_key(|t| (Reverse((t.score, t.kills, t.damage)), t.team));
+        let won = |t: &TeamStanding| champions.is_some_and(|c| c.team == Some(t.team));
+        teams.sort_by_key(|t| (Reverse((won(t), t.score, t.kills, t.damage)), t.team));
         teams
+    }
+
+    /// Everybody who plays, best first, after those who have won the match: a winner who has left
+    /// or only watches now has still won.
+    fn rank(&self) -> (Vec<Standing>, Vec<TeamStanding>) {
+        let champions = self.champions.as_ref();
+        let others = self.fighters().filter(|m| champions.is_none_or(|c| !c.include(m.entry.id)));
+        let mut others: Vec<Standing> = others
+            .map(|m| Standing {
+                id: m.entry.id,
+                score: m.entry.score,
+                kills: m.entry.kills,
+                deaths: m.entry.deaths,
+                damage: m.damage,
+            })
+            .collect();
+        others.sort_by_key(|s| (Reverse((s.score, s.kills)), s.deaths, Reverse(s.damage), s.id));
+        let mut standings = champions.map_or(vec![], |c| c.standings.clone());
+        let first = standings.len();
+        standings.append(&mut others);
+        let teams = self.team_standings(&standings);
+        let rank = |s: &Standing| {
+            let team = self.members.get(&s.id).and_then(|m| m.entry.team);
+            teams.iter().position(|t| Some(t.team) == team)
+        };
+        standings[first..].sort_by_key(rank);
+        (standings, teams)
     }
 
     fn match_ended(&self) -> GameEvent {
@@ -442,29 +506,7 @@ impl Room {
         self.sudden_death = None;
         self.sim.set_closing(0.0);
         self.cut_short = cut_short;
-        // A winner who has left has still won.
-        let goal = self.settings.points_to_win.max(1);
-        let gone = self.ghosts.iter().map(Ghost::member);
-        let gone = gone.filter(|m| !m.entry.spectator && m.entry.score >= goal);
-        let mut standings: Vec<Standing> = self
-            .fighters()
-            .chain(gone)
-            .map(|m| Standing {
-                id: m.entry.id,
-                score: m.entry.score,
-                kills: m.entry.kills,
-                deaths: m.entry.deaths,
-                damage: m.damage,
-            })
-            .collect();
-        standings.sort_by_key(|s| (Reverse((s.score, s.kills)), s.deaths, Reverse(s.damage), s.id));
-        let teams = self.team_standings(&standings);
-        let rank = |s: &Standing| {
-            let team = self.members.get(&s.id).and_then(|m| m.entry.team);
-            teams.iter().position(|t| Some(t.team) == team)
-        };
-        standings.sort_by_key(rank);
-        self.standings = standings;
+        self.standings = self.rank().0;
         self.members.values_mut().for_each(Member::forgo_cards);
         self.ghosts.iter_mut().for_each(Ghost::forgo_cards);
         let timing = &self.config.timing;
@@ -493,7 +535,10 @@ impl Room {
         let everybody = self.settings.mutators.contains(Mutators::WINNER_PICKS);
         let winner = self.last_round.flatten().filter(|_| !everybody);
         let picks = self.picks_per_round();
-        self.members.values_mut().for_each(|m| m.picks = 0);
+        for m in self.members.values_mut() {
+            m.picks = 0;
+            m.sit_out_pick(winner, picks);
+        }
         self.ghosts.iter_mut().for_each(|g| g.miss_pick(winner, picks));
         self.enter(Phase::CardPick, Some(self.config.timing.card_pick));
         let deadline = self.phase_end.unwrap_or_default();
@@ -690,7 +735,7 @@ impl Room {
 
     /// Whether somebody has won the match.
     pub(super) fn decided(&self) -> bool {
-        self.over || self.points().any(|p| p >= self.settings.points_to_win.max(1))
+        self.champions.is_some() || self.points().any(|p| p >= self.settings.points_to_win.max(1))
     }
 
     /// The deadline for regular offers, unless it is too late for another one.

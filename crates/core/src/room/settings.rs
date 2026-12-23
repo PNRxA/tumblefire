@@ -202,7 +202,9 @@ impl Room {
             self.adopt_settings();
             self.announce_setup();
         } else if new.new_match(&old) && self.phase != Phase::MatchEnd {
-            self.end_match(true);
+            // The last round may just be over, though.
+            let won = self.phase == Phase::RoundEnd && self.decided();
+            self.end_match(!won);
         }
         self.balance_bots(false);
     }

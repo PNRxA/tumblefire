@@ -162,6 +162,47 @@ fn everybody_returns_to_the_hill() {
 }
 
 /// Nobody moves, so nobody ever takes the hill, unless somebody starts there.
+/// Bots that are one too many go when they are out, not when they are about to come back.
+#[test]
+fn bots_do_not_vanish_while_waiting_to_respawn() {
+    for (mode, full) in [(Mode::Stock, false), (Mode::Stock, true), (Mode::KingOfTheHill, false)] {
+        let bots = |g: &Game| g.room.roster().filter(|r| r.bot).map(|r| r.id).collect::<Vec<_>>();
+        let mut g = Game::new(self::mode(mode, 0, 3), 1);
+        g.until(Phase::Playing);
+        let [x, y] = bots(&g)[..] else { panic!("two bots") };
+        if full {
+            // Somebody has to go to make room. That is the one without lives.
+            for _ in 0..3 {
+                g.room.eliminate(x);
+                g.run(2.0);
+            }
+            g.room.eliminate(y);
+            g.tick();
+            let mut settings = g.room.settings().clone();
+            settings.max_players = 3;
+            g.room.handle_msg(g.ids[0], ClientMsg::SetSettings(Box::new(settings)));
+            g.join();
+            assert_eq!(bots(&g), [y]);
+            continue;
+        }
+        g.join();
+        assert_eq!(bots(&g).len(), 2);
+        for _ in 0..2 {
+            g.room.eliminate(x);
+            g.run(0.5);
+            assert_eq!((g.phase(), bots(&g).len()), (Phase::Playing, 2), "{mode:?}");
+            assert!(!g.state(x).alive());
+            g.run(1.5);
+            assert!(g.state(x).alive(), "{mode:?}");
+        }
+        if mode == Mode::Stock {
+            g.room.eliminate(x);
+            g.tick();
+            assert_eq!(bots(&g), [y], "out of lives");
+        }
+    }
+}
+
 #[test]
 fn an_idle_hill_ends_at_last() {
     let timing = Timing { hill_limit: 6.0, hill_overtime: 2.0, ..timing() };
