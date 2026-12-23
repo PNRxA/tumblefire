@@ -1,6 +1,6 @@
 use crate::Doorman;
 use crate::limits::Visitors;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -643,6 +643,7 @@ impl RoomTask {
 
     /// Disconnects those whom the room has removed, and keeps them out.
     fn expel(&mut self) {
+        let mut guest_removed = false;
         for (id, why) in self.room.take_removed() {
             let origin = if let Some(client) = self.clients.remove(&id) {
                 tracing::info!(room = %self.code, id, name = %client.name, "removed: {why}");
@@ -661,11 +662,20 @@ impl RoomTask {
                 let time = Duration::from_secs_f32(self.room.config().timing.ban);
                 self.barred.push(Bar { whom: origin, until: Instant::now() + time });
             }
-            if self.house && origin.guest {
-                self.doorman.set_open(false);
-                tracing::info!(room = %self.code, "nobody new can join until the host allows it");
-            }
+            guest_removed |= origin.guest;
         }
+        if self.house && guest_removed {
+            self.doorman.close_after_removal(self.guests());
+            tracing::info!(room = %self.code, "nobody new can join until the host allows it");
+        }
+    }
+
+    /// Where the guests come from who have a place here, even if they are not there at the moment.
+    fn guests(&self) -> Vec<IpAddr> {
+        let away = self.departed.iter().filter(|&(&id, _)| self.room.is_ghost(id));
+        let origins = self.clients.values().map(|c| &c.origin).chain(away.map(|(_, o)| o));
+        let guests: BTreeSet<IpAddr> = origins.filter(|o| o.guest).filter_map(|o| o.peer).collect();
+        guests.into_iter().collect()
     }
 
     /// Has new maps tried out elsewhere, so that the room does not stand still meanwhile.

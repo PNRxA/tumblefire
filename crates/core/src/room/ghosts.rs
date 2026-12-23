@@ -169,7 +169,8 @@ impl Room {
         humans.find(|(_, m)| m.token == token).map(|(&id, _)| id)
     }
 
-    pub(super) fn is_ghost(&self, id: PlayerId) -> bool {
+    /// Whether somebody with this id has left and might still return.
+    pub fn is_ghost(&self, id: PlayerId) -> bool {
         self.ghosts.iter().any(|g| g.member.entry.id == id)
     }
 
