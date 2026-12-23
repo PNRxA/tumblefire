@@ -2,3 +2,4 @@
 !Cargo.toml
 !Cargo.lock
 !crates
+!tools/package/crate_licenses.py

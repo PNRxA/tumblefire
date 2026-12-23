@@ -16,6 +16,19 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p tumblefire-server --bin tumblefire-server \
     && cp target/release/tumblefire-server /usr/local/bin/
 
+# The notices of all that is inside, as in the archives of the server. The image of Rust has no Python,
+# so this one borrows its cargo.
+FROM python:3.13-slim-bookworm AS notices
+WORKDIR /src
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+COPY --from=build /src .
+COPY tools/package/crate_licenses.py tools/package/
+RUN --mount=type=bind,from=build,source=/usr/local/rustup,target=/usr/local/rustup \
+    --mount=type=bind,from=build,source=/usr/local/cargo/bin,target=/usr/local/cargo/bin \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    PATH="$CARGO_HOME/bin:$PATH" python3 tools/package/crate_licenses.py > /licenses.txt
+
 FROM debian:bookworm-slim
 ARG VERSION=dev
 # `source` also links the package on ghcr.io to the repository.
@@ -27,6 +40,7 @@ LABEL org.opencontainers.image.title="Tumblefire server" \
 # /data is for any user (--user), as a new volume takes over who may write there.
 RUN useradd --system --no-create-home tumblefire && mkdir -m 1777 /data
 COPY --from=build /usr/local/bin/tumblefire-server /usr/local/bin/
+COPY --from=notices /licenses.txt /usr/share/doc/tumblefire-server/
 USER tumblefire
 EXPOSE 7777
 ENTRYPOINT ["tumblefire-server"]

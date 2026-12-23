@@ -17,16 +17,21 @@
 #       tag as well, and have nothing to do with anybody else's release. One of the files is
 #       SHA256SUMS.txt, for the others.
 #   scripts/release.sh release-id <tag>
-#       Print `release=`, by which `add` recognises it.
+#       Print `release=`, by which `add` recognises it, and `public=`: false if it is the draft of a
+#       person, who has yet to publish it.
 #   scripts/release.sh add [--dry-run] <release> <tag> <commit> <first sums> <file>...
 #       Attach more files, some time later, and touch nothing else. Their checksums are added to the
 #       SHA256SUMS.txt that is there, or to the first ones, should it have got lost.
 #   scripts/release.sh wait-for <job> <minutes>
-#       Wait until that job of this run is over, but only for so long until it starts. Fail if it did.
+#       Wait until that job of this run is over, but only for so long until it starts. Prints
+#         tried=  true if it succeeded, false if there was no machine for it
+#       and fails if it did, or if it had no machine now, but failed when it last had one.
 #   scripts/release.sh failed <event> <tag>
 #       Explain what to do about a release that got no downloads.
 #   scripts/release.sh failed-mac <publish?> <tag>
 #       The same if only those for the Mac are missing.
+#   scripts/release.sh complete <publish?> <public?> <tag> <tried?>
+#       Say that nothing is missing, as a run without a machine for `wait-for` may look failed.
 #   scripts/release.sh check-public ghcr.io/<owner>/<image> <tag>
 #       Say what to click if not everybody can pull the image. Never fails.
 #   scripts/release.sh dockerhub <image> <digest> <tag>...
@@ -287,7 +292,9 @@ publish() {
       # Left behind by an attempt of ours that was cut off while creating it.
       "${run[@]}" gh release edit "$tag" --draft=false
     elif [[ "$draft" == true ]]; then
-      say "The release for $tag is still a draft: publish it when you are ready." ""
+      say "The release for $tag is still a draft: publish it when you are ready. The container image" \
+        "is not published before that. Afterwards, open the job \`publish\` of this run and press" \
+        "**Re-run job**, or it never will be." ""
     fi
   fi
   report "$dry" "$tag" "$@"
@@ -295,15 +302,19 @@ publish() {
 }
 
 release-id() {
-  local release="" all
+  local tag="$1" all draft author release public
   for _ in 1 2 3 4 5; do
     all="$(releases)" || unanswered "which releases there are"
-    release="$(of_tag "$1" <<< "$all" | cut -f6)"
-    if [[ -n "$release" ]]; then break; fi
-    sleep "${PAUSE:-10}" # It was made a moment ago.
+    IFS=$'\t' read -r draft _ _ author _ release _ <<< "$(of_tag "$tag" <<< "$all")"
+    if [[ -n "${release:-}" && "$draft $author" != "true github-actions[bot]" ]]; then
+      public=true
+      if [[ "$draft" == true ]]; then public=false; fi
+      printf '%s\n' "release=$release" "public=$public"
+      return
+    fi
+    sleep "${PAUSE:-10}" # It was made, or published, a moment ago.
   done
-  if [[ -z "$release" ]]; then refuse "There is no release $1" "Although there should be one by now."; fi
-  echo "release=$release"
+  refuse "There is no release $tag" "Although there should be one by now."
 }
 
 add() {
@@ -325,36 +336,81 @@ add() {
   report "$dry" "$tag" "$@"
 }
 
+# How a job of this run is doing, in that attempt of it: `waiting`, `running`, `good`, `bad`, or `none`
+# if there was no machine for it. GitHub says "cancelled" for that, but also if a job took too long,
+# and then it did have a machine. The steps are asked as well, as `continue-on-error` is not meant to
+# hide anything from this.
+state_of() { # <job> <attempt>
+  local jobs
+  # shellcheck disable=SC2016 # $steps is for jq.
+  jobs="$(gh api --paginate \
+    "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$2/jobs?per_page=100" --jq \
+    '.jobs[] | (.steps // []) as $steps | [.name,
+      if .status != "completed" then (if .status == "in_progress" then "running" else "waiting" end)
+      elif .conclusion == "success" and all($steps[]; .conclusion == "success" or .conclusion == "skipped")
+        then "good"
+      elif (.conclusion == "cancelled" or .conclusion == "skipped") and (.runner_name // "") == ""
+        and $steps == [] then "none"
+      else "bad" end] | @tsv')" || return
+  # GitHub adds the values of a matrix: `name (linux, ubuntu-latest)`. Of several, the worst counts.
+  awk -F'\t' -v name="$1" '
+    BEGIN {split("bad running waiting none good", order, " ")}
+    $1 == name || index($1, name " (") == 1 {seen[$2]}
+    END {for (i = 1; i <= 5; i++) if (order[i] in seen) {print order[i]; exit}}' <<< "$jobs"
+}
+
 # `needs` would wait for a day if there is no machine for the job.
 wait-for() {
-  local name="$1" minutes="$2" began=$SECONDS jobs status result silent=0
+  local name="$1" minutes="$2" began=$SECONDS state silent=0 attempt
   while true; do
-    if jobs="$(gh api --paginate \
-      "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-      --jq '.jobs[] | [.name, .status, .conclusion // "-"] | @tsv')"; then
+    if state="$(state_of "$name" "$GITHUB_RUN_ATTEMPT")"; then
       silent=0
-      # GitHub adds the values of a matrix: `name (linux, ubuntu-latest)`.
-      IFS=$'\t' read -r _ status result <<< \
-        "$(awk -F'\t' -v name="$name" '$1 == name || index($1, name " (") == 1' <<< "$jobs")"
-      echo "$name: ${status:-not there yet} ${result:-}" >&2
-      if [[ "${status:-}" == completed ]]; then
-        if [[ "$result" == failure ]]; then
-          refuse "\"$name\" has failed" "Its log says why. So the downloads for the Mac are not published."
-        fi
-        return
-      elif [[ "${status:-}" != in_progress && $((SECONDS - began)) -ge $((minutes * 60)) ]]; then
-        if [[ -z "${status:-}" ]]; then
-          echo "::warning::There is no job \"$name\" in this run. Is that still its name?" >&2
-        fi
-        say "GitHub has had no machine for \"$name\" in $minutes minutes, so it goes without."
-        return
-      fi
+      echo "$name: ${state:-not there yet}" >&2
+      case "$state" in
+        good) echo "tried=true"; return ;;
+        bad) refuse-failed "$name" "" ;;
+        none) break ;;
+        running) ;;
+        *)
+          if [[ $((SECONDS - began)) -ge $((minutes * 60)) ]]; then
+            if [[ -z "$state" ]]; then
+              echo "::warning::There is no job \"$name\" in this run. Is that still its name?" >&2
+            fi
+            break
+          fi
+          ;;
+      esac
     else
       silent=$((silent + 1))
       if [[ $silent -ge 10 ]]; then unanswered "how \"$name\" is doing"; fi
     fi
     sleep "${PAUSE:-30}"
   done
+
+  # What counts then is the last time that it had one.
+  for ((attempt = GITHUB_RUN_ATTEMPT - 1; attempt > 0; attempt--)); do
+    silent=0
+    until state="$(state_of "$name" "$attempt")"; do
+      silent=$((silent + 1))
+      if [[ $silent -ge 10 ]]; then unanswered "how \"$name\" did in attempt $attempt"; fi
+      sleep "${PAUSE:-30}"
+    done
+    echo "$name, attempt $attempt: ${state:-not there}" >&2
+    case "$state" in
+      good) break ;;
+      bad) refuse-failed "$name" "$attempt" ;;
+    esac
+  done
+  say "GitHub had no machine for \"$name\", so it goes without."
+  echo "tried=false"
+}
+refuse-failed() { # <job> <attempt, if it was an earlier one>
+  local when=""
+  if [[ -n "$2" ]]; then when=" in attempt $2 of this run, and GitHub has had no machine for it since"; fi
+  refuse "\"$1\" has failed" \
+    "It failed or was cut off$when. Its log says why. So the downloads for the Mac are not published." "" \
+    "If that was bad luck, press **Re-run jobs > Re-run failed jobs**. Should that leave out this job, use" \
+    "*Re-run all jobs*."
 }
 
 failed() {
@@ -385,6 +441,22 @@ failed-mac() {
     "Press **Re-run jobs > Re-run failed jobs** at the top of this page. That only repeats the Mac, and" \
     "adds it to the release. Unless this page gives another reason: some do not go away by trying again." \
     "If it needs a change to the code, release a new version."
+}
+
+complete() {
+  local publish="$1" public="$2" tag="$3" tried="$4"
+  if [[ "$publish" != true ]]; then
+    say "## All is well" "" "The trial is complete, with the Mac. Nothing was published."
+  elif [[ "$public" != true ]]; then
+    say "## All downloads are there" "" \
+      "Those for the Mac too. They wait in the draft of $tag, until somebody publishes it."
+  else
+    say "## All is well" "" "[$tag]($(page "$tag")) is complete, with the downloads for the Mac."
+  fi
+  if [[ "$tried" != true ]]; then
+    say "" "The Mac's were only tried on an Intel processor, as GitHub had no machine with Apple silicon." \
+      "**If this run is shown as failed or cancelled, that is only why.** There is nothing to repeat."
+  fi
 }
 
 # Without its key the address would still be one, just not of a server that players can reach.
@@ -579,7 +651,7 @@ command="${1:?usage: see the top of release.sh}"
 shift
 case "$command" in
   plan | vacant | image-tags | publish | release-id | add | wait-for | failed | failed-mac | \
-    check-public | dockerhub | dockerhub-check | lilypad)
+    complete | check-public | dockerhub | dockerhub-check | lilypad)
     "$command" "$@"
     ;;
   *) echo "unknown command: $command" >&2; exit 2 ;;

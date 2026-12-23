@@ -10,7 +10,7 @@ export PATH="$work/bin:$PATH" PRETENDED="$work"
 
 # The stand-in for `gh`. Keeps releases.json, tags.json and assets/<release>/<file> as GitHub would,
 # notes in `calls` what changes something, and fails at what `trouble` says. The jobs of a run are in
-# jobs.<n>, for the n-th time somebody asks.
+# jobs.<n>, for the n-th time somebody asks, and those of its earlier attempts in attempt.<n>.
 mkdir "$work/bin"
 cat > "$work/bin/gh" << 'END'
 #!/usr/bin/env bash
@@ -47,7 +47,11 @@ if [[ "$1" == api && "$2" != --method ]]; then
       fail_if content
       id="${4##*/}"
       cat "assets/${id/+//}" ;;
-    *"/actions/runs/77/attempts/2/jobs?per_page=100 "*)
+    *"/actions/runs/77/attempts/"[12]"/jobs?per_page=100 "*)
+      attempt="${3%/jobs*}" attempt="${attempt##*/}"
+      [[ "$trouble" != "attempt $attempt" ]] || exit 1
+      jq -r "$5" "attempt.$attempt" ;;
+    *"/actions/runs/77/attempts/3/jobs?per_page=100 "*)
       asked=$(($(cat asked) + 1))
       echo $asked > asked
       [[ -f jobs.$asked ]] || exit 1
@@ -319,7 +323,7 @@ for kind in "release v0.2.0" "prerelease v0.2.0" "release v0.2.0 $bot 77"; do
   given "$kind" "tag v0.2.0 $here"
   "$release" "${old[@]}" > /dev/null 2>&1
   before="$(cat releases.json)"
-  expect "$kind: which one" "release=1" release-id v0.2.0
+  expect "$kind: which one" $'release=1\npublic=true' release-id v0.2.0
   changes "$kind: the Mac" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
   same "$kind: checksums" "$everything" "$(published 1)"
   changes "$kind: the Mac again" "$upload_mac" "${add[@]}"
@@ -360,6 +364,24 @@ same "and so is what they say" "$before" "$(cat releases.json)"
 expect "latest stays with it" "0.3.0 latest" image-tags v0.3.0
 
 expect "the release is gone, which one" "failed" release-id v0.1.0
+
+# A draft of a person gets its files, but its image is not published before it is.
+given "draft v0.2.0" "tag v0.2.0 $here"
+: > "$GITHUB_STEP_SUMMARY"
+changes "somebody's draft" "$(attach)" "${old[@]}"
+same "it is still one" "true" "$(jq '.[0].draft' releases.json)"
+same "and says what to do about the image" 1 "$(grep -c "Re-run job\*\*" "$GITHUB_STEP_SUMMARY")"
+expect "it is not public" $'release=1\npublic=false' release-id v0.2.0
+jq '.[0].draft = false' releases.json > new.json
+mv new.json releases.json
+expect "until somebody publishes it" $'release=1\npublic=true' release-id v0.2.0
+workflow="$(dirname "$release")/../.github/workflows/release.yml"
+same "and the image waits for that" 1 "$(sed -n '/^  publish-image:/,/^    steps:/p' "$workflow" |
+  grep -c "^    if: .* || needs.publish.outputs.public == 'true'$")"
+given "draft v0.2.0" "release v0.2.0"
+expect "a draft next to the release" $'release=2\npublic=true' release-id v0.2.0
+given "draft v0.2.0 $bot 77"
+expect "our own should be public by then" "failed" release-id v0.2.0
 given "tag v0.2.0 $here"
 refuses "the release is gone" "is gone" "${add[@]}"
 given "release v0.1.0" "release v0.2.0" "tag v0.2.0 $here"
@@ -389,38 +411,102 @@ expect "and in a release" "" failed-mac true v0.2.0
 
 # How long to wait for Apple silicon. Each word is an answer: <status>/<result>.
 job="try on Apple silicon"
-workflow="$(dirname "$release")/../.github/workflows/release.yml"
 same "the job has the name that is waited for" "    name: $job" "$(grep -x "    name: $job" "$workflow")"
 same "and that is what is waited for" 1 "$(grep -c "wait-for \"$job\" " "$workflow")"
-waits() { # <what> <times asked> <minutes> <answer>...
-  local what="$1" times="$2" minutes="$3" n=0 answer
-  shift 3
+jobs_of() { # <answer>
+  local status="${1%%/*}" result="${1#*/}"
+  # As GitHub calls a job with a matrix. The steps, and `runner_name`, are only there if it had a machine.
+  jq -n --arg name "$job (macos-universal, macos-latest)" --arg status "$status" \
+    --arg result "${result%%/*}" --arg machine "${result#*/}" \
+    '{jobs: ([{name: "try (windows)", status: "completed", conclusion: "failure", runner_name: "a", steps: []}] +
+      if $status == "absent" then [] else
+        [{$name, $status, conclusion: (if $result == "" then null else $result end)} +
+          if $machine == "none" then {runner_name: "", steps: []}
+          else {runner_name: "GitHub Actions 5", steps: [{name: "Set up job", conclusion: "success"},
+            {name: "Verify", conclusion: "skipped"}, {name: "Play", conclusion: $machine}]} end]
+      end)}'
+}
+# How the job did in earlier attempts of the run, for the tests that follow.
+earlier() { # <answer> <answer>
+  jobs_of "$1" > attempt.1
+  jobs_of "$2" > attempt.2
+}
+waits() { # <what> <"tried", "without" or "stop"> <times asked> <minutes> <answer>...
+  local what="$1" expected="$2" times="$3" minutes="$4" n=0 answer got
+  shift 4
   rm -f jobs.*
   echo 0 > asked
+  : > "$GITHUB_STEP_SUMMARY"
   for answer in "$@"; do
     n=$((n + 1))
-    if [[ $answer == none ]]; then continue; fi
-    # As GitHub calls a job with a matrix.
-    jq -n --arg name "$job (macos-universal, macos-latest)" --arg status "${answer%/*}" --arg result "${answer#*/}" \
-      '{jobs: ([{name: "try (windows)", status: "completed", conclusion: "failure"}] +
-        if $status == "absent" then [] else
-          [{$name, $status, conclusion: (if $result == "" then null else $result end)}] end)}' > jobs.$n
+    case "$answer" in
+      no-answer) ;;
+      *.json) cp "$answer" jobs.$n ;;
+      *) jobs_of "$answer" > jobs.$n ;;
+    esac
   done
-  if GITHUB_RUN_ATTEMPT=2 "$release" wait-for "$job" "$minutes" > /dev/null 2>&1; then
-    answer=on
-  else
-    answer=stop
-  fi
-  same "$what" "$times" "$answer after $(cat asked)"
+  got="$(GITHUB_RUN_ATTEMPT=3 "$release" wait-for "$job" "$minutes" 2> /dev/null)" || got=stop
+  case "$got" in
+    tried=true) got=tried ;;
+    tried=false) got=without ;;
+  esac
+  same "$what" "$expected after $times" "$got after $(cat asked)"
 }
-waits "it succeeds" "on after 4" 9 absent/ queued/ in_progress/ completed/success
-waits "it fails" "stop after 2" 9 in_progress/ completed/failure
-waits "it is cancelled" "on after 2" 9 queued/ completed/cancelled
-waits "there is no machine" "on after 1" 0 queued/
-waits "there is no such job" "on after 1" 0 absent/
-waits "it has started just in time" "stop after 3" 0 in_progress/ in_progress/ completed/failure
-waits "GitHub does not answer once" "on after 3" 9 queued/ none completed/success
-waits "GitHub does not answer" "stop after 10" 0
+succeeded=completed/success/success
+failed=completed/failure/failure
+no_machine=completed/cancelled/none
+earlier absent//none $no_machine
+waits "it succeeds" tried 4 9 absent//none queued//none in_progress//success $succeeded
+waits "it fails" stop 2 9 in_progress//success $failed
+waits "GitHub gives up looking for a machine" without 2 9 queued//none $no_machine
+waits "its time was up" stop 2 9 in_progress//success completed/cancelled/cancelled
+waits "its time was up between two steps" stop 1 9 completed/cancelled/success
+waits "it failed, whatever GitHub makes of it" stop 1 9 completed/success/failure
+waits "there is no machine" without 1 0 queued//none
+two="$(jobs_of $succeeded | jq -c '.jobs[1]')"
+jobs_of $failed | jq --argjson two "$two" '.jobs |= .[:1] + [$two] + .[1:]' > two.json
+waits "one of two fails" stop 1 9 two.json
+waits "there is no such job" without 1 0 absent//none
+waits "it has started just in time" stop 3 0 in_progress//success in_progress//success $failed
+waits "GitHub does not answer once" tried 3 9 queued//none no-answer $succeeded
+waits "GitHub does not answer" stop 10 0
+
+# "Re-run failed jobs", and this time there is no machine.
+for now in $no_machine queued//none; do
+  for before in $failed completed/cancelled/cancelled; do
+    earlier absent//none "$before"
+    waits "$before, then $now" stop 1 0 "$now"
+    same "and it says when" 1 "$(grep -c "in attempt 2 of this run" "$GITHUB_STEP_SUMMARY")"
+    earlier "$before" $no_machine
+    waits "$before, twice $now" stop 1 0 "$now"
+    earlier "$before" $succeeded
+    waits "$before, but then it succeeded, then $now" without 1 0 "$now"
+    earlier $succeeded "$before"
+    waits "$before, after it had succeeded, then $now" stop 1 0 "$now"
+  done
+  earlier $no_machine completed/skipped/none
+  waits "never a machine, now $now" without 1 0 "$now"
+done
+earlier $failed $failed
+waits "it failed, and now succeeds" tried 1 9 $succeeded
+earlier $no_machine $no_machine
+trouble "attempt 1"
+waits "GitHub does not answer about an earlier attempt" stop 1 0 $no_machine
+trouble ""
+
+# The last word.
+says() { # <what> <words> <arguments of `complete`>...
+  : > "$GITHUB_STEP_SUMMARY"
+  expect "$1" "" complete "${@:3}"
+  same "$1: $2" 1 "$(grep -cF -- "$2" "$GITHUB_STEP_SUMMARY")"
+  same "$1: is red explained?" "$([[ "${*: -1}" == true ]] && echo 0 || echo 1)" \
+    "$(grep -c "shown as failed" "$GITHUB_STEP_SUMMARY")"
+}
+for tried in true false; do
+  says "a trial" "Nothing was published" false "" v0.0.0-test.g1234567 $tried
+  says "a release" "is complete" true true v0.2.0 $tried
+  says "a draft" "until somebody publishes it" true false v0.2.0 $tried
+done
 
 # ---------------------------------------------------------------- `latest`
 

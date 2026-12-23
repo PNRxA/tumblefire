@@ -58,16 +58,20 @@ Look at the run. The jobs for the Mac have `macos` or `mac` in their names, or `
 
 - **One of them is still waiting for a machine** (yellow): nothing is wrong. Leave it alone, and the
   downloads appear by themselves. After a day GitHub gives up, and the run turns red or grey.
-- **The run is red or grey**: press **Re-run jobs > Re-run failed jobs**. That repeats only what is
-  missing. What is released already stays as it is.
+- **The run says "All is well"**, in the summary of the job `complete`: nothing is missing, whatever
+  the colour of the run. GitHub had no Mac with Apple silicon, that is all.
+- **Otherwise, if the run is red or grey**: press **Re-run jobs > Re-run failed jobs**. That repeats
+  only what is missing. What is released already stays as it is.
 - **You do not want to wait**: press **Cancel workflow** once the jobs `publish`, `publish-image` and
   `publish-dockerhub` are green. The release stays, without the Mac. *Re-run failed jobs* is still
   possible within a week.
 - **It fails again and again**: the job says why. If the code needs fixing, release a new version.
 
 Before the downloads for the Mac are published, they are tried on a Mac with an Intel processor. One
-with Apple silicon tries them as well, but if GitHub has none within 20 minutes, that is skipped; the
-job may then go on waiting for a while without any effect, and can be cancelled along with the run.
+with Apple silicon tries them as well, but if GitHub has none within 20 minutes, that is skipped. (It
+often gives up after 15, and shows that job as cancelled.) If the job did get a machine, and failed or
+took too long, the downloads are held back. They stay so when you re-run it and there is no machine this
+time: what counts is the last time that there was one.
 
 `SHA256SUMS.txt` is there with the first downloads. The lines for the Mac are added to it right
 before the downloads.
@@ -84,7 +88,8 @@ downloaded it still has it.
 2. **Choose a tag**: type a new one, such as `v0.2.0`, and pick **Create new tag**. Leave the target
    at `main`.
 3. Write a title and notes, or press **Generate release notes**.
-4. **Publish release**. A draft does nothing until then.
+4. **Publish release**. A draft does nothing until then, unless you push its tag
+   [yourself](#from-git).
 5. Wait 20 to 25 minutes. The downloads appear on the release by themselves, those for the Mac
    perhaps [later](#if-the-mac-is-missing). Until then, it is there without them, which is the
    drawback of this way.
@@ -102,6 +107,11 @@ git tag v0.2.0 && git push origin v0.2.0
 
 This builds the same, and creates the release when Linux and Windows are ready, with generated notes.
 Tags with a `-` become prereleases.
+
+If you have saved a draft for that tag, it gets the files and stays a draft, so that you can look at
+them first. The container image is not published then, as `latest` would be ahead of the release. After
+publishing the draft, open the job `publish` of the run and press **Re-run job**, which goes on with
+the image. (After more than a week, *Re-run all jobs*.)
 
 ### If no downloads appear
 
@@ -225,11 +235,13 @@ The release workflow
 5. builds the server's container image and shakes hands with it, and runs the checks of `ci.yml`,
 6. **only for a release, and if all of that went well for Linux and Windows**: creates the tag and the
    release with their files, or attaches them to the release that is there
-   (`scripts/release.sh publish`), then pushes the image to ghcr.io, then copies it to Docker Hub. Only
-   then is it decided whether it is `latest`,
+   (`scripts/release.sh publish`), then, unless that is still a draft, pushes the image to ghcr.io, then
+   copies it to Docker Hub. Only then is it decided whether it is `latest`,
 7. adds the files for the Mac to the same release, whenever they are ready
    (`scripts/release.sh add`). That changes nothing else: neither the notes nor what is `latest`. If the
-   release or its tag was replaced in the meantime, it leaves the new one alone.
+   release or its tag was replaced in the meantime, it leaves the new one alone,
+8. says so when nothing is missing (`complete`), as GitHub may count a run as failed if there was no
+   machine for `try-apple-silicon`.
 
 The Mac has jobs of its own, with the same steps as the others: `build-mac`, `package-mac`, `try-mac`,
 `try-apple-silicon` and `publish-mac`. Several runs may build at the same time, but only one at a time

@@ -1,7 +1,8 @@
 # Third-party notices
 
 What Tumblefire is built from. Every download contains the full texts, in `licenses/` (game) or
-`licenses.txt` (server); they are collected by `tools/package/licenses.sh`.
+`licenses.txt` (server); they are collected by `tools/package/licenses.sh`. The server's container image
+has them in `/usr/share/doc/tumblefire-server/licenses.txt`.
 
 | Component | Used for | Licence |
 |---|---|---|

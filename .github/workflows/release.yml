@@ -375,6 +375,9 @@ jobs:
           - { platform: macos-universal, os: macos-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    # Without a machine GitHub cancels it after a while, which is no reason to call the whole run
+    # failed. If it does fail, `await-apple-silicon` sees that, and fails in its place.
+    continue-on-error: true
     env: *try-env
     steps: *try
   await-apple-silicon:
@@ -385,12 +388,15 @@ jobs:
     permissions:
       contents: read
       actions: read # to see how the other job is doing
+    outputs:
+      tried: ${{ steps.wait.outputs.tried }}
     steps:
       - uses: actions/checkout@v7
-      - env:
+      - id: wait
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: scripts/release.sh wait-for "try on Apple silicon" 20
+        run: scripts/release.sh wait-for "try on Apple silicon" 20 | tee -a "$GITHUB_OUTPUT"
 
   image:
     name: server image
@@ -409,6 +415,11 @@ jobs:
         run: |
           docker run --rm "$IMAGE" --version | tee version.txt
           grep -F " $RELEASE_VERSION" version.txt
+          # The notices of what is inside. (Not `grep -q`, which would hang up on Docker.)
+          docker run --rm --entrypoint cat "$IMAGE" /usr/share/doc/tumblefire-server/licenses.txt \
+            > licenses.txt
+          grep "^iroh [0-9]" licenses.txt
+          grep -c "Permission is hereby granted" licenses.txt
           # Any user will do (99:100 is Unraid's), and it writes nothing.
           docker run -d --name server --user 99:100 --read-only -p 7777:7777 "$IMAGE"
           sleep 2
@@ -443,6 +454,8 @@ jobs:
       contents: write
     outputs:
       release: ${{ steps.release.outputs.release }}
+      # `false` if it is still somebody's draft; nothing in a trial.
+      public: ${{ steps.release.outputs.public }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -547,9 +560,11 @@ jobs:
           scripts/release.sh add "${options[@]}" "$RELEASE" "$TAG" "$GITHUB_SHA" \
             first/SHA256SUMS.txt release/*
 
-  # After the release, so that `latest` never points to something that was not released.
+  # After the release, so that `latest` never points to something that was not released. Not while it
+  # is a draft, for the same reason.
   publish-image:
     needs: [plan, publish]
+    if: needs.plan.outputs.publish == 'false' || needs.publish.outputs.public == 'true'
     # One release after the other, whatever their tags, or the older one might win `latest`.
     concurrency:
       group: publish-image-${{ needs.plan.outputs.publish == 'true' && 'release' || github.run_id }}
@@ -670,3 +685,23 @@ jobs:
           scripts/release.sh failed-mac "$PUBLISH" "$TAG"
           echo "::error::The downloads for the Mac are missing; see the summary"
           exit 1
+
+  # The last word, for a run that may be shown as failed only because GitHub had no machine.
+  complete:
+    needs: [plan, publish, publish-mac, publish-image, publish-dockerhub, await-apple-silicon]
+    # Not in every case are there images to publish.
+    if: >-
+      ${{ !cancelled() && needs.publish-mac.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.publish-image.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.publish-dockerhub.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+          PUBLIC: ${{ needs.publish.outputs.public }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          TRIED: ${{ needs.await-apple-silicon.outputs.tried }}
+        run: scripts/release.sh complete "$PUBLISH" "$PUBLIC" "$TAG" "$TRIED"
