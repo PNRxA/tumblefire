@@ -367,6 +367,9 @@ impl Editor {
                     // Leaves the original where it is.
                     let part = model::extract(&base, &items);
                     items = model::add(&mut base, &part, self.mirror);
+                    if !self.fits(&base) {
+                        return;
+                    }
                     self.doc.preview(base.clone());
                     self.doc.sel = items.clone();
                 }
@@ -393,6 +396,9 @@ impl Editor {
                 let part = self.draft(make, &base, self.start, at);
                 let mut map = (*base).clone();
                 let sel = model::add(&mut map, &part, self.mirror);
+                if !self.fits(&map) {
+                    return;
+                }
                 self.doc.preview(map);
                 self.doc.sel = sel;
                 self.gesture = Gesture::Draw { make, base };
@@ -427,11 +433,16 @@ impl Editor {
         }
     }
 
-    fn finish_gesture(&mut self) {
-        if self.busy() {
-            self.gesture = Gesture::None;
-            self.doc.finish();
-        }
+    /// Lets go of whatever is being dragged, where it is.
+    pub fn finish_gesture(&mut self) {
+        self.gesture = Gesture::None;
+        self.doc.finish();
+    }
+
+    /// Whether the map may become this one. If not, the player is told.
+    fn fits(&mut self, map: &MapDef) -> bool {
+        self.say = model::no_room(self.map(), map).or(self.say.take());
+        model::no_room(self.map(), map).is_none()
     }
 
     fn moved(&self, base: &MapDef, items: &Selection, by: Vec2) -> MapDef {
@@ -917,8 +928,10 @@ impl Editor {
     fn insert(&mut self, part: &MapDef) {
         let mut map = self.map().clone();
         let sel = model::add(&mut map, part, self.mirror);
-        self.doc.change(None, map);
-        self.doc.select(sel);
+        if self.fits(&map) {
+            self.doc.change(None, map);
+            self.doc.select(sel);
+        }
     }
 
     /// Props at a point, the topmost first.
@@ -958,6 +971,9 @@ impl Editor {
             }
         }
         let at = base.joints.len();
+        if !self.fits(&map) {
+            return;
+        }
         self.doc.change(None, map);
         self.doc.select([Item::Joint(at)].into());
         if !self.mods.shift {
@@ -1130,7 +1146,8 @@ impl Editor {
 
     pub fn set(&mut self, id: Id, value: Value) {
         let sel = self.doc.sel.clone();
-        // A number that is being dragged is one step, one after the other are two.
+        // A number that is being dragged is one step, one after the other are two: the document
+        // is paused whenever a button goes down, see `Hand`.
         let topic = matches!(value, Value::Number(_)).then(|| topic(id));
         self.apply(topic, &sel, |map, items| fields::set(map, items, id, value));
     }
@@ -1221,26 +1238,20 @@ impl Editor {
     /// Swaps left and right of the selection, where it is.
     pub fn flip(&mut self) {
         self.finish_gesture();
-        let sel = self.doc.sel.clone();
-        let part = model::extract(self.map(), &sel);
-        let Some((lo, hi)) = model::bounds_of(self.map(), &sel) else { return };
-        let mut part = model::mirrored(&part);
-        model::shift(&mut part, vec2(lo.x + hi.x, 0.0));
         let mut map = self.map().clone();
-        // Joints to what is not selected would be lost; those stay as they are.
-        let tied = map.joints.iter().any(|j| {
-            let held: Vec<bool> = model::holds(j).map(|p| sel.contains(&Item::Prop(p))).collect();
-            held.contains(&true) && held.contains(&false)
-        });
-        if tied {
-            self.say = Some("Select the whole contraption to flip it".into());
-            return;
+        let sel = &self.doc.sel;
+        let Some((lo, hi)) = model::bounds_of(&map, sel) else { return };
+        let twins = if self.mirror { model::with_twins(&map, sel) } else { Selection::new() };
+        // The images turn around the image of that place.
+        let sides = [(sel.clone(), lo.x + hi.x), (&twins - sel, -lo.x - hi.x)];
+        for (items, axis) in sides.into_iter().filter(|s| !s.0.is_empty()) {
+            let Some(items) = model::with_joints(&map, &items) else {
+                self.say = Some("Select the whole contraption to flip it".into());
+                return;
+            };
+            model::flip_over(&mut map, &items, axis);
         }
-        let gone = if self.mirror { model::with_twins(&map, &sel) } else { sel };
-        model::remove(&mut map, &gone);
-        let sel = model::add(&mut map, &part, self.mirror);
         self.doc.change(None, map);
-        self.doc.select(sel);
     }
 
     /// Adds the mirror image of the selection on the other side.
@@ -1259,14 +1270,19 @@ impl Editor {
         }
         let mut map = self.map().clone();
         let sel = model::insert(&mut map, &model::mirrored(&part));
-        self.doc.change(None, map);
-        self.doc.select(sel);
+        if self.fits(&map) {
+            self.doc.change(None, map);
+            self.doc.select(sel);
+        }
     }
 
     /// Makes one side of the map look like the other.
     pub fn symmetric(&mut self, left: bool) {
         self.finish_gesture();
         let map = model::make_symmetric(self.map(), left);
+        if !self.fits(&map) {
+            return;
+        }
         self.doc.select(Selection::new());
         if !self.doc.change(None, map) {
             self.say = Some("Both sides are the same already".into());

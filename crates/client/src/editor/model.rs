@@ -714,6 +714,10 @@ fn flip_motion(motion: &mut Option<MotionDef>) {
 }
 fn flip_joint(j: &mut JointDef) {
     (j.anchor_a, j.anchor_b) = (flip(j.anchor_a), flip(j.anchor_b));
+    turn_joint(j);
+}
+/// Whatever a hinge does, it does the other way.
+fn turn_joint(j: &mut JointDef) {
     if let JointKind::Hinge { limits, motor } = &mut j.kind {
         *limits = limits.map(|(lo, hi)| (-hi, -lo));
         if let Some(m) = motor {
@@ -765,6 +769,60 @@ pub fn mirrored(map: &MapDef) -> MapDef {
         p.doors.iter_mut().for_each(|d| d.offset = flip(d.offset));
     }
     m
+}
+
+/// Items with all joints of the props among them. `None` if one of those holds something else, too,
+/// or if there is nothing but joints.
+pub fn with_joints(map: &MapDef, items: &Selection) -> Option<Selection> {
+    let mut out = items.clone();
+    out.retain(|i| !matches!(i, Item::Joint(_)));
+    if out.is_empty() {
+        return None;
+    }
+    for (i, j) in map.joints.iter().enumerate() {
+        let held: Vec<bool> = holds(j).map(|p| items.contains(&Item::Prop(p))).collect();
+        if held.contains(&true) {
+            if held.contains(&false) {
+                return None;
+            }
+            out.insert(Item::Joint(i));
+        }
+    }
+    Some(out)
+}
+
+/// Swaps left and right of some items, which include the joints of props. Something at `x` ends up
+/// at `axis - x`. All of them stay in their places in the lists, so that whatever refers to them
+/// still does: wires stay connected, and the other end of a portal where it is.
+pub fn flip_over(map: &mut MapDef, items: &Selection, axis: f32) {
+    let mut image = mirrored(map);
+    shift(&mut image, vec2(axis, 0.0));
+    for &item in items {
+        match item {
+            Item::Static(i) => {
+                map.statics[i] = image.statics[i].clone();
+                // Doors leave the other way.
+                if let Some((p, d)) = door_of(map, i) {
+                    let door = &mut map.plates[p].doors[d];
+                    door.offset = flip(door.offset);
+                }
+            }
+            Item::Prop(i) => map.props[i] = image.props[i].clone(),
+            Item::Joint(i) => map.joints[i] = image.joints[i],
+            Item::Pad(i) => map.bounce_pads[i] = image.bounce_pads[i],
+            Item::Hazard(i) => map.hazards[i] = image.hazards[i].clone(),
+            Item::Spawn(i) => map.spawns[i] = image.spawns[i],
+            Item::Zone(i) => map.zones[i] = image.zones[i],
+            Item::End(i, end) => map.portals[i].ends[end] = image.portals[i].ends[end],
+            Item::Cannon(i) => map.cannons[i] = image.cannons[i],
+            Item::Beam(i) => map.beams[i] = image.beams[i],
+            Item::Magnet(i) => map.magnets[i] = image.magnets[i],
+            Item::Plate(i) => {
+                let doors = std::mem::take(&mut map.plates[i].doors);
+                map.plates[i] = PlateDef { doors, ..image.plates[i].clone() };
+            }
+        }
+    }
 }
 
 /// How different two angles are, for things that look the same after a turn of `every`.
@@ -941,11 +999,26 @@ fn reflect(map: &mut MapDef, from: Item, to: Item) {
             let doors = std::mem::take(&mut map.plates[k].doors);
             map.plates[k] = PlateDef { doors, ..flipped.plates[0].clone() };
         }
+        // Once everything else is in its place.
         (Item::Joint(i), Item::Joint(k)) => {
-            let mut new = map.joints[i];
+            let (mut new, old) = (map.joints[i], map.joints[k]);
             flip_joint(&mut new);
-            let old = map.joints[k];
-            map.joints[k] = JointDef { a: old.a, b: old.b, ..new };
+            let (a, b) = anchors(map, i);
+            let (mut a, mut b) = (flip(a), flip(b));
+            // The images may be tied the other way round.
+            let from = |body, to| match (body, to) {
+                (BodyRef::Prop(p), BodyRef::Prop(q)) => {
+                    let at = |p: u16| map.props[p as usize].pos;
+                    flip(at(p)).distance(at(q))
+                }
+                _ => 0.0,
+            };
+            if from(new.a, old.a) + from(new.b, old.b) > from(new.a, old.b) + from(new.b, old.a) {
+                (a, b) = (b, a);
+                turn_joint(&mut new);
+            }
+            let (anchor_a, anchor_b) = (to_local(map, old.a, a), to_local(map, old.b, b));
+            map.joints[k] = JointDef { a: old.a, b: old.b, anchor_a, anchor_b, ..new };
         }
         _ => {}
     }
@@ -1040,6 +1113,7 @@ pub fn edit(
     }
     op(&mut map, &chosen);
     middle.into_iter().for_each(|item| centre(&mut map, item));
+    pairs.sort_by_key(|p| matches!(p.0, Item::Joint(_)));
     for &(from, to) in &pairs {
         reflect(&mut map, from, to);
     }
@@ -1182,9 +1256,53 @@ pub fn poly(points: &[Vec2]) -> (Shape, Vec2) {
 
 // ---------------------------------------------------------------- unknown maps
 
+/// Drafts may have this many times as much of everything as finished maps.
+const DRAFT: usize = 2;
+
+/// What there is of everything: its name, how much of it, and how much a draft may have.
+fn stock(map: &MapDef) -> [(&'static str, usize, usize); 12] {
+    [
+        ("platforms", map.statics.len(), limits::STATICS),
+        ("things", map.props.len(), limits::PROPS),
+        ("joints", map.joints.len(), limits::JOINTS),
+        ("bounce pads", map.bounce_pads.len(), limits::BOUNCE_PADS),
+        ("hazards", map.hazards.len(), limits::HAZARDS),
+        ("spawn points", map.spawns.len(), limits::MAX_SPAWNS),
+        ("zones", map.zones.len(), limits::ZONES),
+        ("portals", map.portals.len(), limits::PORTALS),
+        ("cannons", map.cannons.len(), limits::CANNONS),
+        ("lasers", map.beams.len(), limits::BEAMS),
+        ("magnets", map.magnets.len(), limits::MAGNETS),
+        ("buttons", map.plates.len(), limits::PLATES),
+    ]
+    .map(|(name, n, most)| (name, n, most * DRAFT))
+}
+
+/// How many elements are too many even for a draft, and so do not survive [`sanitize`].
+pub fn surplus(map: &MapDef) -> usize {
+    stock(map).iter().map(|(_, n, most)| n.saturating_sub(*most)).sum()
+}
+
+/// Why a map must not grow into another one: it could not be read again from its file.
+pub fn no_room(before: &MapDef, after: &MapDef) -> Option<String> {
+    let grown = stock(before).into_iter().zip(stock(after));
+    let (name, _, most) = grown.filter(|(b, a)| a.1 > a.2 && a.1 > b.1).map(|x| x.1).next()?;
+    Some(format!("That is too much: not even a draft can have more than {most} {name}"))
+}
+
+/// Whether the rules have nothing against a shape.
+fn allowed(shape: &Shape) -> bool {
+    let probe = MapDef {
+        half_size: vec2(*limits::HALF_WIDTH.end(), *limits::HALF_HEIGHT.end()),
+        statics: vec![StaticDef::new(shape.clone(), Vec2::ZERO)],
+        ..Default::default()
+    };
+    !tumblefire_core::maps::problems(&probe).iter().any(|e| e.part == MapPart::Static(0))
+}
+
 /// Makes a map from who knows where fit for being shown and edited, however wrong it is: numbers
 /// are numbers and not huge, shapes have an area, joints refer to props that exist, and there are
-/// not masses of anything. It may still break the rules.
+/// not masses of anything. It may still break the rules; one that does not is left as it is.
 pub fn sanitize(map: &mut MapDef) {
     fn num(v: &mut f32, lo: f32, hi: f32) {
         *v = if v.is_finite() { v.clamp(lo, hi) } else { 0f32.clamp(lo, hi) };
@@ -1192,6 +1310,11 @@ pub fn sanitize(map: &mut MapDef) {
     fn point(p: &mut Vec2, far: f32) {
         num(&mut p.x, -far, far);
         num(&mut p.y, -far, far);
+    }
+    /// The rules allow smaller ones than [`is_convex`].
+    fn is_sound(s: &Shape) -> bool {
+        let Shape::Poly { points } = s else { return true };
+        allowed(s) || is_convex(points) && tumblefire_core::sim::collider(s).is_some()
     }
     fn fix_shape(s: &mut Shape) {
         match s {
@@ -1203,11 +1326,16 @@ pub fn sanitize(map: &mut MapDef) {
             Shape::Poly { points } => {
                 points.truncate(limits::POLY_POINTS);
                 points.iter_mut().for_each(|p| point(p, 40.0));
-                if !is_convex(points) {
-                    *points = hull(points);
+                let given = points.clone();
+                if is_sound(s) {
+                    return;
                 }
-                if !is_convex(points) || tumblefire_core::sim::collider(s).is_none() {
-                    *s = Shape::rect(1.0, 1.0);
+                *s = Shape::Poly { points: hull(&given) };
+                if !is_sound(s) {
+                    // At least as large as it was.
+                    let (lo, hi) = bounds(&given);
+                    let half = (hi - lo) * 0.5;
+                    *s = Shape::Box { half: vec2(half.x.max(0.05), half.y.max(0.05)) };
                 }
             }
         }
@@ -1226,18 +1354,18 @@ pub fn sanitize(map: &mut MapDef) {
     num(&mut map.half_size.x, *limits::HALF_WIDTH.start(), *limits::HALF_WIDTH.end());
     num(&mut map.half_size.y, *limits::HALF_HEIGHT.start(), *limits::HALF_HEIGHT.end());
     num(&mut map.kill_margin, *limits::KILL_MARGIN.start(), *limits::KILL_MARGIN.end());
-    map.statics.truncate(limits::STATICS * 2);
-    map.props.truncate(limits::PROPS * 2);
-    map.joints.truncate(limits::JOINTS * 2);
-    map.bounce_pads.truncate(limits::BOUNCE_PADS * 2);
-    map.hazards.truncate(limits::HAZARDS * 2);
-    map.spawns.truncate(limits::MAX_SPAWNS * 2);
-    map.zones.truncate(limits::ZONES * 2);
-    map.portals.truncate(limits::PORTALS * 2);
-    map.cannons.truncate(limits::CANNONS * 2);
-    map.beams.truncate(limits::BEAMS * 2);
-    map.magnets.truncate(limits::MAGNETS * 2);
-    map.plates.truncate(limits::PLATES * 2);
+    map.statics.truncate(limits::STATICS * DRAFT);
+    map.props.truncate(limits::PROPS * DRAFT);
+    map.joints.truncate(limits::JOINTS * DRAFT);
+    map.bounce_pads.truncate(limits::BOUNCE_PADS * DRAFT);
+    map.hazards.truncate(limits::HAZARDS * DRAFT);
+    map.spawns.truncate(limits::MAX_SPAWNS * DRAFT);
+    map.zones.truncate(limits::ZONES * DRAFT);
+    map.portals.truncate(limits::PORTALS * DRAFT);
+    map.cannons.truncate(limits::CANNONS * DRAFT);
+    map.beams.truncate(limits::BEAMS * DRAFT);
+    map.magnets.truncate(limits::MAGNETS * DRAFT);
+    map.plates.truncate(limits::PLATES * DRAFT);
     for s in &mut map.statics {
         point(&mut s.pos, FAR);
         num(&mut s.rot, -100.0, 100.0);
@@ -1357,6 +1485,6 @@ pub fn sanitize(map: &mut MapDef) {
         range(&mut p.travel, limits::PLATE_TRAVEL);
         // A platform obeys one button only.
         p.doors.retain(|d| (d.piece as usize) < platforms && taken.insert(d.piece));
-        p.doors.iter_mut().for_each(|d| point(&mut d.offset, 64.0));
+        p.doors.iter_mut().for_each(|d| point(&mut d.offset, FAR));
     }
 }

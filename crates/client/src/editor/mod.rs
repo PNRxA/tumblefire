@@ -4,7 +4,8 @@
 //! * [`model`] - what can be done to a map; [`doc`] - selection, undo and redo.
 //! * [`tools`] - what clicks, drags and commands mean.
 //! * [`palette`] - the things to place; [`fields`] - what can be set about them.
-//! * [`check`] - what is wrong with a map; [`library`] - the files.
+//! * [`check`] - what is wrong with a map; [`library`] - the files; [`work`] - what is not saved yet.
+//! * [`hand`] - who the mouse is talking to.
 //!
 //! On the screen:
 //! * [`desk`] - what is open, and where input goes.
@@ -24,6 +25,7 @@ pub mod check;
 mod desk;
 pub mod doc;
 pub mod fields;
+mod hand;
 mod im;
 pub mod library;
 pub mod model;
@@ -37,6 +39,7 @@ mod studio;
 #[cfg(test)]
 mod tests;
 pub mod tools;
+mod work;
 
 use crate::ui::Ctx;
 use crate::ui::kit::*;
@@ -131,7 +134,11 @@ impl Workshop {
         self.stop_typing(false);
         self.open = false;
         self.layer.set_visible(false);
-        self.desk.borrow_mut().stage.hide();
+        let mut desk = self.desk.borrow_mut();
+        // Whatever is held now is released elsewhere.
+        desk.let_go();
+        desk.stage.hide();
+        drop(desk);
         self.chosen.take();
     }
     pub fn is_open(&self) -> bool {
@@ -145,7 +152,7 @@ impl Workshop {
     pub fn shut_down(&mut self) {
         self.stop_typing(true);
         let mut desk = self.desk.borrow_mut();
-        desk.ed.doc.finish();
+        desk.let_go();
         desk.write_autosave();
     }
 

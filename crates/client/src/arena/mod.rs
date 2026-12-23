@@ -57,6 +57,7 @@ use blob::{Blob, Look};
 use brush::{Brush, PIXELS_PER_METRE, mix, px, v2};
 use bullets::Bullets;
 use elements::Elements;
+pub use elements::Wet;
 use godot::classes::Material;
 use godot::prelude::*;
 use ground::Ground;
@@ -74,6 +75,24 @@ const SCREEN: Vector2 = Vector2::new(1920.0, 1080.0);
 /// How much the last knock-out of a round zooms in, and for how long.
 const FINALE_ZOOM: f32 = 0.2;
 const FINALE_SECONDS: f32 = 1.3;
+
+/// A round is over this soon after the knock-out that decided it, in seconds. The room waits a
+/// moment in case the winner falls as well.
+const DECIDED_BY: f32 = 1.0;
+
+/// What to look at when a round ends: whoever holds the hill, or else the knock-out that decided
+/// it. Nothing if it was not decided in the arena, such as when the others have left.
+fn finale(
+    hill: Option<Vector2>,
+    winners: impl Iterator<Item = Vector2>,
+    last_death: Option<(Vector2, f32)>,
+    now: f32,
+) -> Option<Vector2> {
+    match hill {
+        Some(hill) => winners.min_by(|a, b| a.distance_to(hill).total_cmp(&b.distance_to(hill))),
+        None => last_death.filter(|d| now - d.1 < DECIDED_BY).map(|d| d.0),
+    }
+}
 
 /// Pixels per arena pixel that make the whole map visible.
 fn fit(half: Vector2) -> f32 {
@@ -119,7 +138,8 @@ pub struct Arena {
     finale: Option<(Vector2, f32)>,
     /// Smoothed position of the local player, for parallax.
     focus: Vector2,
-    last_death: Vector2,
+    /// Place and time of the latest knock-out on this map.
+    last_death: Option<(Vector2, f32)>,
     /// Place and time of the latest full explosion.
     last_blast: (Vector2, f32),
     /// The last time the bomb changed hands: from whom, to whom, seconds since.
@@ -244,7 +264,7 @@ impl Arena {
             shake: Shake::default(),
             finale: None,
             focus: v2(0.0, 0.0),
-            last_death: v2(0.0, 0.0),
+            last_death: None,
             last_blast: (v2(0.0, 0.0), -1.0),
             pass: None,
             fuse: 0,
@@ -306,6 +326,12 @@ impl Arena {
         let clock = view.map.time_at(frame.present);
         self.terrain.update(clock, &frame.crumbles, &frame.plates, &frame.bricks, dt);
         self.elements.update(dt);
+        // They are elsewhere already.
+        for event in events {
+            if let GameEvent::Spawned { id, .. } = event {
+                self.elements.wet.forget(*id);
+            }
+        }
         self.update_blobs(view, frame, aims, dt);
         for event in events {
             self.react(view, event);
@@ -344,7 +370,7 @@ impl Arena {
         self.layers.slabs.clear();
         self.tags.clear();
         self.strays.clear();
-        (self.finale, self.pass) = (None, None);
+        (self.finale, self.last_death, self.pass) = (None, None, None);
         let palette = &theme::scenery(map.theme);
         let show = |layer: &Layer, paint: &dyn Fn(&mut Brush)| {
             let mut brush = Brush::default();
@@ -386,7 +412,9 @@ impl Arena {
             let around =
                 view.map.def.ambience(p.pos, p.state.radius.get(), view.map.time_at(frame.present));
             blob.update(&p, around.gravity < 0.0, dt, &mut self.particles.rng);
-            if blob.alive && self.elements.splashes(id, around.water) {
+            if !blob.alive {
+                self.elements.wet.forget(id);
+            } else if self.elements.wet.crossed(id, around.water).is_some() {
                 effects::splash(&mut self.particles, blob.pos, blob.vel);
             }
             if blob.alive {
@@ -628,5 +656,25 @@ impl Arena {
         self.layers.glow.show(glow);
         self.layers.over.show(over);
         self.text.show(&self.layers.labels);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_a_round_is_seen_where_it_happens() {
+        let (left, middle, right) = (v2(-960.0, 100.0), v2(0.0, 0.0), v2(700.0, -50.0));
+        let nobody = std::iter::empty;
+        // Decided by a knock-out just now, not by one long ago.
+        assert_eq!(finale(None, [right].into_iter(), Some((left, 20.0)), 20.3), Some(left));
+        assert_eq!(finale(None, [right].into_iter(), Some((left, 20.0)), 40.0), None);
+        assert_eq!(finale(None, nobody(), None, 40.0), None);
+        // By the hill: whoever of the winners is on it, whatever happened elsewhere.
+        for death in [None, Some((left, 20.0)), Some((left, 39.9))] {
+            assert_eq!(finale(Some(right), [middle, right].into_iter(), death, 40.0), Some(right));
+            assert_eq!(finale(Some(right), nobody(), death, 40.0), None);
+        }
     }
 }

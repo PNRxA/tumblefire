@@ -26,7 +26,11 @@ use tumblefire_core::protocol::MapDef;
 
 const MAGIC: &str = "tumblefire-map 1";
 pub const EXTENSION: &str = "tfmap";
+/// The map being edited right now, if it has changes.
 const AUTOSAVE: &str = "autosave.draft";
+/// Autosaves from earlier on, `unsaved-1.draft` and so on. They stay until the player has decided.
+const UNSAVED: &str = "unsaved-";
+const DRAFT: &str = ".draft";
 const MAX_FILE: u64 = 512 * 1024;
 const MAX_THUMBNAIL: usize = 300 * 1024;
 /// More files than this are not even looked at.
@@ -91,6 +95,24 @@ struct Contents {
     from: Option<String>,
 }
 
+impl Contents {
+    /// The same file for a map with another name, which depends on the old one. Everything else
+    /// stays as it is, even if the editor could not cope with it.
+    fn named(&self, name: impl FnOnce(&str) -> String) -> Result<String, String> {
+        let mut map = decode_draft(&self.code).map_err(|e| sentence(&e.to_string()))?;
+        map.name = clean(&name(&clean(&map.name)));
+        let thumbnail = self.thumbnail.as_deref();
+        Ok(lines(&map.name, now(), &encode_share(&map), thumbnail, None))
+    }
+}
+
+/// A name without anything that cannot be seen, and not too long.
+fn clean(name: &str) -> String {
+    let mut map = MapDef { name: name.into(), ..Default::default() };
+    model::sanitize(&mut map);
+    map.name
+}
+
 impl Library {
     pub fn list(&self) -> Vec<MapEntry> {
         let Ok(files) = fs::read_dir(&self.dir) else { return vec![] };
@@ -118,7 +140,7 @@ impl Library {
         (entry.edited, entry.thumbnail) = (contents.edited, contents.thumbnail);
         match unpack(&contents.code) {
             Err(e) => entry.state = State::Broken(e),
-            Ok(map) => {
+            Ok(Draft { map, .. }) => {
                 if !map.name.is_empty() {
                     entry.name = map.name.clone();
                 }
@@ -132,10 +154,15 @@ impl Library {
 
     /// Any map, also an unfinished one, made fit for editing.
     pub fn open(&self, id: &str) -> Result<MapDef, String> {
+        Ok(self.open_draft(id)?.map)
+    }
+    /// The same, for whoever is going to write it back.
+    pub fn open_draft(&self, id: &str) -> Result<Draft, String> {
         unpack(&self.read(id)?.code)
     }
 
-    fn path(&self, id: &str) -> Result<PathBuf, String> {
+    /// Where the map with this id is, or would be.
+    pub fn path(&self, id: &str) -> Result<PathBuf, String> {
         if !is_id(id) {
             return Err("there is no such map".into());
         }
@@ -146,7 +173,8 @@ impl Library {
         parse(&read_file(&self.path(id)?)?)
     }
 
-    /// Writes a map, over the one with this id, or as a new one. Returns the id.
+    /// Writes a map, over the one with this id, or as a new one. Returns the id. Refuses what could
+    /// not be read again.
     pub fn save(
         &self,
         id: Option<&str>,
@@ -157,7 +185,7 @@ impl Library {
             Some(id) => id.to_string(),
             None => self.new_id(&map.name),
         };
-        self.write(&self.path(&id)?, &render(map, thumbnail, None))?;
+        self.write(&self.path(&id)?, &render(map, thumbnail, None)?)?;
         Ok(id)
     }
 
@@ -188,17 +216,18 @@ impl Library {
 
     pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
         let contents = self.read(id)?;
-        let mut map = unpack(&contents.code)?;
-        map.name = name.into();
-        model::sanitize(&mut map);
-        self.save(Some(id), &map, contents.thumbnail.as_deref()).map(|_| ())
+        self.write(&self.path(id)?, &contents.named(|_| name.into())?)
     }
 
     pub fn duplicate(&self, id: &str) -> Result<String, String> {
-        let contents = self.read(id)?;
-        let mut map = unpack(&contents.code)?;
-        map.name = self.free_name(&map.name);
-        self.save(None, &map, contents.thumbnail.as_deref())
+        let mut new = String::new();
+        let text = self.read(id)?.named(|old| {
+            new = self.free_name(old);
+            new.clone()
+        })?;
+        let id = self.new_id(&new);
+        self.write(&self.path(&id)?, &text)?;
+        Ok(id)
     }
 
     /// The name itself, or with a number that no other map has.
@@ -224,26 +253,89 @@ impl Library {
         self.write(&self.path(id)?, &text)
     }
 
+    // What happens when is up to [`super::work::Work`].
+
     /// Keeps what is being edited, in case of a crash. `from` is the map it is a new version of.
     pub fn write_autosave(&self, from: Option<&str>, map: &MapDef) -> Result<(), String> {
-        self.write(&self.dir.join(AUTOSAVE), &render(map, None, from))
-    }
-    /// What was being edited when the game ended without a goodbye.
-    pub fn read_autosave(&self) -> Option<(Option<String>, MapDef)> {
-        let contents = parse(&read_file(&self.dir.join(AUTOSAVE)).ok()?).ok()?;
-        let map = unpack(&contents.code).ok()?;
-        // Not if that is gone.
-        let from = contents.from.filter(|id| self.path(id).is_ok_and(|p| p.exists()));
-        Some((from, map))
+        self.write(&self.dir.join(AUTOSAVE), &render(map, None, from)?)
     }
     pub fn clear_autosave(&self) {
         let _ = fs::remove_file(self.dir.join(AUTOSAVE));
     }
+    /// Puts the autosave, if there is one, where the next one does not replace it.
+    pub fn set_aside(&self) -> Result<(), String> {
+        let old = self.dir.join(AUTOSAVE);
+        if !old.exists() {
+            return Ok(());
+        }
+        let places = (1..).map(|n| self.dir.join(format!("{UNSAVED}{n}{DRAFT}")));
+        let free = places.into_iter().find(|p| !p.exists()).unwrap();
+        fs::rename(old, free).map_err(|e| format!("Unsaved work from earlier is in the way: {e}"))
+    }
+    /// Work that was never saved, the latest first.
+    pub fn unsaved(&self) -> Vec<Unsaved> {
+        let Ok(files) = fs::read_dir(&self.dir) else { return vec![] };
+        let names = files.flatten().filter_map(|f| f.file_name().into_string().ok());
+        let mut out: Vec<Unsaved> = names
+            .filter(|n| n.starts_with(UNSAVED) && n.ends_with(DRAFT))
+            .map(|file| {
+                let contents = read_file(&self.dir.join(&file)).and_then(|text| parse(&text));
+                let edited = contents.as_ref().map_or(0, |c| c.edited);
+                // Not if that is gone.
+                let there = |id: &String| self.path(id).is_ok_and(|p| p.exists());
+                let from = contents.as_ref().ok().and_then(|c| c.from.clone()).filter(there);
+                let draft = contents.and_then(|c| unpack(&c.code));
+                Unsaved { file, edited, from, draft }
+            })
+            .collect();
+        out.sort_by(|a, b| (b.edited, &a.file).cmp(&(a.edited, &b.file)));
+        out
+    }
+    /// Unsaved work becomes the autosave again.
+    pub fn take_back(&self, file: &str) -> Result<(), String> {
+        self.set_aside()?;
+        fs::rename(self.dir.join(file), self.dir.join(AUTOSAVE)).map_err(|e| e.to_string())
+    }
+    /// Unsaved work becomes a map of the library, just as it is. Returns the id.
+    pub fn shelve(&self, file: &str) -> Result<String, String> {
+        let id = self.new_id("unsaved work");
+        fs::rename(self.dir.join(file), self.path(&id)?).map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+    /// Deletes unsaved work: only if the player says so.
+    pub fn forget(&self, file: &str) -> Result<(), String> {
+        fs::remove_file(self.dir.join(file)).map_err(|e| format!("It could not be deleted: {e}"))
+    }
+    /// When a map was last saved, in seconds since 1970.
+    pub fn edited(&self, id: &str) -> Option<u64> {
+        Some(self.read(id).ok()?.edited)
+    }
+}
+
+/// A map as it can be edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub map: MapDef,
+    /// How many elements of it had to be left out, because there are too many. A file that this
+    /// is not 0 for must not be replaced by the map.
+    pub missing: usize,
+}
+
+/// An autosave that nobody has decided about yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unsaved {
+    pub file: String,
+    /// Seconds since 1970.
+    pub edited: u64,
+    /// The map in the library that it is a new version of.
+    pub from: Option<String>,
+    /// Or why it cannot be read.
+    pub draft: Result<Draft, String>,
 }
 
 /// A map from a file somewhere else: one of these files, or just the code. It has to be fit for
 /// playing, or a draft of one's own.
-pub fn import_file(path: &Path) -> Result<MapDef, String> {
+pub fn import_file(path: &Path) -> Result<Draft, String> {
     let text = read_file(path)?;
     match parse(&text) {
         Ok(contents) => unpack(&contents.code),
@@ -265,7 +357,7 @@ pub fn import_code(text: &str) -> Result<MapDef, String> {
 
 /// Writes one of these files somewhere else.
 pub fn export_file(path: &Path, map: &MapDef, thumbnail: Option<&[u8]>) -> Result<(), String> {
-    fs::write(path, render(map, thumbnail, None)).map_err(|e| format!("That did not work: {e}"))
+    fs::write(path, render(map, thumbnail, None)?).map_err(|e| format!("That did not work: {e}"))
 }
 
 /// Ids are names of files, and never lead anywhere else.
@@ -300,9 +392,7 @@ fn parse(text: &str) -> Result<Contents, String> {
         match key.trim() {
             "name" => {
                 // Shown even if the map itself is broken.
-                let mut map = MapDef { name: value.into(), ..Default::default() };
-                model::sanitize(&mut map);
-                out.name = map.name;
+                out.name = clean(value);
             }
             "edited" => out.edited = value.parse().unwrap_or(0),
             "code" => out.code = value.into(),
@@ -334,18 +424,26 @@ fn is_jpeg(bytes: &[u8]) -> bool {
     false
 }
 
-fn unpack(code: &str) -> Result<MapDef, String> {
+fn unpack(code: &str) -> Result<Draft, String> {
     let mut map = decode_draft(code).map_err(|e| sentence(&e.to_string()))?;
+    let missing = model::surplus(&map);
     model::sanitize(&mut map);
-    Ok(map)
+    Ok(Draft { map, missing })
 }
 fn sentence(s: &str) -> String {
     s.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect()
 }
 
-fn render(map: &MapDef, thumbnail: Option<&[u8]>, from: Option<&str>) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    lines(&map.name, now, &encode_share(map), thumbnail, from)
+/// Fails if the map could not be read again from the result.
+fn render(map: &MapDef, thumbnail: Option<&[u8]>, from: Option<&str>) -> Result<String, String> {
+    let code = encode_share(map);
+    if !unpack(&code).is_ok_and(|back| back.missing == 0) {
+        return Err("There is too much on this map to save it. Remove something first".into());
+    }
+    Ok(lines(&map.name, now(), &code, thumbnail, from))
+}
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 fn lines(
     name: &str,
@@ -366,14 +464,15 @@ fn lines(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::editor::palette;
+    use tumblefire_core::protocol::*;
 
     /// An empty library that is deleted afterwards.
-    struct Temporary(Library);
+    pub struct Temporary(pub Library);
     impl Temporary {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let name = format!("tumblefire-test-{name}-{}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = fs::remove_dir_all(&dir);
@@ -433,22 +532,120 @@ mod tests {
     fn autosave() {
         let t = Temporary::new("autosave");
         let lib = &t.0;
-        assert!(lib.read_autosave().is_none());
+        assert!(lib.unsaved().is_empty() && lib.set_aside().is_ok());
         let map = palette::blank();
+        // What is there after a crash.
+        let left = || {
+            lib.set_aside().unwrap();
+            let all = lib.unsaved();
+            assert_eq!(all.len(), 1);
+            lib.take_back(&all[0].file).unwrap();
+            (all[0].from.clone(), all[0].draft.clone().map(|d| d.map))
+        };
         lib.write_autosave(None, &map).unwrap();
-        assert_eq!(lib.read_autosave(), Some((None, map.clone())));
+        assert_eq!(left(), (None, Ok(map.clone())));
         assert!(lib.list().is_empty(), "not one of the maps");
         let id = lib.save(None, &map, None).unwrap();
         lib.write_autosave(Some(&id), &map).unwrap();
-        assert_eq!(lib.read_autosave(), Some((Some(id.clone()), map.clone())));
+        assert_eq!(left(), (Some(id.clone()), Ok(map.clone())));
         lib.delete(&id).unwrap();
-        assert_eq!(lib.read_autosave(), Some((None, map.clone())));
+        assert_eq!(left(), (None, Ok(map.clone())));
         lib.write_autosave(Some("../x"), &map).unwrap();
-        assert_eq!(lib.read_autosave(), Some((None, map)));
+        assert_eq!(left(), (None, Ok(map)));
         fs::write(lib.dir.join(AUTOSAVE), "tumblefire-map 1\ncode: TFM1-zzzz").unwrap();
-        assert!(lib.read_autosave().is_none());
+        assert!(left().1.is_err());
         lib.clear_autosave();
-        assert!(lib.read_autosave().is_none());
+        lib.set_aside().unwrap();
+        assert!(lib.unsaved().is_empty());
+    }
+
+    /// A map with too much of everything for the editor, as older versions have written them.
+    pub fn huge(props: usize) -> String {
+        let mut map = palette::blank();
+        let thing = PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), Default::default());
+        map.props = vec![thing; props];
+        lines(&map.name, 5, &encode_share(&map), None, None)
+    }
+
+    #[test]
+    fn nothing_is_saved_that_cannot_be_read_again() {
+        let t = Temporary::new("too-much");
+        let lib = &t.0;
+        // As much as a draft can have of everything, and as large.
+        let step = std::f32::consts::FRAC_PI_6;
+        let point = |i: usize| tumblefire_core::Vec2::from_angle(i as f32 * step) * 3.0;
+        let shape = Shape::Poly { points: (0..12).map(point).collect() };
+        let mut map = palette::blank();
+        let floor = StaticDef::new(shape.clone(), Default::default());
+        let mut n = 0.0;
+        let mut turned = || {
+            n += 0.001;
+            n
+        };
+        use maps::limits::*;
+        map.statics = (0..STATICS * 2)
+            .map(|_| StaticDef {
+                rot: turned(),
+                motion: Some(MotionDef { offset: point(0), period: 2.0, phase: 0.0, spin: 0.0 }),
+                crumble: Some(CrumbleDef { delay: 1.0, gone: 1.0 }),
+                ..floor.clone()
+            })
+            .collect();
+        let thing = PropDef::new(PropKind::Crate, shape, Default::default());
+        map.props = (0..PROPS * 2).map(|_| PropDef { rot: turned(), ..thing.clone() }).collect();
+        map.joints = vec![
+            JointDef {
+                a: BodyRef::Prop(200 % (PROPS * 2) as u16),
+                b: BodyRef::Prop(0),
+                anchor_a: Default::default(),
+                anchor_b: Default::default(),
+                kind: JointKind::Hinge {
+                    limits: Some((0.0, 1.0)),
+                    motor: Some(MotorDef { speed: 1.0, max_torque: 1.0 }),
+                },
+                collide: true,
+            };
+            JOINTS * 2
+        ];
+        let id = lib.save(None, &map, None).unwrap();
+        assert_eq!(lib.open_draft(&id), Ok(Draft { map: map.clone(), missing: 0 }));
+        lib.write_autosave(None, &map).unwrap();
+        // One more would be lost.
+        let before = fs::read_to_string(lib.path(&id).unwrap()).unwrap();
+        map.props.push(thing);
+        for id in [None, Some(id.as_str())] {
+            assert!(lib.save(id, &map, None).is_err());
+        }
+        assert!(lib.write_autosave(None, &map).is_err());
+        assert!(export_file(&lib.dir.join("out.txt"), &map, None).is_err());
+        assert_eq!(lib.list().len(), 1);
+        assert_eq!(fs::read_to_string(lib.path(&id).unwrap()).unwrap(), before);
+    }
+
+    #[test]
+    fn what_does_not_fit_stays_in_its_file() {
+        let t = Temporary::new("huge");
+        let lib = &t.0;
+        fs::create_dir_all(&lib.dir).unwrap();
+        fs::write(lib.path("huge").unwrap(), huge(168)).unwrap();
+        let draft = lib.open_draft("huge").unwrap();
+        assert_eq!((draft.map.props.len(), draft.missing), (128, 40));
+        assert_eq!(import_file(&lib.path("huge").unwrap()), Ok(draft));
+        // Neither another name nor a copy need the editor.
+        lib.rename("huge", "Vast").unwrap();
+        let copy = lib.duplicate("huge").unwrap();
+        for (id, name) in [("huge", "Vast"), (copy.as_str(), "Vast 2")] {
+            let map = decode_draft(&lib.read(id).unwrap().code).unwrap();
+            assert_eq!((map.props.len(), map.name.as_str()), (168, name));
+        }
+        // An autosave that is too much even for that.
+        fs::write(lib.dir.join(AUTOSAVE), huge(3600)).unwrap();
+        lib.set_aside().unwrap();
+        assert!(lib.unsaved()[0].draft.is_err());
+        let id = lib.shelve(&lib.unsaved()[0].file).unwrap();
+        assert!(lib.unsaved().is_empty());
+        assert_eq!(fs::read_to_string(lib.path(&id).unwrap()).unwrap(), huge(3600));
+        assert!(lib.list().iter().any(|e| e.id == id && matches!(e.state, State::Broken(_))));
     }
 
     #[test]
@@ -456,7 +653,7 @@ mod tests {
         let t = Temporary::new("hostile");
         let lib = &t.0;
         fs::create_dir_all(&lib.dir).unwrap();
-        let good = render(&palette::blank(), Some(JPEG), None);
+        let good = render(&palette::blank(), Some(JPEG), None).unwrap();
         let mut wrong = palette::blank();
         wrong.spawns = vec![tumblefire_core::Vec2 { x: f32::NAN, y: f32::INFINITY }; 900];
         wrong.name = "x\u{202e}".repeat(200);
@@ -467,7 +664,7 @@ mod tests {
             ("huge", vec![b'a'; MAX_FILE as usize + 1], true),
             ("no-code", format!("{MAGIC}\nname: Lost").into_bytes(), true),
             ("half", good.as_bytes()[..good.len() / 3].to_vec(), true),
-            ("nan", render(&wrong, None, None).into_bytes(), false),
+            ("nan", lines(&wrong.name, 1, &encode_share(&wrong), None, None).into_bytes(), false),
             ("bad-picture", good.replace("thumbnail: _", "thumbnail: A").into_bytes(), false),
             ("junk", format!("{good}\n::::\nedited: -99999999999999999999\n").into_bytes(), false),
         ];
@@ -508,9 +705,9 @@ mod tests {
         let map = maps::all().remove(4);
         let path = t.0.dir.join("out.txt");
         export_file(&path, &map, None).unwrap();
-        assert_eq!(import_file(&path), Ok(map.clone()));
+        assert_eq!(import_file(&path), Ok(Draft { map: map.clone(), missing: 0 }));
         fs::write(&path, format!("  {}\n", encode_share(&map))).unwrap();
-        assert_eq!(import_file(&path), Ok(map.clone()));
+        assert_eq!(import_file(&path), Ok(Draft { map: map.clone(), missing: 0 }));
         fs::write(&path, "Dear diary").unwrap();
         assert!(import_file(&path).is_err());
         assert!(import_file(&t.0.dir).is_err());

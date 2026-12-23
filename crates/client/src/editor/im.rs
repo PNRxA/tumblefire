@@ -67,6 +67,13 @@ impl Im {
         self.down = down;
         if down { &mut self.presses } else { &mut self.releases }.push(at);
     }
+    /// Nothing is held any more, and nothing was clicked.
+    pub fn let_go(&mut self) {
+        self.down = false;
+        (self.active, self.scrub) = (None, None);
+        self.presses.clear();
+        self.releases.clear();
+    }
     /// Whether there is a panel.
     pub fn covers(&self, at: V2) -> bool {
         self.blocks.iter().any(|r| r.contains_point(at))

@@ -1,6 +1,7 @@
 //! Which sounds and music go with what happens in the game. Stings that belong to something the
 //! interface shows (cards, banners, people coming and going) are played there.
 
+use crate::arena::Wet;
 use crate::audio::{Audio, Music};
 use crate::view::{Frame, PlayerView, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +17,7 @@ pub struct Cues {
     time: f64,
     /// Last whole second marked by a beep.
     beep: u32,
-    /// Who is in the water.
-    wet: BTreeSet<PlayerId>,
+    wet: Wet,
     /// What each blob was in or on a moment ago.
     around: BTreeMap<PlayerId, Around>,
     /// The map's lasers (0 off, 1 about to go on, 2 on) and magnets (which way they work).
@@ -119,9 +119,21 @@ impl Cues {
         audio.set_ambience(true, lava);
     }
 
+    /// Somebody is dead, or starts anew. What they were in the middle of does not end with a sound.
+    fn forget(&mut self, id: PlayerId) {
+        self.wet.forget(id);
+        self.status.remove(&id);
+        self.around.remove(&id);
+        self.pulse_waiting.remove(&id);
+    }
+
     /// Things that are states rather than events.
     fn watch(&mut self, audio: &mut Audio, view: &View, frame: &Frame) {
-        for p in frame.players.iter().filter(|p| p.state.alive()) {
+        for p in &frame.players {
+            if !p.state.alive() {
+                self.forget(p.state.id);
+                continue;
+            }
             let before = self.status.insert(p.state.id, p.state.status).unwrap_or_default();
             let new = p.state.status - before;
             for (flag, id) in [
@@ -137,15 +149,9 @@ impl Cues {
                 }
             }
             let water = view.map.def.ambience(p.pos, p.state.radius.get(), 0.0).water;
-            let was = self.wet.contains(&p.state.id);
-            if was != (water > if was { 0.02 } else { 0.25 }) {
-                if was {
-                    self.wet.remove(&p.state.id);
-                } else {
-                    self.wet.insert(p.state.id);
-                }
+            if let Some(wet) = self.wet.crossed(p.state.id, water) {
                 let gain = 0.5 + p.vel.length() * 0.05;
-                let pitch = if was { 1.25 } else { 1.0 };
+                let pitch = if wet { 1.0 } else { 1.25 };
                 audio.play_with("water_splash", Some(p.pos), gain.min(1.2), pitch);
             }
             self.listen_around(audio, view, frame, p);
@@ -338,7 +344,7 @@ impl Cues {
             &GameEvent::Spawned { id, pos, kind, .. } => {
                 let gain = if kind == SpawnKind::DropIn { 1.0 } else { 0.7 * own(id) };
                 audio.play_with("blob_spawn", Some(pos.get()), gain, 1.0);
-                self.status.remove(&id);
+                self.forget(id);
             }
             &GameEvent::Emote { id, .. } => audio.play("emote_pop", place(id)),
 
@@ -542,6 +548,17 @@ mod tests {
         assert_eq!(gun(BulletFlags::POISON, 6, 0.4), "gun_shotgun");
         assert_eq!(gun(BulletFlags::EXPLOSIVE | BulletFlags::HEAVY, 6, 0.4), "gun_launcher");
         assert_eq!(gun(BulletFlags::ICE, 1, 0.3), "gun_energy");
+    }
+
+    #[test]
+    fn a_new_life_starts_with_nothing() {
+        let mut cues = Cues::default();
+        assert_eq!([0.0, 1.0].map(|w| cues.wet.crossed(3, w)), [None, Some(true)]);
+        cues.pulse_waiting.insert(3);
+        cues.status.insert(3, StatusFlags::BURNING);
+        cues.forget(3);
+        assert_eq!(cues.wet.crossed(3, 0.0), None);
+        assert!(cues.pulse_waiting.is_empty() && cues.status.is_empty());
     }
 
     #[test]

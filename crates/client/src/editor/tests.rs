@@ -1,8 +1,11 @@
 use super::check::check;
 use super::fields::{self, Id, Value};
+use super::hand::{Hand, Spot};
+use super::im::Im;
 use super::model::{self, Item, Selection};
 use super::palette::{self, GROUPS, Make};
 use super::tools::{Editor, Handle, Link, Mods, Tool};
+use crate::ui::kit::v2;
 use tumblefire_core::Vec2;
 use tumblefire_core::maps::{self, decode_share, encode_share, problems, validate, validate_fully};
 use tumblefire_core::math::vec2;
@@ -567,6 +570,74 @@ fn dragging_a_number_is_one_step() {
     assert_eq!(e.doc.undo_depth(), 3);
 }
 
+/// The mouse at a place on the map, or on a panel.
+fn spot(at: Vec2, free: bool) -> Spot {
+    Spot { at, reach: REACH, free }
+}
+
+#[test]
+fn numbers_changed_one_after_the_other_are_undone_like_that() {
+    let mut e = Editor::new(blank());
+    e.doc.select([Item::Static(0)].into());
+    let (mut hand, mut im) = (Hand::default(), Im::default());
+    let (at, panel) = (v2(1700.0, 500.0), spot(vec2(0.0, 0.0), false));
+    let mut widths = vec![];
+    // Width twice, then its neighbours, which are about the same thing.
+    let turns: [(Id, &[f32]); 5] = [
+        (Id::Width, &[20.0, 17.0, 14.0]),
+        (Id::Width, &[16.0, 21.0]),
+        (Id::Height, &[1.0]),
+        (Id::X, &[1.0, 2.0]),
+        (Id::Y, &[1.0, 2.0]),
+    ];
+    for (id, values) in turns {
+        widths.push(e.map().clone());
+        hand.press(&mut e, &mut im, at, panel, PLAIN, false);
+        for &v in values {
+            hand.moved(&mut e, panel, PLAIN, false);
+            fields_set(&mut e, id, v);
+        }
+        hand.release(&mut e, &mut im, at, panel, PLAIN);
+        // The panel hears of it when it is drawn.
+        fields_set(&mut e, id, values[values.len() - 1] + 0.5);
+    }
+    for before in widths.iter().rev() {
+        assert!(e.undo());
+        assert_eq!(e.map(), before);
+    }
+    assert!(!e.undo());
+}
+
+#[test]
+fn nothing_sticks_to_the_mouse_after_a_test() {
+    let mut e = workshop();
+    let start = e.map().clone();
+    let (mut hand, mut im) = (Hand::default(), Im::default());
+    let (from, to, later) = (vec2(8.7, 2.2), vec2(6.0, 0.0), vec2(-3.0, -3.0));
+    let at = v2(900.0, 500.0);
+    hand.press(&mut e, &mut im, at, spot(from, true), PLAIN, false);
+    hand.moved(&mut e, spot(to, true), PLAIN, false);
+    assert!(e.busy() && *e.map() != start);
+    // The game takes over, and the button is let go there.
+    hand.let_go(&mut e, &mut im);
+    let dropped = e.map().clone();
+    assert!(!e.busy());
+    hand.moved(&mut e, spot(later, true), PLAIN, false);
+    assert_eq!(*e.map(), dropped);
+    hand.press(&mut e, &mut im, at, spot(later, false), PLAIN, false);
+    assert!(!e.busy());
+    hand.release(&mut e, &mut im, at, spot(later, false), PLAIN);
+    assert_eq!(*e.map(), dropped);
+    assert!(e.undo());
+    assert_eq!(*e.map(), start);
+
+    // The same with the view, and with something on a panel.
+    hand.pan(true, spot(from, true));
+    hand.press(&mut e, &mut im, at, spot(from, false), PLAIN, false);
+    hand.let_go(&mut e, &mut im);
+    assert!(!hand.panning() && !im.holds());
+}
+
 #[test]
 fn spawns_are_found() {
     for mirror in [false, true] {
@@ -701,10 +772,12 @@ fn nothing_goes_wrong_at_random() {
             assert_eq!(tidy.joints.len(), e.map().joints.len(), "seed {seed}");
             assert!(e.doc.sel.iter().all(|i| model::exists(e.map(), *i)));
             assert_eq!(tidy.plates, e.map().plates, "seed {seed}");
+            assert_eq!(model::surplus(e.map()), 0, "seed {seed}");
             check(e.map());
             if validate(e.map()).is_ok() {
                 let code = encode_share(e.map());
                 assert_eq!(decode_share(&code).as_ref(), Ok(e.map()), "seed {seed}");
+                assert_eq!(tidy, *e.map(), "seed {seed}");
             }
         }
         // All the way back, and forth again.
@@ -746,6 +819,203 @@ fn unknown_maps_are_made_fit() {
         model::sanitize(&mut same);
         assert_eq!(same, map);
     }
+}
+
+#[test]
+fn small_shapes_stay_as_they_are() {
+    let mut rng = Rng(77);
+    let mut small = 0;
+    for i in 0..4000 {
+        // Wedges first, then anything.
+        let points = if i < 60 {
+            let (w, h) = (0.1 + (i % 10) as f32 * 0.05, 0.1 + (i / 10) as f32 * 0.05);
+            vec![vec2(-w / 2.0, h / 2.0), vec2(w / 2.0, -h / 2.0), vec2(w / 2.0, h / 2.0)]
+        } else {
+            let mut to = |r: f32| rng.range(-r, r);
+            let r = to(0.3).abs() + 0.02;
+            let n = 3 + i % 4;
+            let points: Vec<Vec2> = (0..n).map(|_| vec2(to(r), to(r))).collect();
+            if i % 2 == 0 { model::hull(&points) } else { points }
+        };
+        let mut map = blank();
+        let shape = Shape::Poly { points };
+        map.statics.push(StaticDef::new(shape.clone(), vec2(3.0, 0.0)));
+        map.props.push(PropDef::new(PropKind::Crate, shape.clone(), vec2(-3.0, 0.0)));
+        map.hazards.push(HazardDef {
+            kind: HazardKind::Spikes,
+            shape,
+            pos: vec2(0.0, 7.0),
+            rot: 0.0,
+            damage_per_second: 10.0,
+            knockback: 1.0,
+            motion: None,
+        });
+        let mut tidy = map.clone();
+        model::sanitize(&mut tidy);
+        if validate(&map).is_ok() {
+            small += 1;
+            assert_eq!(tidy, map);
+        }
+        // What cannot stay as it is does not get in the way.
+        let (lo, hi) = model::bounds(&model::outline(&tidy, Item::Static(1)));
+        assert!(hi.x - lo.x < 0.75 && hi.y - lo.y < 0.75, "{:?}", tidy.statics[1].shape);
+        assert_eq!(tidy.statics.len(), 2);
+    }
+    assert!(small > 500, "{small}");
+}
+
+#[test]
+fn flipping_keeps_wires_and_portals() {
+    let mut e = workshop();
+    let (doors, button) = (e.map().plates[0].doors.clone(), Item::Plate(0));
+    let door = Item::Static(doors[0].piece as usize);
+    for item in [button, door] {
+        for mirror in [false, true] {
+            e.mirror = mirror;
+            e.doc.select([item].into());
+            e.apply(None, &[item].into(), |m, i| fields::set(m, i, Id::Angle, Value::Number(20.0)));
+            let was = model::pose(e.map(), item);
+            e.flip();
+            assert_eq!(e.say.take(), None);
+            let (pos, rot) = model::pose(e.map(), item);
+            assert!(near(pos, was.0) && (rot + was.1).abs() < 1e-4 && rot != 0.0);
+            let now = &e.map().plates[0].doors;
+            assert_eq!((now.len(), now[0].piece), (doors.len(), doors[0].piece));
+            // A platform takes its way with it.
+            let way = if item == door { -1.0 } else { 1.0 };
+            assert!(near(now[0].offset, vec2(doors[0].offset.x * way, doors[0].offset.y)));
+            assert_eq!(e.doc.sel, [item].into());
+            assert!(e.undo() && e.undo());
+        }
+    }
+    e.mirror = false;
+
+    // One end of a portal turns around where it is, and the other end stays out of it.
+    let mut e = Editor::new(blank());
+    make(&mut e, Make::Portals, vec2(-3.0, 0.0), vec2(-3.0, 0.0));
+    let ends = e.map().portals[0].ends;
+    e.doc.select([Item::End(0, 0)].into());
+    e.flip();
+    let now = e.map().portals[0].ends;
+    assert!(now[1] == ends[1] && near(now[0].pos, ends[0].pos));
+    assert!(model::wrap(now[0].facing - std::f32::consts::PI + ends[0].facing).abs() < 1e-3);
+    // Both change places.
+    e.undo();
+    e.doc.select([Item::End(0, 0), Item::End(0, 1)].into());
+    e.flip();
+    let now = e.map().portals[0].ends;
+    assert!(near(now[0].pos, ends[1].pos) && near(now[1].pos, ends[0].pos));
+
+    // A pin by itself is not deleted.
+    let mut e = Editor::new(blank());
+    make(&mut e, Make::Bridge, vec2(-9.0, -3.0), vec2(-3.0, -3.0));
+    let before = e.map().clone();
+    e.doc.select([Item::Joint(0)].into());
+    e.flip();
+    assert!(e.say.take().is_some() && *e.map() == before);
+}
+
+#[test]
+fn flipping_contraptions() {
+    for map in maps::all() {
+        for i in 0..map.props.len() {
+            for mirror in [false, true] {
+                let mut e = Editor::new(map.clone());
+                e.mirror = mirror;
+                let sel = model::whole(&map, Item::Prop(i));
+                e.doc.select(sel.clone());
+                e.flip();
+                assert_eq!(e.say.take(), None);
+                assert_eq!(e.map().joints.len(), map.joints.len());
+                let bad = problems(e.map());
+                let joints = bad.iter().any(|b| matches!(b.part, maps::MapPart::Joint(_)));
+                assert!(!joints, "{} {i} {mirror}: {bad:?}", map.name);
+                if !mirror {
+                    let span = |m: &MapDef| model::bounds_of(m, &sel).unwrap();
+                    assert!(near(span(&map).0, span(e.map()).0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn everything_moves_with_both_sides_at_once() {
+    for map in maps::all() {
+        let mut e = Editor::new(map.clone());
+        e.mirror = true;
+        e.select_all();
+        e.nudge(vec2(-0.2, 0.0));
+        let bad = problems(e.map());
+        let joints = bad.iter().any(|b| matches!(b.part, maps::MapPart::Joint(_)));
+        assert!(!joints, "{}: {bad:?}", map.name);
+    }
+}
+
+#[test]
+fn no_more_than_can_be_saved() {
+    let mut e = Editor::new(blank());
+    make(&mut e, Make::Bridge, vec2(-9.0, -3.0), vec2(-3.0, -3.0));
+    let full = |e: &Editor| {
+        let mut same = e.map().clone();
+        model::sanitize(&mut same);
+        assert_eq!(same, *e.map());
+        e.map().props.len()
+    };
+    // By every way that there is.
+    for way in 0..6 {
+        let mut last = 0;
+        for i in 0.. {
+            assert!(i < 1000);
+            e.doc.select(model::whole(e.map(), Item::Prop(0)));
+            match way {
+                0 => e.duplicate(),
+                1 => {
+                    e.copy();
+                    e.paste(vec2(i as f32 * 0.1, 0.0));
+                }
+                2 => {
+                    e.doc.select([Item::Prop(0)].into());
+                    e.nudge(vec2(0.1, 0.0));
+                    e.copy_across();
+                }
+                3 => make(&mut e, Make::Crate, vec2(0.0, -6.0), vec2(1.0, -5.0)),
+                4 => {
+                    let at = e.map().props[0].pos;
+                    drag(&mut e, at, vec2(i as f32 * 0.1, 0.0), CTRL);
+                }
+                _ => {
+                    e.take_tool(Tool::Link(Link::Pin));
+                    let at = e.map().props[0].pos;
+                    click(&mut e, at, PLAIN);
+                }
+            }
+            full(&e);
+            assert!(!e.busy());
+            if e.say.take().is_some() {
+                break;
+            }
+            let now = e.map().props.len() + e.map().joints.len();
+            assert!(now > last, "way {way}");
+            last = now;
+        }
+        assert!(e.map().props.len() * 2 + e.map().joints.len() > 150, "way {way}");
+        while e.undo() {}
+        while e.redo() && e.map().props.is_empty() {}
+    }
+    // Neither do both sides together.
+    let mut e = Editor::new(blank());
+    let mut map = e.map().clone();
+    map.props = vec![PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), vec2(-5.0, 0.0)); 100];
+    e.doc.change(None, map);
+    e.symmetric(true);
+    assert!(e.say.take().is_some());
+    assert_eq!(full(&e), 100);
+    // What is there already can still be changed, and removed.
+    e.doc.select([Item::Prop(3)].into());
+    e.nudge(vec2(0.5, 0.0));
+    e.delete();
+    assert_eq!((full(&e), e.say.take()), (99, None));
 }
 
 #[test]

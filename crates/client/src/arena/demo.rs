@@ -2,7 +2,8 @@
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
 //! Options: a theme name (`dusk`, `neon`, ... all of `Theme`), `calm` (no extra events), `closing` (sudden death from the start)
-//! and `astray` (most players are off the sides).
+//! `astray` (most players are off the sides), and `tall`, `wide` or `flat` (an arena as narrow and
+//! high, as large, or as wide and low as the rules allow).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
 //! out some cards at the start of each match, `fresh` the newest ones; `absurd` hands out the piles that fill the arena with
@@ -26,7 +27,8 @@ pub struct Demo {
     tick: u32,
     calm: bool,
     closing: bool,
-    astray: bool,
+    /// Half the size of the arena, if players are to be shown off its sides.
+    astray: Option<Vec2>,
     /// Who gets which cards when a match starts.
     piles: Vec<(PlayerId, Vec<CardId>)>,
     /// Explosive bullets seen, so that their hits can blow up.
@@ -71,7 +73,16 @@ impl Demo {
             .into_iter()
             .find(|m| has(&m.name.to_lowercase().replace(' ', "-")));
         let calm = has("calm") || real.is_some();
-        let level = real.unwrap_or_else(|| map(theme));
+        let mut level = real.unwrap_or_else(|| map(theme));
+        use tumblefire_core::maps::limits::{HALF_HEIGHT, HALF_WIDTH};
+        let ((x0, x1), (y0, y1)) =
+            ((*HALF_WIDTH.start(), *HALF_WIDTH.end()), (*HALF_HEIGHT.start(), *HALF_HEIGHT.end()));
+        let sizes = [("tall", vec2(x0, y1)), ("wide", vec2(x1, y1)), ("flat", vec2(x1, y0))];
+        if let Some((_, half)) = sizes.into_iter().find(|s| has(s.0)) {
+            level.half_size = half;
+            level.spawns.retain(|s| s.x.abs() < half.x && s.y.abs() < half.y);
+        }
+        let half = level.half_size;
         let bot_fill = if has("absurd") { 8 } else { 6 };
         let config = RoomConfig { bot_fill, maps: vec![level], seed: 5, ..Default::default() };
         let mut room = Room::new(config);
@@ -104,7 +115,7 @@ impl Demo {
             tick: 0,
             calm,
             closing: has("closing"),
-            astray: has("astray"),
+            astray: has("astray").then_some(half),
             piles,
             bullets: BTreeMap::new(),
         }
@@ -192,7 +203,7 @@ impl Demo {
                 p.status = STATUS[(p.id as u32 + self.tick / 240) as usize % 9];
             }
         }
-        if self.astray {
+        if let Some(half) = self.astray {
             // Side, height, how far out, and when they get there; one of them goes up instead.
             const TRIPS: [(f32, f32, f32, f32); 5] = [
                 (1.0, 1.5, 5.0, 0.0),
@@ -203,8 +214,9 @@ impl Demo {
             ];
             for (p, (side, y, far, at)) in s.players.iter_mut().zip(TRIPS) {
                 let t = (self.tick as f32 * DT + at) % 3.2 / 3.2 * PI;
-                let x = 16.2 + far * t.sin();
-                p.pos = vec2(side * x - (side == 0.0) as u8 as f32 * 4.0, y - t.cos()).into();
+                let x = half.x + 0.2 + far * t.sin();
+                let y = y * half.y / 9.0 - t.cos();
+                p.pos = vec2(side * x - (side == 0.0) as u8 as f32 * 4.0, y).into();
                 p.flags -= PlayerFlags::GROUNDED;
             }
         }

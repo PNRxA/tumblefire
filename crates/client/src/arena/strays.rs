@@ -83,14 +83,13 @@ impl Strays {
         b: &mut Brush,
         text: &mut Text,
     ) {
-        // As large on the screen in a large arena as in others.
-        let k = (half.x / 960.0).clamp(1.0, 1.6);
+        let k = scale(half);
         let mut all: Vec<Stray> = vec![];
         for (&id, blob) in blobs.iter().filter(|b| b.1.alive) {
             let now = if view.is_local(id) { frame.own_tick } else { frame.tick };
-            all.extend(stray(id, blob.pos, blob.radius, half, k, self.left(id, now)));
+            all.extend(stray(id, blob.pos, blob.radius, half, self.left(id, now)));
         }
-        let shifts = make_room(&all, half, k);
+        let shifts = make_room(&all, half);
         self.nudges.retain(|id, _| all.iter().any(|s| s.id == *id));
         for (s, &shift) in all.iter_mut().zip(&shifts) {
             let nudge = self.nudges.entry(s.id).or_insert(shift);
@@ -107,38 +106,44 @@ impl Strays {
     }
 }
 
-fn stray(
-    id: PlayerId,
-    pos: Vector2,
-    r: f32,
-    half: Vector2,
-    k: f32,
-    left: Option<f32>,
-) -> Option<Stray> {
+/// Arena pixels per pixel of the screen: everything is drawn that much larger, so that it is as
+/// large on the screen in every arena, whatever its size and shape.
+fn scale(half: Vector2) -> f32 {
+    1.0 / super::fit(half)
+}
+
+fn stray(id: PlayerId, pos: Vector2, r: f32, half: Vector2, left: Option<f32>) -> Option<Stray> {
     let over = v2(pos.x.abs() - half.x, pos.y.abs() - half.y);
     if over.x.max(over.y) < r * 0.3 + 1.0 {
         return None;
     }
     let out = if over.x > 0.0 { v2(pos.x.signum(), 0.0) } else { v2(0.0, pos.y.signum()) };
-    let (lo, hi) = room(half, k, out);
+    let (lo, hi) = room(half, out);
     let at = v2(pos.x.clamp(lo.x, hi.x), pos.y.clamp(lo.y, hi.y));
     let away = v2(over.x.max(0.0), over.y.max(0.0)).length() / PIXELS_PER_METRE;
     Some(Stray { id, pos, out, at, away, left })
 }
 
-/// Where the middle of a sticker for that edge can be.
-fn room(half: Vector2, k: f32, out: Vector2) -> (Vector2, Vector2) {
-    let inset = Vector2::ONE * INSET;
-    let above = v2(0.0, HUD_HEIGHT);
-    let below = v2(0.0, CORNERS * out.x.abs());
-    (-half + (inset + above) * k, half - (inset + below) * k)
+/// Where the middle of a sticker for that edge can be: just inside of it, and along it wherever the
+/// interface leaves room on the screen, which may show more than the arena.
+fn room(half: Vector2, out: Vector2) -> (Vector2, Vector2) {
+    let k = scale(half);
+    let edge = half - Vector2::ONE * INSET * k;
+    let seen = (super::SCREEN * 0.5 - Vector2::ONE * INSET) * k;
+    let (top, bottom) = (HUD_HEIGHT * k - seen.y, seen.y - CORNERS * k * out.x.abs());
+    if out.x != 0.0 {
+        (v2(-edge.x, top), v2(edge.x, bottom))
+    } else {
+        (v2(-seen.x, top.max(-edge.y)), v2(seen.x, bottom.min(edge.y)))
+    }
 }
 
 /// How far along its edge each of them has to move so that all can be read, in the same order.
-fn make_room(all: &[Stray], half: Vector2, k: f32) -> Vec<f32> {
+fn make_room(all: &[Stray], half: Vector2) -> Vec<f32> {
+    let k = scale(half);
     let mut shifts = vec![0.0; all.len()];
     for out in [v2(-1.0, 0.0), v2(1.0, 0.0), v2(0.0, -1.0), v2(0.0, 1.0)] {
-        let (lo, hi) = room(half, k, out);
+        let (lo, hi) = room(half, out);
         let along = |p: Vector2| if out.x != 0.0 { p.y } else { p.x };
         let gap = k * if out.x != 0.0 { GAP.1 } else { GAP.0 };
         let mut row: Vec<usize> = (0..all.len()).filter(|&i| all[i].out == out).collect();
@@ -237,7 +242,7 @@ mod tests {
 
     const HALF: Vector2 = Vector2::new(960.0, 540.0);
     fn at(id: PlayerId, x: f32, y: f32) -> Option<Stray> {
-        stray(id, v2(x, y), 30.0, HALF, 1.0, None)
+        stray(id, v2(x, y), 30.0, HALF, None)
     }
 
     #[test]
@@ -260,10 +265,10 @@ mod tests {
             .enumerate()
             .map(|(i, (x, y))| at(i as PlayerId, x, y).unwrap())
             .collect();
-        let shifts = make_room(&all, HALF, 1.0);
+        let shifts = make_room(&all, HALF);
         let place = |i: usize| all[i].at + v2(all[i].out.y.abs(), all[i].out.x.abs()) * shifts[i];
         for (i, stray) in all.iter().enumerate() {
-            let (p, (lo, hi)) = (place(i), room(HALF, 1.0, stray.out));
+            let (p, (lo, hi)) = (place(i), room(HALF, stray.out));
             assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y, "{i}: {p:?}");
             for j in 0..i {
                 let d = place(j) - p;
@@ -274,5 +279,38 @@ mod tests {
         assert_eq!(shifts[6], 0.0);
         // The lowest stays the lowest.
         assert!(place(3).y > place(1).y && place(1).y > place(0).y);
+    }
+    #[test]
+    fn they_can_be_read_in_every_arena() {
+        use tumblefire_core::maps::limits::{HALF_HEIGHT, HALF_WIDTH};
+        let widths = [*HALF_WIDTH.start(), 12.0, 16.0, 24.0, *HALF_WIDTH.end()];
+        let heights = [*HALF_HEIGHT.start(), 9.0, 12.0, *HALF_HEIGHT.end()];
+        for (w, h) in widths.into_iter().flat_map(|w| heights.map(|h| (w, h))) {
+            let half = px(tumblefire_core::Vec2 { x: w, y: h });
+            // As large on the screen as in any other.
+            let fit = crate::arena::fit(half);
+            assert!((scale(half) * fit - 1.0).abs() < 1e-3);
+            // All of a full room at the same place.
+            for out in [v2(-1.0, 0.0), v2(1.0, 0.0), v2(0.0, -1.0), v2(0.0, 1.0)] {
+                let pos = v2(out.x * (half.x + 200.0), out.y * (half.y + 200.0));
+                let all: Vec<Stray> =
+                    (0..8).map(|i| stray(i, pos, 30.0, half, None).unwrap()).collect();
+                let shifts = make_room(&all, half);
+                let along = v2(out.y.abs(), out.x.abs());
+                let places: Vec<Vector2> =
+                    all.iter().zip(&shifts).map(|(s, &by)| (s.at + along * by) * fit).collect();
+                for p in &places {
+                    assert!(p.x.abs() <= 960.0 - INSET + 0.1 && p.y <= 540.0 - INSET + 0.1);
+                    assert!(p.y >= HUD_HEIGHT + INSET - 540.1, "{w} x {h}: {p:?}");
+                    // Next to the edge, on the inside, unless the interface is there.
+                    let inner = (half * fit - Vector2::ONE * INSET) * out;
+                    let off = (*p - inner) * out;
+                    assert!(off.x + off.y <= 0.1 && off.x + off.y >= -HUD_HEIGHT - 0.1);
+                }
+                let gap = if out.x != 0.0 { GAP.1 } else { GAP.0 };
+                let close = places.windows(2).filter(|w| w[0].distance_to(w[1]) < gap - 0.1);
+                assert_eq!(close.count(), 0, "{w} x {h}, {out:?}: {places:?}");
+            }
+        }
     }
 }
