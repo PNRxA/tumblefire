@@ -6,6 +6,8 @@ config/name="Tumblefire"
 config/description="A physics-based party arena shooter with upgrade cards and drop-in multiplayer"
 config/version="0.1.0"
 run/main_scene="res://main.tscn"
+; Godot's audio thread can crash if frames are very short, as without v-sync on a fast computer.
+run/max_fps=240
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://assets/brand/icon.png"
 boot_splash/bg_color=Color(0.11, 0.102, 0.11, 1)
