@@ -910,13 +910,32 @@ pub fn paint_tongue(b: &mut Brush, from: Vector2, to: Vector2, t: f32) {
 
 // ---------------------------------------------------------------- bookkeeping
 
+/// Who is in the water, and who comes and goes. The pictures and the sounds each have one.
+#[derive(Default)]
+pub struct Wet(BTreeMap<PlayerId, bool>);
+
+impl Wet {
+    /// `water`: how deep somebody is in it now. Returns whether they are wet, if that has just
+    /// changed. Where somebody is seen for the first time is no news.
+    pub fn crossed(&mut self, id: PlayerId, water: f32) -> Option<bool> {
+        let was = self.0.get(&id).copied();
+        let now = if was == Some(true) { water > 0.02 } else { water > 0.25 };
+        self.0.insert(id, now);
+        was.filter(|was| *was != now).map(|_| now)
+    }
+    /// Somebody is dead, or starts somewhere else: they did not get there through the surface.
+    pub fn forget(&mut self, id: PlayerId) {
+        self.0.remove(&id);
+    }
+}
+
 /// Seconds since each portal was used, and who is wet.
 #[derive(Default)]
 pub struct Elements {
     pub portals: Vec<f32>,
     /// Seconds since each cannon went off.
     pub cannons: Vec<f32>,
-    wet: BTreeMap<PlayerId, bool>,
+    pub wet: Wet,
 }
 
 impl Elements {
@@ -924,7 +943,7 @@ impl Elements {
         Self {
             portals: vec![9.0; map.portals.len()],
             cannons: vec![9.0; map.cannons.len()],
-            wet: BTreeMap::new(),
+            wet: Wet::default(),
         }
     }
     pub fn update(&mut self, dt: f32) {
@@ -934,13 +953,6 @@ impl Elements {
         if let Some(p) = self.portals.get_mut(portal) {
             *p = 0.0;
         }
-    }
-    /// Whether somebody has just got wet, or come out again.
-    pub fn splashes(&mut self, id: PlayerId, water: f32) -> bool {
-        let was = self.wet.get(&id).copied();
-        let now = if was == Some(true) { water > 0.02 } else { water > 0.25 };
-        self.wet.insert(id, now);
-        was.is_some_and(|was| was != now)
     }
 }
 
@@ -969,8 +981,20 @@ mod tests {
 
     #[test]
     fn splashes_once_per_crossing() {
-        let mut e = Elements::default();
-        let seen = [0.0, 0.1, 0.4, 0.1, 0.3, 0.0, 0.2].map(|w| e.splashes(1, w));
-        assert_eq!(seen, [false, false, true, false, false, true, false]);
+        let mut wet = Wet::default();
+        let seen = [0.0, 0.1, 0.4, 0.1, 0.3, 0.0, 0.2].map(|w| wet.crossed(1, w));
+        assert_eq!(seen, [None, None, Some(true), None, None, Some(false), None]);
+    }
+
+    #[test]
+    fn whoever_dies_in_the_water_does_not_climb_out_of_it() {
+        let mut wet = Wet::default();
+        assert_eq!([0.0, 1.0].map(|w| wet.crossed(1, w)), [None, Some(true)]);
+        wet.forget(1);
+        // Back on dry land, and in again.
+        assert_eq!([0.0, 0.0, 1.0].map(|w| wet.crossed(1, w)), [None, None, Some(true)]);
+        // Or back in the water.
+        wet.forget(1);
+        assert_eq!([1.0, 0.0].map(|w| wet.crossed(1, w)), [None, Some(false)]);
     }
 }

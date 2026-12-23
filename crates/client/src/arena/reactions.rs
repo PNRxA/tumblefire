@@ -119,11 +119,11 @@ impl Arena {
             &GameEvent::Died { id, cause, pos, dir: angle, .. } => {
                 let at = px(pos.get());
                 let r = self.blobs.get(&id).map_or(30.0, |b| b.radius);
-                self.last_death = at;
+                self.last_death = Some((at, self.time));
                 if cause == DamageKind::RingOut {
                     let (edge, inward) = self.terrain.exit(at);
                     effects::ring_out(ps, edge, inward, color(id));
-                    self.last_death = edge;
+                    self.last_death = Some((edge, self.time));
                 } else {
                     let how = self.blobs.get(&id).map_or(0, |b| b.look.pop);
                     flair::pop(ps, how, at, dir(angle.get()), color(id), r);
@@ -231,14 +231,18 @@ impl Arena {
             }
 
             GameEvent::RoundEnded { winner, team, .. } => {
-                self.finale = Some((self.last_death, 0.0));
                 let won = |id: &PlayerId| {
                     let theirs = view.roster.get(id).and_then(|r| r.team);
                     *winner == Some(*id) || (team.is_some() && theirs == *team)
                 };
+                let mut there = vec![];
                 for (_, blob) in self.blobs.iter_mut().filter(|(id, _)| won(id)) {
                     blob.happy = true;
+                    there.extend(blob.alive.then_some(blob.pos));
                 }
+                let hill = view.setup.hill.map(|h| px(h.pos));
+                let at = super::finale(hill, there.into_iter(), self.last_death, self.time);
+                self.finale = at.map(|at| (at, 0.0));
             }
             &GameEvent::BombPassed { from, to, fuse } => {
                 let Some(blob) = self.blobs.get_mut(&to) else { return };

@@ -3,13 +3,15 @@
 
 use super::check::{Report, check};
 use super::fields::{Id, Value};
+use super::hand::{Hand, Spot};
 use super::im::Im;
-use super::library::{self, Library, MapEntry, State};
+use super::library::{self, Draft, MapEntry, State, Unsaved};
 use super::palette::{self, Make};
 use super::shelf::Shelf;
 use super::stage::Stage;
 use super::studio::Studio;
 use super::tools::{Editor, Link, Mods, Tool};
+use super::work::{Resumed, Work};
 use crate::ui::kit::*;
 use godot::classes::DisplayServer;
 use godot::global::Key;
@@ -64,10 +66,7 @@ pub enum Dialog {
         error: Option<String>,
     },
     /// After a crash.
-    Recover {
-        from: Option<String>,
-        map: Box<MapDef>,
-    },
+    Recover(Box<Unsaved>),
     /// How to test.
     Bots,
 }
@@ -112,11 +111,7 @@ pub struct Desk {
     pub screen: Screen,
     pub dialog: Option<Dialog>,
     pub shelf: Shelf,
-    pub lib: Library,
-    /// The map in the library that is being edited; none if it is new.
-    pub open: Option<String>,
-    /// As it is in the library.
-    saved: MapDef,
+    pub work: Work,
     pub report: Report,
     checked: Option<u64>,
     /// Result of the thorough check, for this revision.
@@ -131,10 +126,11 @@ pub struct Desk {
     pub toast: Option<(String, bool, f32)>,
     autosaved: u64,
     autosave_in: f64,
-    /// Holding the right or middle button.
-    panning: bool,
-    /// Pressed on the map, so that everything until the release goes there.
-    drawing: bool,
+    /// The last one did not work, and the player knows.
+    autosave_fails: bool,
+    /// Whether the player has been asked about unsaved work since the workshop opened.
+    pub asked: bool,
+    hand: Hand,
     pub mods: Mods,
     pub notes_scroll: usize,
     pub fields_scroll: f32,
@@ -144,7 +140,6 @@ pub struct Desk {
 
 impl Desk {
     pub fn new(parent: &Gd<Node>) -> Self {
-        let lib = library::library();
         let mut desk = Self {
             ed: Editor::new(palette::blank()),
             stage: Stage::new(parent.clone()),
@@ -153,9 +148,7 @@ impl Desk {
             screen: Screen::Shelf,
             dialog: None,
             shelf: Shelf::default(),
-            lib,
-            open: None,
-            saved: palette::blank(),
+            work: Work::new(library::library()),
             report: Report::default(),
             checked: None,
             vetted: None,
@@ -167,8 +160,9 @@ impl Desk {
             toast: None,
             autosaved: 0,
             autosave_in: AUTOSAVE_SECONDS,
-            panning: false,
-            drawing: false,
+            autosave_fails: false,
+            asked: false,
+            hand: Hand::default(),
             mods: Mods::default(),
             notes_scroll: 0,
             fields_scroll: 0.0,
@@ -181,32 +175,71 @@ impl Desk {
     /// The workshop opens, from the menu.
     pub fn opened(&mut self) {
         self.refresh_shelf();
-        if self.screen == Screen::Shelf
-            && self.dialog.is_none()
-            && let Some((from, map)) = self.lib.read_autosave()
-        {
-            self.dialog = Some(Dialog::Recover { from, map: Box::new(map) });
+        self.asked = false;
+        self.ask_about_unsaved();
+    }
+
+    /// Asks what is to become of work that was never saved, one after the other. Whoever does not
+    /// answer is asked again the next time that the workshop opens.
+    pub fn ask_about_unsaved(&mut self) {
+        if self.screen != Screen::Shelf || self.dialog.is_some() || self.asked {
+            return;
+        }
+        let (work, broken) = self.work.unsaved();
+        self.dialog = work.map(|w| Dialog::Recover(Box::new(w)));
+        if let Some(id) = broken.into_iter().next() {
+            self.shelf.picked = Some(id);
+            self.refresh_shelf();
+            self.complain("Something that was never saved cannot be read. It is among your maps");
+        }
+    }
+    /// Goes on with it.
+    pub fn resume(&mut self, unsaved: &Unsaved) {
+        self.dialog = None;
+        match self.work.resume(unsaved) {
+            Err(e) => self.complain(&e),
+            Ok(Resumed::Going(map)) => self.show(map),
+            Ok(Resumed::Copy(map)) => {
+                self.show(map);
+                self.tell("Your maps have a different version of it, so this is a new one");
+            }
+            Ok(Resumed::Shelved(id)) => {
+                self.refresh_shelf();
+                self.shelf.picked = Some(id.clone());
+                self.edit_from_library(&id);
+            }
+        }
+    }
+    pub fn throw_away(&mut self, unsaved: &Unsaved) {
+        self.dialog = None;
+        match self.work.forget(unsaved) {
+            Ok(()) => self.ask_about_unsaved(),
+            Err(e) => self.complain(&e),
         }
     }
 
     // ------------------------------------------------------------ the map at hand
 
     pub fn dirty(&self) -> bool {
-        self.screen == Screen::Edit && *self.ed.map() != self.saved
+        self.screen == Screen::Edit && self.work.dirty(self.ed.map())
     }
 
     /// Starts editing. `open`: where it is in the library.
-    pub fn edit(&mut self, map: MapDef, open: Option<String>) {
+    fn edit(&mut self, map: MapDef, open: Option<String>) {
+        self.work.begin(&map, open);
+        self.show(map);
+    }
+    /// Puts a map on the table.
+    fn show(&mut self, map: MapDef) {
         let snap = (self.ed.snap, self.ed.step, self.ed.mirror);
-        self.saved = if open.is_some() { map.clone() } else { MapDef::default() };
         let clipboard = self.ed.clipboard.take();
         self.ed = Editor::new(map);
         self.ed.clipboard = clipboard;
         (self.ed.snap, self.ed.step, self.ed.mirror) = snap;
-        self.open = open;
         self.checked = None;
         self.vetted = None;
-        self.autosaved = self.ed.doc.rev();
+        // If it exists only here, it is worth keeping already.
+        self.autosaved = 0;
         self.screen = Screen::Edit;
         self.dialog = None;
         self.stage.stop();
@@ -215,15 +248,22 @@ impl Desk {
     }
     /// A new map that starts out as a copy of another one.
     pub fn edit_copy(&mut self, mut map: MapDef) {
-        map.name = self.lib.free_name(&map.name);
+        map.name = self.work.lib.free_name(&map.name);
         self.edit(map, None);
-        // It exists only here, and is worth keeping.
-        self.autosaved = 0;
     }
-
-    /// What the map is compared with to find out whether it has to be saved.
-    pub fn set_saved(&mut self, map: MapDef) {
-        self.saved = map;
+    /// One of the player's own maps.
+    pub fn edit_from_library(&mut self, id: &str) {
+        match self.work.lib.open_draft(id) {
+            Err(e) => self.complain(&e),
+            Ok(Draft { map, missing: 0 }) => self.edit(map, Some(id.into())),
+            // Saving would replace what is missing here.
+            Ok(Draft { map, missing }) => {
+                self.edit_copy(map);
+                self.complain(&format!(
+                    "There is too much on that map. This is a copy without {missing} things of it"
+                ));
+            }
+        }
     }
 
     pub fn fit(&mut self, at_once: bool) {
@@ -232,19 +272,16 @@ impl Desk {
 
     /// Writes the map into the library, finished or not.
     pub fn save(&mut self) -> bool {
-        self.ed.doc.finish();
+        self.ed.finish_gesture();
         let map = self.ed.map().clone();
-        match self.lib.save(self.open.as_deref(), &map, None) {
+        match self.work.save(&map) {
             Err(e) => {
                 self.complain(&e);
                 false
             }
             Ok(id) => {
                 self.studio.portrait(&format!("map:{id}"), &id, &map);
-                self.shelf.picked = Some(id.clone());
-                self.open = Some(id);
-                self.saved = map;
-                self.lib.clear_autosave();
+                self.shelf.picked = Some(id);
                 self.autosaved = self.ed.doc.rev();
                 self.check();
                 let done = self.report.playable();
@@ -264,7 +301,7 @@ impl Desk {
 
     /// Whether the map can be played; if not, says why and shows where.
     pub fn vet(&mut self) -> bool {
-        self.ed.doc.finish();
+        self.ed.finish_gesture();
         self.check();
         if let Some(note) = self.report.first_error() {
             let (text, items) = (note.text.clone(), note.items.clone());
@@ -345,13 +382,15 @@ impl Desk {
             self.leave_map();
         }
     }
+    /// Its changes are saved, or not wanted.
     pub fn leave_map(&mut self) {
-        self.lib.clear_autosave();
+        self.work.end();
         self.screen = Screen::Shelf;
         self.dialog = None;
         self.stage.stop();
         self.stage.hide();
         self.refresh_shelf();
+        self.ask_about_unsaved();
     }
 
     // ------------------------------------------------------------ messages
@@ -367,7 +406,7 @@ impl Desk {
     // ------------------------------------------------------------ the library
 
     pub fn refresh_shelf(&mut self) {
-        self.shelf.entries = self.lib.list();
+        self.shelf.entries = self.work.lib.list();
         for e in &self.shelf.entries {
             if let Some(jpeg) = &e.thumbnail {
                 let key = format!("map:{}", e.id);
@@ -383,21 +422,27 @@ impl Desk {
     }
 
     /// Adds a map that came from somewhere else.
-    pub fn import(&mut self, map: Result<MapDef, String>) {
-        let result = map.and_then(|mut map| {
-            map.name = self.lib.free_name(&map.name);
-            let id = self.lib.save(None, &map, None)?;
+    pub fn import(&mut self, map: Result<Draft, String>) {
+        let result = map.and_then(|Draft { mut map, missing }| {
+            map.name = self.work.lib.free_name(&map.name);
+            let id = self.work.lib.save(None, &map, None)?;
             self.studio.portrait(&format!("map:{id}"), &id, &map);
-            Ok((id, map.name))
+            Ok((id, map.name, missing))
         });
         match result {
-            Ok((id, name)) => {
-                self.dialog = None;
+            Ok((id, name, missing)) => {
+                // Others are about something else, and still want an answer.
+                self.dialog.take_if(|d| matches!(d, Dialog::Import { .. }));
                 self.shelf.picked = Some(id);
                 self.shelf.templates = false;
                 self.shelf.scroll = 0;
                 self.refresh_shelf();
-                self.tell(&format!("\"{name}\" is now one of your maps"));
+                if missing == 0 {
+                    self.tell(&format!("\"{name}\" is now one of your maps"));
+                } else {
+                    let what = format!("\"{name}\" is now one of your maps");
+                    self.complain(&format!("{what}, but without {missing} things: too many"));
+                }
             }
             Err(e) => match &mut self.dialog {
                 Some(Dialog::Import { error }) => *error = Some(e),
@@ -417,7 +462,8 @@ impl Desk {
         let map = match self.screen {
             Screen::Edit => Ok(self.ed.map().clone()),
             Screen::Shelf => {
-                self.shelf.picked.clone().ok_or(String::new()).and_then(|id| self.lib.open(&id))
+                let id = self.shelf.picked.clone().ok_or(String::new());
+                id.and_then(|id| self.work.lib.open(&id))
             }
         };
         let path = match path.extension() {
@@ -441,11 +487,11 @@ impl Desk {
                 Ok(map) => self.edit_copy(map),
                 Err(e) => self.complain(&e),
             }
-        } else if let Ok(map) = self.lib.open(what) {
-            self.edit(map, Some(what.into()));
+        } else if self.work.lib.open(what).is_ok() {
+            self.edit_from_library(what);
         } else {
             match library::import_file(Path::new(what)) {
-                Ok(map) => self.edit_copy(map),
+                Ok(draft) => self.edit_copy(draft.map),
                 Err(e) => self.complain(&e),
             }
         }
@@ -480,7 +526,7 @@ impl Desk {
             Typing::Name => self.ed.set_map(None, |m| rename(m, text)),
             Typing::Rename(id) => {
                 if !text.trim().is_empty() {
-                    if let Err(e) = self.lib.rename(&id, text.trim()) {
+                    if let Err(e) = self.work.lib.rename(&id, text.trim()) {
                         self.complain(&e);
                     }
                     self.refresh_shelf();
@@ -488,7 +534,8 @@ impl Desk {
             }
             Typing::Code => {
                 if !text.trim().is_empty() {
-                    self.import(library::import_code(text));
+                    let map = library::import_code(text);
+                    self.import(map.map(|map| Draft { map, missing: 0 }));
                 }
             }
         }
@@ -508,7 +555,7 @@ impl Desk {
     pub fn update(&mut self, dt: f64) {
         for (id, jpeg) in self.studio.update() {
             // Not worth a message if that fails.
-            let _ = self.lib.set_thumbnail(&id, &jpeg);
+            let _ = self.work.lib.set_thumbnail(&id, &jpeg);
         }
         if let Some(t) = &mut self.toast {
             t.2 += dt as f32;
@@ -539,8 +586,15 @@ impl Desk {
         if !self.dirty() {
             return;
         }
-        self.autosaved = self.ed.doc.rev();
-        let _ = self.lib.write_autosave(self.open.as_deref(), self.ed.map());
+        let result = self.work.autosave(self.ed.map());
+        if result.is_ok() {
+            self.autosaved = self.ed.doc.rev();
+        }
+        let news = result.is_err() && !self.autosave_fails;
+        self.autosave_fails = result.is_err();
+        if let (true, Err(e)) = (news, result) {
+            self.complain(&format!("Your changes are not safe if the game ends now. {e}"));
+        }
     }
 
     // ------------------------------------------------------------ mouse and keys
@@ -556,38 +610,37 @@ impl Desk {
         self.screen == Screen::Edit && self.dialog.is_none() && !self.im.covers(at)
     }
 
+    fn spot(&self, at: V2) -> Spot {
+        Spot { at: self.world(at), reach: self.reach(), free: self.on_map(at) }
+    }
+
     pub fn mouse_moved(&mut self, at: V2, by: V2) {
         self.im.moved(at);
-        if self.panning {
+        if self.hand.panning() {
             self.stage.pan(by);
-        } else if self.drawing || (self.on_map(at) && !self.stage.running()) {
-            let (p, reach) = (self.world(at), self.reach());
-            self.ed.drag(p, reach, self.mods);
         } else {
-            self.ed.hover = None;
+            let (spot, still) = (self.spot(at), self.stage.running());
+            self.hand.moved(&mut self.ed, spot, self.mods, still);
         }
     }
     pub fn mouse_button(&mut self, at: V2, down: bool, double: bool) {
-        if down && self.on_map(at) && !self.im.holds() {
+        let spot = self.spot(at);
+        if !down {
+            self.hand.release(&mut self.ed, &mut self.im, at, spot, self.mods);
+        } else if self.stage.running() && spot.free && !self.im.holds() {
             self.im.moved(at);
-            if self.stage.running() {
-                self.stage.stop();
-                return;
-            }
-            self.drawing = true;
-            let (p, reach) = (self.world(at), self.reach());
-            self.ed.press(p, reach, self.mods, double);
-        } else if !down && self.drawing {
-            self.im.moved(at);
-            self.drawing = false;
-            let (p, reach) = (self.world(at), self.reach());
-            self.ed.release(p, reach, self.mods);
+            self.stage.stop();
         } else {
-            self.im.button(at, down);
+            self.hand.press(&mut self.ed, &mut self.im, at, spot, self.mods, double);
         }
     }
     pub fn pan(&mut self, at: V2, on: bool) {
-        self.panning = on && (self.panning || self.on_map(at));
+        self.hand.pan(on, self.spot(at));
+    }
+    /// Nothing is held any more, neither buttons nor keys.
+    pub fn let_go(&mut self) {
+        self.hand.let_go(&mut self.ed, &mut self.im);
+        self.mods = Mods::default();
     }
     pub fn wheel(&mut self, at: V2, steps: f32) {
         if self.on_map(at) {

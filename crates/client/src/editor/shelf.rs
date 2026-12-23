@@ -257,7 +257,7 @@ fn own(desk: &mut Desk, pen: &mut Pen) {
         let Some(r) = cell(i, desk.shelf.scroll) else { continue };
         let key = format!("map:{}", e.id);
         if !matches!(e.state, State::Broken(_)) {
-            let lib = &desk.lib;
+            let lib = &desk.work.lib;
             desk.studio.map(&key, || lib.open(&e.id).ok());
         }
         let chosen = desk.shelf.picked.as_ref() == Some(&e.id);
@@ -300,17 +300,15 @@ fn details(desk: &mut Desk, pen: &mut Pen, e: &MapEntry) {
     let ready = e.state == State::Ready;
     let sound = !matches!(e.state, State::Broken(_));
     let half = (w - 14.0) / 2.0;
-    let open = |desk: &mut Desk| match desk.lib.open(&e.id) {
+    let open = |desk: &mut Desk| match desk.work.lib.open(&e.id) {
         Ok(map) => Some(map),
         Err(why) => {
             desk.complain(&why);
             None
         }
     };
-    if desk.im.text_button(pen, id("edit"), rect(x, y, w, 78.0), ORANGE, sound, "EDIT")
-        && let Some(map) = open(desk)
-    {
-        return desk.edit(map, Some(e.id.clone()));
+    if desk.im.text_button(pen, id("edit"), rect(x, y, w, 78.0), ORANGE, sound, "EDIT") {
+        return desk.edit_from_library(&e.id);
     }
     y += 96.0;
     if desk.im.text_button(pen, id("play"), rect(x, y, half, 66.0), PLAY, ready, "PLAY VS BOTS")
@@ -345,7 +343,7 @@ fn details(desk: &mut Desk, pen: &mut Pen, e: &MapEntry) {
     }
     y += 68.0;
     if desk.im.text_button(pen, id("copy"), rect(x, y, half, 54.0), PLUM, sound, "DUPLICATE") {
-        match desk.lib.duplicate(&e.id) {
+        match desk.work.lib.duplicate(&e.id) {
             Ok(id) => desk.shelf.picked = Some(id),
             Err(why) => desk.complain(&why),
         }
@@ -393,8 +391,10 @@ impl Desk {
     pub fn dialog_key(&mut self, key: Key) -> bool {
         match key {
             Key::ESCAPE => {
-                // Whoever dismisses this can still be asked again.
-                self.dialog = None;
+                if let Some(Dialog::Recover(_)) = self.dialog.take() {
+                    self.asked = true;
+                    self.tell("It stays here. You will be asked again next time");
+                }
             }
             Key::ENTER | Key::KP_ENTER if self.dialog == Some(Dialog::Bots) => self.dialog = None,
             Key::V if self.mods.ctrl && matches!(self.dialog, Some(Dialog::Import { .. })) => {
@@ -491,7 +491,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                 "DELETE",
             ) {
                 desk.dialog = None;
-                match desk.lib.delete(&map) {
+                match desk.work.lib.delete(&map) {
                     Ok(()) => {
                         desk.studio.pictures.remove(&format!("map:{map}"));
                         desk.tell("Deleted");
@@ -615,11 +615,11 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                 desk.dialog = None;
             }
         }
-        Dialog::Recover { from, map } => {
+        Dialog::Recover(unsaved) => {
             let r = window(pen, 800.0, 330.0, "WELCOME BACK");
             let text = format!(
                 "Last time ended before you could save \"{}\". It is still here. Go on with it?",
-                map.name
+                unsaved.draft.as_ref().map_or("", |d| &d.map.name)
             );
             say(pen, r, 118.0, &text);
             let y = r.position.y + 216.0;
@@ -631,8 +631,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                 true,
                 "THROW AWAY",
             ) {
-                desk.lib.clear_autosave();
-                desk.dialog = None;
+                desk.throw_away(&unsaved);
             }
             if desk.im.text_button(
                 pen,
@@ -642,8 +641,7 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                 true,
                 "GO ON",
             ) {
-                let old = from.as_ref().and_then(|id| desk.lib.open(id).ok());
-                desk.recover(from, *map, old);
+                desk.resume(&unsaved);
             }
         }
         Dialog::Bots => {
@@ -691,15 +689,6 @@ pub fn dialog(desk: &mut Desk, pen: &mut Pen) {
                 desk.test();
             }
         }
-    }
-}
-
-impl Desk {
-    /// Goes on with what was autosaved. `old`: the map in the library that it is a version of.
-    pub fn recover(&mut self, from: Option<String>, map: MapDef, old: Option<MapDef>) {
-        let from = from.filter(|_| old.is_some());
-        self.edit(map, from);
-        self.set_saved(old.unwrap_or_default());
     }
 }
 
