@@ -10,9 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  # In a release, `github.workflow` is that of the caller. Without it, a trial of `main` and the
-  # tests of a push to `main` would cancel each other.
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # As part of release.yml, which `github.workflow` then names, it is alone: a trial of `main` must
+  # not cancel the tests of a release from `main`, nor those of a push.
+  group: ci-${{ github.workflow == 'CI' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:

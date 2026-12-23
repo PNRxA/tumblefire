@@ -133,8 +133,9 @@ It is a single program with no state and little appetite. Options, deployment, U
 
 ## Release it
 
-[Draft a new release](https://github.com/PNRxA/tumblefire/releases/new), type a new tag such as
-`v0.2.0`, and publish. GitHub builds everything and attaches the downloads some 25 minutes later.
+Open the [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml), press
+**Run workflow**, tick the box for publishing, and type a new version such as `0.2.0`. GitHub builds
+and tests everything, and publishes the release some 25 minutes later.
 The server's image goes to ghcr.io and, once set up, to Docker Hub.
 Details: **[docs/releasing.md](docs/releasing.md)**.
 

@@ -2,31 +2,74 @@
 
 ## Making a release
 
+1. Open the [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml)
+   and press **Run workflow**, on the right. A small form opens.
+2. Leave **Use workflow from** at `main`.
+3. Tick **Publish it as a release, if everything succeeds**.
+4. Type the **version**: three numbers, such as `0.2.0`. It must be a new one, and nothing in the
+   repository has to change for it.
+5. Press the green **Run workflow**, and wait 20 to 25 minutes. Reload the page to see the run.
+
+That is all. The run builds the game, tests it, and only then publishes it. If anything goes wrong,
+nothing is released, and the run says what to do.
+
+Afterwards there is a [release](https://github.com/PNRxA/tumblefire/releases) `v0.2.0` with the game
+for Linux, Windows and macOS, the server for the same three, and `SHA256SUMS.txt`. Its notes list
+what has changed; edit them as you like. The server's container image is at
+`ghcr.io/pnrxa/tumblefire-server`, as `0.2.0` and `latest`, and on Docker Hub under the same tags
+once that is [set up](#docker-hub).
+
+- **Which number?** The highest one so far is on top of the
+  [list of releases](https://github.com/PNRxA/tumblefire/releases). Raise the last number for
+  corrections, the middle one for something new.
+- **Prereleases**, for a few people to try: `0.2.0-rc.1`. They are marked as such, and `latest` of
+  the container image stays where it is.
+- **What gets released** is `main` as it was when you pressed the button.
+- **Protocol**: if it changed since the last release, `PROTOCOL_VERSION` must have changed too, or
+  old clients will talk nonsense to new servers.
+- **Several releases** wait for each other. Trials and pushes to `main` do not disturb them.
+- **Once, after the first release**: [make the container package public](#public-images).
+
+### If it fails
+
+The run is red then, and its page says why.
+
+- **It stopped within a minute**: the version is missing, not a version, or taken, or you were not on
+  `main`. Start again with the right ones. If GitHub did not answer: **Re-run jobs > Re-run failed
+  jobs**.
+- **It stopped later, by bad luck**: say, a download failed, or GitHub ran out of macOS machines,
+  which happens. Press **Re-run jobs > Re-run failed jobs**. Whatever succeeded is kept, and a release
+  that this run has left half done is completed. After more than a week, use *Re-run all jobs*, as the
+  intermediate files are gone.
+- **The code needs fixing**: fix it on `main` and start a new run. The version is still free, unless
+  the release is there already.
+- **"There is a release already", but only at the end**: there is a draft of that name, which cannot
+  be seen earlier, or somebody was quicker. Delete it, and re-run the failed jobs.
+
+To take a release back, delete it **and** its tag. The version is free again then, but whoever has
+downloaded it still has it.
+
+## By hand
+
+### With your own title and notes
+
 1. On GitHub: [**Releases**](https://github.com/PNRxA/tumblefire/releases) > **Draft a new
    release**.
 2. **Choose a tag**: type a new one, such as `v0.2.0`, and pick **Create new tag**. Leave the target
    at `main`.
 3. Write a title and notes, or press **Generate release notes**.
 4. **Publish release**. A draft does nothing until then.
-5. Wait 20 to 25 minutes. The downloads appear on the release by themselves; watch the
-   [Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) meanwhile.
-   The run's summary links to the release.
+5. Wait 20 to 25 minutes. The downloads appear on the release by themselves. Until then, it is there
+   without them, which is the drawback of this way.
 
-The release then has the game for Linux, Windows and macOS, the server for the same three, and
-`SHA256SUMS.txt`. The server's container image goes to `ghcr.io/pnrxa/tumblefire-server`, as `0.2.0`
-and `latest`, and to Docker Hub under the same tags once that is [set up](#docker-hub).
-
-- **The tag is the version.** Nothing in the repository has to change first. It must look like
-  `v0.2.0` or `v0.2.0-rc.1`; anything else is refused, and the run says so.
+- **The tag is the version.** It must look like `v0.2.0` or `v0.2.0-rc.1`; anything else is refused,
+  and the run says so.
 - **Prereleases**: tick *Set as a pre-release*, and preferably use a tag like `v0.2.0-rc.1`. Either
   one keeps `latest` of the container image where it is.
-- **Protocol**: if it changed since the last release, `PROTOCOL_VERSION` must have changed too, or
-  old clients will talk nonsense to new servers.
-- **Once, after the first release**: [make the container package public](#public-images).
 - Leave *release immutability* off in the repository settings. It forbids adding downloads to a
   published release.
 
-### From git instead
+### From git
 
 ```sh
 git tag v0.2.0 && git push origin v0.2.0
@@ -37,18 +80,55 @@ become prereleases.
 
 ### If no downloads appear
 
-Open the failed run and press **Re-run jobs > Re-run failed jobs**. Whatever succeeded is kept, and
-files that were already attached are replaced. If there is a newer release by now, `latest` stays
-with that one. This is also the cure if GitHub ran out of macOS machines, which happens. After more
-than a week, use *Re-run all jobs*, as the intermediate files are gone.
+Open the failed run and press **Re-run jobs > Re-run failed jobs**, as [above](#if-it-fails). Files
+that were already attached are replaced. If there is a newer release by now, `latest` stays with that
+one.
 
-If the code needs fixing, delete the release **and** its tag, and release again.
+If the code needs fixing, or if there is no run at all (say, a release made for a tag that existed
+before), delete the release **and** its tag, and release again. "Run workflow" with the tag selected
+does not help: that is a trial.
 
-If there is no run at all (say, a release made for a tag that existed before), start one:
-[Release workflow](https://github.com/PNRxA/tumblefire/actions/workflows/release.yml) > **Run
-workflow**, and select the *tag* instead of `main`.
+## Trying it without releasing
 
-## Docker Hub
+**Run workflow** without the tick is a trial, on any branch or tag; so is a push to the branch
+`release-test`. It does the same up to the point of publishing, with a version like
+`0.0.0-test.g1a2b3c4`; one that you type in is ignored. The archives are at the bottom of the run's
+page, for signed-in GitHub users, the `publish` job prints what it would have done, and the last one
+checks the settings for Docker Hub.
+
+Every trial runs to its end, even if there is a newer one. Cancel those that you do not need.
+
+## Settings
+
+All of them are optional, and in **Settings > Secrets and variables > Actions** of the repository.
+
+| Tab | Name | Without it |
+|---|---|---|
+| Variables | `LILYPAD_SERVER` | the address in `release.yml` counts; see [below](#online-play) |
+| Secrets | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | nothing goes to Docker Hub; see [below](#docker-hub) |
+| Variables | `DOCKERHUB_REPOSITORY` | the same |
+
+They count for runs that start afterwards. No personal access token for GitHub is needed.
+
+### Online play
+
+Players find their friends' games through a Lilypad server, whose address is compiled into the
+downloads. To use another server, set the variable `LILYPAD_SERVER` to its complete address,
+
+```
+<host>:<port>/<key>
+```
+
+with a key of 52 letters and digits, which is the server's *public* key. None of this is secret. If
+the address is incomplete, the builds stop before they compile anything, and nothing is published.
+
+- Only new downloads get a new address, so keep an old server running for as long as old versions of
+  the game should be able to play online.
+- After changing it, start a **new** run. *Re-run failed jobs* keeps what was built with the old one.
+- Only the game has it, and only here: not local builds, tests, or the server and its container
+  image. The workflow never talks to that server.
+
+### Docker Hub
 
 Releases also put the server's image on [Docker Hub](https://hub.docker.com) once these three exist.
 Until then that step is skipped.
@@ -67,8 +147,8 @@ Until then that step is skipped.
 | Secrets | `DOCKERHUB_TOKEN` | the access token |
 | **Variables** | `DOCKERHUB_REPOSITORY` | account and repository, in lower case: `someuser/tumblefire-server` |
 
-To check them without releasing anything, start a trial: push to `release-test`, or use **Run
-workflow** on a branch. The run's summary says which of the three are there, whether signing in
+To check them without releasing anything, start a [trial](#trying-it-without-releasing). The run's
+summary says which of the three are there, whether signing in
 works, and whether the repository is public. It writes nothing to Docker Hub, so whether the token
 may write only shows on a release.
 
@@ -98,11 +178,13 @@ Each release checks whether strangers can pull its images, and its summary says 
 | Workflow | Runs on | Does |
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | version check, tests of `release.sh`, formatting, clippy, tests |
-| [`release.yml`](../.github/workflows/release.yml) | new version tags, pushes to `release-test`, "Run workflow" | everything below |
+| [`release.yml`](../.github/workflows/release.yml) | "Run workflow", new version tags, pushes to `release-test` | everything below |
 
 The release workflow
 
-1. takes the version from the tag and writes it into its own checkout (`scripts/version.sh`),
+1. decides whether this is a release, and of what version: the one typed in, or that of the tag
+   (`scripts/release.sh plan`). It refuses what cannot be released. The version is only written into
+   its own checkout (`scripts/version.sh`),
 2. builds the client library and the server natively for Linux x86_64, Windows x86_64 and macOS
    (arm64 and x86_64 in one file),
 3. exports the Godot project for all three on one Linux machine and packs the archives,
@@ -111,17 +193,17 @@ The release workflow
    `screenshot-*`). If GitHub has no Mac for the trial on Apple silicon, the release goes ahead
    without it,
 5. builds the server's container image and shakes hands with it, and runs the checks of `ci.yml`,
-6. **only on a tag, and if all of that went well**: attaches the files to the release
-   (`scripts/release.sh`), then pushes the image to ghcr.io, then copies it to Docker Hub. Images of
-   several releases wait for each other, and only then is it decided which one is `latest`. (GitHub
-   lets one wait and cancels others that were waiting before it; repeat those with **Re-run failed
-   jobs**.)
+6. **only for a release, and if all of that went well**: creates the tag and the release with all
+   files, or attaches them to the release that is there (`scripts/release.sh publish`), then pushes
+   the image to ghcr.io, then copies it to Docker Hub. Only then is it decided whether it is
+   `latest`.
 
-`scripts/release-test.sh` tries those decisions with a pretended list of releases.
+`scripts/release-test.sh` tries those decisions against a pretended GitHub.
 
-Without a tag it is a trial, with a version like `0.0.0-test.g1a2b3c4`. The archives are at the
-bottom of the run's page, for signed-in GitHub users, the `publish` job prints what it would have
-done, and the last one checks the settings for Docker Hub.
+A release with the button does everything in one run, because GitHub starts no workflow for a tag or a
+release that a workflow made. Its notes begin with an invisible comment that names the run, and the
+run leaves a note for itself (artifact `release-begun`). This is how a repeated run tells its own
+release and tag from somebody else's.
 
 The version in the repository only shows in local builds. To change it: `scripts/version.sh 0.2.0`.
 
