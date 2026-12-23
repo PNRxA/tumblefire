@@ -1,8 +1,10 @@
 //! Message sources. The rest of the client cannot tell them apart.
 
 mod demo;
+mod home;
 mod laggy;
 mod local;
+pub mod online;
 pub mod range;
 mod remote;
 

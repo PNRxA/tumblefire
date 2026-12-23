@@ -391,6 +391,8 @@ pub enum Purpose {
     Offline,
     /// The same on a server.
     Create { public: bool },
+    /// The same, but friends can join it by code.
+    Home,
     /// The room we are in.
     Live,
 }

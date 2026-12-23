@@ -11,6 +11,7 @@ use super::teams::{emblem, team_color, team_title};
 use super::{Ctx, Shared};
 use super::{howto, modes, profile, range, talk};
 use crate::arena::brush::Brush;
+use crate::net::online::Role;
 use crate::style::colors;
 use crate::style::ink::{corners, dots};
 use crate::style::surfaces::runs;
@@ -375,11 +376,20 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         if hud.phase.phase == Phase::CardPick {
             return;
         }
-        let text = if s.offline { "OFFLINE" } else { &hud.room.code };
-        let (color, w) = if s.offline { (QUIET, 130.0) } else { (YELLOW, 150.0) };
+        let ticket = super::online::ticket(s).map(|(title, more)| match s.online.role {
+            Role::Guest => more,
+            _ => title,
+        });
+        let text = match &ticket {
+            _ if s.offline => "OFFLINE",
+            Some(text) => text,
+            None => &hud.room.code,
+        };
+        let style = display(20.0, rgb(if s.offline { QUIET } else { YELLOW }));
+        let w = pen.width(text, style).max(80.0) + 50.0;
         let r = rect(W / 2.0 - w / 2.0, H - 48.0, w, 34.0);
         pen.glass(r, 14.0);
-        pen.text(text, r.center(), display(20.0, rgb(color)));
+        pen.text(text, r.center(), style);
         if invite {
             let at = v2(W / 2.0, H - 68.0);
             pen.text("PRESS A TO JOIN", at, display(23.0, rgb(PAPER)).outline(4.0));
@@ -401,16 +411,30 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         pen.text("OFFLINE", r.center(), display(21.0, rgb(QUIET)));
         return;
     }
-    let alone = humans < 2;
-    let (w, h) = (366.0, if alone { 98.0 } else { 58.0 });
+    let ticket = super::online::ticket(s);
+    let hint = match &ticket {
+        Some((_, more)) if !more.is_empty() => more,
+        _ if humans < 2 => "Tell your friends the code: they drop right in",
+        _ => "",
+    };
+    let (w, h) = (366.0, if hint.is_empty() { 58.0 } else { 98.0 });
     let r = rect(W - 20.0 - w, H - 20.0 - h, w, h);
     pen.glass(r, 18.0);
     let y = r.position.y + 29.0;
     let x = r.position.x + 18.0;
     // The code is what people are asked for: a ticket.
-    pen.round(rect(r.position.x - 4.0, r.position.y - 3.0, 168.0, 63.0), 0.0, rgb(PAPER));
-    pen.text("ROOM", v2(x - 6.0, y), body(19.0, rgb(INK)).left());
-    pen.text(&hud.room.code, v2(x + 40.0, y), stencil(37.0, rgb(INK)).left());
+    let paper = rect(r.position.x - 4.0, r.position.y - 3.0, 168.0, 63.0);
+    pen.round(paper, 0.0, rgb(PAPER));
+    match &ticket {
+        None => {
+            pen.text("ROOM", v2(x - 6.0, y), body(19.0, rgb(INK)).left());
+            pen.text(&hud.room.code, v2(x + 40.0, y), stencil(37.0, rgb(INK)).left());
+        }
+        Some((title, _)) => {
+            let at = v2(paper.center().x, y);
+            pen.text_fit(title, at, paper.size.x - 16.0, stencil(33.0, rgb(INK)));
+        }
+    }
     glyph(pen, "people", v2(x + 174.0, y), 11.0, rgb(QUIET), rgb(INK));
     let count = format!("{}/{}", hud.players().count(), hud.room.max_players);
     pen.text(&count, v2(x + 192.0, y), display(21.0, rgb(PAPER)).left());
@@ -437,8 +461,7 @@ fn room_chip(pen: &mut Pen, s: &Shared, hud: &HudState) {
         }
         pen.text(&format!("{ping} ms"), v2(r.end().x - 14.0, y), body(20.0, color).right());
     }
-    if alone {
-        let hint = "Tell your friends the code: they drop right in";
+    if !hint.is_empty() {
         pen.text(hint, v2(r.center().x, y + 46.0), body(19.0, rgb(PAPER)));
     }
 }
@@ -1115,8 +1138,8 @@ fn scoreboard(pen: &mut Pen, s: &Shared, hud: &HudState) {
     let w = pen.width(&title, display(44.0, rgb(PAPER)));
     let mode = super::rules::mode_name(hud.setup.mode);
     let mut info = format!("{mode}   |   first to {}", hud.settings.points_to_win);
-    if !s.offline {
-        info += &format!("   |   room {}", hud.room.code);
+    if let Some(room) = s.room_name() {
+        info += &format!("   |   {room}");
     }
     pen.text(&info, v2(x + 60.0 + w, y + 52.0), body(25.0, rgb(PAPER_EDGE)).left());
     let x = r.position.x;

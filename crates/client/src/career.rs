@@ -447,7 +447,10 @@ mod tests {
             let me = room.join("Me", PlayerLook::default()).unwrap();
             let (mut career, mut shared) = open("demo");
             career.demo = false;
-            let target = Target::Server { url: "ws://a".into(), room: RoomSelector::Quick };
+            let target = Target::Server {
+                via: crate::app::Via::Address("ws://a".into()),
+                room: RoomSelector::Quick,
+            };
             career.prepare(&target, 0);
             let welcome = room.welcome_for(me);
             career.welcome(0, &welcome, true);

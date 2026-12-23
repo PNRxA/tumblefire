@@ -665,7 +665,7 @@ mod tests {
         tell(&mut p, GameEvent::RosterUpdated(RosterEntry { team: None, ..entry(ids[2]) }));
         assert_eq!(pairs(&p), [ids[1]]);
         tell(&mut p, GameEvent::PlayerLeft { id: ids[1] });
-        assert_eq!(pairs(&p), []);
+        assert_eq!(pairs(&p), [0u8; 0]);
         tell(&mut p, GameEvent::PlayerJoined(RosterEntry { team, ..entry(ids[3]) }));
         assert_eq!(pairs(&p), [ids[3]]);
     }

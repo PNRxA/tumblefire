@@ -28,11 +28,14 @@ CONTROLS             Keyboard and mouse        Gamepad
 
 PLAY
   Offline vs Bots needs nothing else.
-  Online needs a server: enter its address under Settings, then Quick Play,
-  New Room (share the code it shows) or Join Code.
+  Online with friends: Host Online starts a game on your computer and shows a
+  code. The others choose Join with Code and type it. You can see each other's
+  IP address then, unless you switch on "Relay only" in the settings.
+  Online on a server: enter its address under Settings, then Quick Play,
+  New Room (share the code it shows) or Room Code.
 
-HOST
-  Download tumblefire-server for your system from the page above and run it. It
+HOST A SERVER
+  Not needed for games with friends. Download tumblefire-server for your system from the page above and run it. It
   listens on port 7777 (TCP), which has to be reachable for the others. They
   enter ws://<your address>:7777 as the server. Everything else, such as Docker
   and wss://, is in docs/server.md on the page above.

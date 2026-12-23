@@ -56,6 +56,27 @@ contribute what is private, such as card offers and what the server made of thei
 the last public events, so that another one can take over without a gap when the feed's player
 leaves. Each has its own `Predictor`. Neither the server nor the protocol knows about couches.
 
+## Games between friends
+
+`net/online.rs` looks after everything about them, and is the only client module that knows
+[Lilypad](https://github.com/PNRxA/lilypad). The host's game runs the ordinary server in its own
+process (`net/home.rs`: a thread with its own Tokio runtime), as a *house*: a single private room
+where everybody ends up. It listens on loopback only, at one port for the people on this machine and
+at another for guests. Lilypad finds that by a code, and a guest's client connects to a port on its
+own machine from where Lilypad carries the connection across. So on both sides `Remote` talks to an
+ordinary server, and prediction, couches, custom maps and reconnecting need nothing special.
+
+- A `Target` says how to get there by its `Via`: an address, home, or a code. The port behind a code
+  changes, so tickets for coming back are filed by the code. `Online::way` turns a `Via` into an
+  address as soon as there is one; until then, `GameRoot` waits with the page "Connecting".
+- Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
+  If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,
+  the game says so and returns to the menu. What goes on between those who are in is not touched by
+  trouble with the lilypad server.
+- When the host leaves, the server says goodbye first, and only then the tunnel is closed.
+- The code is shown only to the host, and not while they merely watch. Guests see how they are
+  connected instead. The code of the room itself means nothing here and is never shown.
+
 ## Rules, teams and modes on screen
 
 `ui/state.rs` keeps two sets of rules: the settings (what the host wants, shown and edited in

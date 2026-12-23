@@ -11,9 +11,10 @@ use super::rules::Purpose;
 use super::state::stacks;
 use super::wall::{self, logo};
 use super::{Action, Ctx, Page, Shared, codex, data, howto, profile, range, wardrobe};
-use super::{browser, lobby};
-use crate::app::Remedy;
+use super::{browser, lobby, online};
+use crate::app::{Remedy, Via};
 use crate::couch::{Device, SEATS};
+use crate::net::online::Role;
 use crate::settings::{normalize_code, normalize_server};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Control, LineEdit};
@@ -63,6 +64,9 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> BTreeMap<Page, PageNode> {
         (Page::Graduated, howto::graduated(ctx, root)),
         (Page::Range, range::build(ctx, root)),
         (Page::Data, data::build(ctx, root)),
+        (Page::Friend, online::friend(ctx, root)),
+        (Page::Online, online::host(ctx, root)),
+        (Page::Ending, online::ending(ctx, root)),
     ];
     pages
         .into_iter()
@@ -144,7 +148,7 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let (x, w) = (230.0, 640.0);
     let quick = Action::PlayOnline(RoomSelector::Quick);
     let private = Action::Setup(Purpose::Create { public: false });
-    let play = icon_button(rect(x, 432.0, w, 108.0), "bolt", "QUICK PLAY", ORANGE, quick);
+    let play = icon_button(rect(x, 428.0, w, 96.0), "bolt", "QUICK PLAY", ORANGE, quick);
     let half = (w - 24.0) / 2.0;
     let next = x + half + 24.0;
     let browse = Action::Open(Page::Browser);
@@ -154,7 +158,7 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let purple = PLAIN;
     let offline = Action::Setup(Purpose::Offline);
     let rows = [
-        [("eye", "FIND A ROOM", BLUE, browse), ("people", "JOIN CODE", BLUE, open(Page::Join))],
+        [("eye", "FIND A ROOM", BLUE, browse), ("jump", "ROOM CODE", BLUE, open(Page::Join))],
         [("crown", "NEW ROOM", BLUE, private), ("gun", "PLAY OFFLINE", green, offline)],
         [
             ("crate", "WORKSHOP", violet, open(Page::Workshop)),
@@ -171,9 +175,42 @@ fn menu(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     ];
     for (i, row) in rows.into_iter().enumerate() {
         for ((icon, text, color, action), x) in row.into_iter().zip([x, next]) {
-            icon_button(rect(x, 560.0 + i as f32 * 87.0, half, 73.0), icon, text, color, action);
+            icon_button(rect(x, 620.0 + i as f32 * 80.0, half, 68.0), icon, text, color, action);
         }
     }
+    // Without anybody's server.
+    let home = Action::Setup(Purpose::Home);
+    let mut friends = vec![];
+    for (icon, text, more, action, x) in [
+        ("people", "HOST ONLINE", "Friends join you with a code", home, x),
+        ("plus", "JOIN WITH CODE", "Into a friend's game", open(Page::Friend), next),
+    ] {
+        let c = ctx.clone();
+        let r = rect(x, 540.0, half, 68.0);
+        let b = button_with(ctx, &root, r, BLUE, act(action), move |pen, size| {
+            let ready = c.shared.borrow().online.available;
+            let (s, back) = (17.0, rgb(if ready { BLUE } else { GREY }));
+            glyph(pen, icon, v2(33.0, size.y / 2.0), s, rgb(PAPER), back);
+            let (x, room) = (64.0, size.x - 78.0);
+            pen.text_fit(text, v2(x, 24.0), room, label_style(29.0).left());
+            let more = if ready { more } else { online::NOT_SET_UP };
+            pen.text_fit(more, v2(x, 49.0), room, body(19.0, rgb(PAPER)).left());
+        });
+        friends.push(b);
+    }
+    // The wide button above them is nearer to each than the other one.
+    let (left, right) = (&friends[0], &friends[1]);
+    left.clone().set_focus_neighbor(godot::builtin::Side::RIGHT, &left.get_path_to(right));
+    right.clone().set_focus_neighbor(godot::builtin::Side::LEFT, &right.get_path_to(left));
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+        let off = !c.shared.borrow().online.available;
+        for b in &mut friends {
+            if b.is_disabled() != off {
+                b.set_disabled(off);
+            }
+        }
+    });
 
     // Whoever is selected below
     let card = rect(1090.0, 430.0, 620.0, 310.0);
@@ -369,7 +406,11 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let root = page(root);
     let frame = rect(560.0, 270.0, 800.0, 520.0);
     // Also where one ends up after entering a code that does not exist.
-    let wrong = |s: &Shared| matches!(s.remedy, Remedy::EnterCode(_));
+    let wrong = |s: &Shared| {
+        matches!(s.remedy, Remedy::EnterCode(_)) && !matches!(s.via, Some(Via::Code(_)))
+    };
+    // What has been typed is a friend's code, which is of no use here.
+    let astray = Rc::new(Cell::new(false));
     window_with(ctx, &root, frame, move |s| if wrong(s) { "COULDN'T JOIN" } else { "JOIN A ROOM" });
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 368.0, 1.0, 1.0), move |pen| {
@@ -381,14 +422,20 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         if wrong(&s) {
             pen.paragraph(&s.reason, v2(0.0, 11.0), 560.0, body(26.0, rgb(BAD_ON_PAPER)));
         } else {
-            let hint = "Ask a friend for the code on their screen";
+            let hint = "The code of a room on the server";
             pen.text(hint, v2(0.0, 6.0), body(30.0, rgb(INK)));
         }
     });
-    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", ROOM_CODE_LEN, 82);
-    let mut me = code.clone();
+    let code = line_edit(&root, rect(710.0, 424.0, 500.0, 124.0), "", 40, 82);
+    let (mut me, c, lost) = (code.clone(), ctx.clone(), astray.clone());
     code.signals().text_changed().connect(move |text: GString| {
         let text = text.to_string();
+        // That is longer.
+        let friends = text.chars().filter(char::is_ascii_alphanumeric).count() > ROOM_CODE_LEN;
+        lost.set(friends);
+        if friends && c.shared.borrow().online.available {
+            return c.act(Action::TypeFriend(text));
+        }
         let fixed = normalize_code(&text);
         if fixed != text {
             me.set_text(&fixed);
@@ -414,7 +461,10 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     button(ctx, &root, rect(600.0, 662.0, 220.0, 90.0), "BACK", GREY, move || c.act(Action::Back));
     let c = ctx.clone();
     sketch(ctx, &root, rect(W / 2.0, 592.0, 1.0, 1.0), move |pen| {
-        let line = format!("on {}", c.shared.borrow().server);
+        let line = match astray.get() {
+            true => format!("That is a friend's code. {}.", online::NOT_SET_UP),
+            false => format!("on {}", c.shared.borrow().server),
+        };
         pen.text_fit(&line, v2(0.0, -14.0), 560.0, body(23.0, rgb(INK)));
     });
     let mut field = code.clone();
@@ -422,7 +472,7 @@ fn join(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     // Selected as soon as the field gets the focus, so that typing replaces it.
     node.refresh = Box::new(move || match &c.shared.borrow().remedy {
-        Remedy::EnterCode(code) => field.set_text(code),
+        Remedy::EnterCode(code) if code.len() == ROOM_CODE_LEN => field.set_text(code),
         _ => field.set_text(""),
     });
     node
@@ -439,7 +489,11 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             pen.strip(text, V2::ZERO, 32.0, rgb(YELLOW));
         });
     };
-    for r in [rect(206.0, 252.0, 744.0, 206.0), rect(206.0, 540.0, 744.0, 378.0)] {
+    for r in [
+        rect(206.0, 252.0, 744.0, 206.0),
+        rect(206.0, 526.0, 744.0, 230.0),
+        rect(206.0, 824.0, 744.0, 118.0),
+    ] {
         sketch(ctx, &root, r, move |pen| pen.slip(Rect2::new(V2::ZERO, r.size)));
     }
     let text = body(29.0, rgb(INK)).left();
@@ -452,7 +506,7 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         ("Everything", 292.0, ORANGE, |s| &mut s.master),
         ("Music", 355.0, BLUE, |s| &mut s.music),
         ("Effects", 418.0, BLUE, |s| &mut s.sfx),
-        ("Screen shake", 584.0, GREEN, |s| &mut s.shake),
+        ("Screen shake", 559.0, GREEN, |s| &mut s.shake),
     ];
     let mut first = None;
     for (name, y, color, get) in sliders {
@@ -471,13 +525,14 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         });
         first.get_or_insert(node);
     }
-    heading(v2(x - 40.0, 512.0), "SCREEN");
+    heading(v2(x - 40.0, 498.0), "SCREEN");
+    heading(v2(x - 40.0, 796.0), "ONLINE");
     type Flag = fn(&mut crate::settings::Settings) -> &mut bool;
     let toggles: [(&'static str, f32, Flag); 4] = [
-        ("Reduce screen effects", 654.0, |s| &mut s.calm),
-        ("Fullscreen", 724.0, |s| &mut s.fullscreen),
-        ("V-sync", 794.0, |s| &mut s.vsync),
-        ("Instant controls", 864.0, |s| &mut s.prediction),
+        ("Reduce screen effects", 614.0, |s| &mut s.calm),
+        ("Fullscreen", 669.0, |s| &mut s.fullscreen),
+        ("V-sync", 724.0, |s| &mut s.vsync),
+        ("Instant controls", 857.0, |s| &mut s.prediction),
     ];
     for (name, y, get) in toggles {
         label(ctx, &root, v2(x, y), name, text);
@@ -488,6 +543,18 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             c.act(Action::SettingsChanged);
         });
     }
+
+    label(ctx, &root, v2(x, 910.0), "Relay only", text);
+    online::relay_switch(ctx, &root, rect(field + 20.0, 888.0, 104.0, 44.0));
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(field + 146.0, 910.0, 1.0, 1.0), move |pen| {
+        // Connections stay as they were made.
+        let hint = match c.shared.borrow().online.role {
+            Role::None => "hides your IP address, slower",
+            _ => "from the next game on",
+        };
+        pen.text(hint, V2::ZERO, body(23.0, rgb(INK)).left());
+    });
 
     let x = 1000.0;
     heading(v2(x, 224.0), "SERVER");
@@ -568,7 +635,16 @@ fn connecting(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
 /// That room is not to be had.
 fn other_rooms(s: &Shared) -> bool {
-    matches!(s.remedy, Remedy::QuickPlay | Remedy::Banned)
+    matches!(s.remedy, Remedy::QuickPlay | Remedy::Banned) && !matches!(s.via, Some(Via::Code(_)))
+}
+/// What there is to do about it, and what the button for that says.
+fn way_out(s: &Shared) -> (&'static str, Action) {
+    match s.remedy {
+        Remedy::HostAgain => ("HOST AGAIN", Action::Setup(Purpose::Home)),
+        Remedy::Banned if !other_rooms(s) => ("OTHER CODE", Action::Open(Page::Friend)),
+        _ if other_rooms(s) => ("QUICK PLAY", Action::PlayOnline(RoomSelector::Quick)),
+        _ => ("TRY AGAIN", Action::Retry),
+    }
 }
 
 fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
@@ -576,6 +652,7 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let frame = rect(480.0, 250.0, 960.0, 560.0);
     window_with(ctx, &root, frame, |s| match s.remedy {
         Remedy::Banned => "REMOVED",
+        Remedy::HostAgain => "GAME OVER",
         _ if s.dropped => "DISCONNECTED",
         _ => "COULDN'T JOIN",
     });
@@ -604,13 +681,12 @@ fn lost(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     let r = rect(940.0, 680.0, 420.0, 90.0);
     let act = move || {
-        let quick = other_rooms(&c.shared.borrow());
-        c.act(if quick { Action::PlayOnline(RoomSelector::Quick) } else { Action::Retry });
+        let action = way_out(&c.shared.borrow()).1;
+        c.act(action);
     };
     let c = ctx.clone();
     let retry = button_with(ctx, &root, r, ORANGE, act, move |pen, size| {
-        let quick = other_rooms(&c.shared.borrow());
-        let label = if quick { "QUICK PLAY" } else { "TRY AGAIN" };
+        let label = way_out(&c.shared.borrow()).0;
         pen.text_fit(label, size / 2.0, size.x - 40.0, label_style(size.y * 0.42));
     });
     let c = ctx.clone();
@@ -665,8 +741,11 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         rect(x, 506.0, w, 100.0),
         PANEL_HI,
         move || {
-            stamp.set(time());
-            c.act(Action::CopyCode);
+            let action = online::invite_action(&c.shared.borrow());
+            if let Some(action) = action {
+                stamp.set(time());
+                c.act(action);
+            }
         },
         {
             let c = ctx.clone();
@@ -675,6 +754,9 @@ fn pause(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
                 let Some(hud) = &s.hud else { return };
                 if s.offline {
                     pen.text("OFFLINE GAME", size / 2.0, stencil(32.0, rgb(PAPER_EDGE)));
+                    return;
+                }
+                if online::invite(pen, &s, size) {
                     return;
                 }
                 let fresh = time() - copied.get() < 1.6;

@@ -63,6 +63,8 @@ pub struct Settings {
     pub vsync: bool,
     /// Show the own blob ahead of the server's word; see `predict.rs`.
     pub prediction: bool,
+    /// Never connect directly to friends, who would see our address then; see `net::online`.
+    pub relay_only: bool,
     /// Show cards in the codex that nobody has been offered yet.
     pub reveal_cards: bool,
     /// Whether people have been asked if they want to be shown how to play.
@@ -96,6 +98,7 @@ impl Default for Settings {
             fullscreen: false,
             vsync: true,
             prediction: true,
+            relay_only: false,
             reveal_cards: false,
             welcomed: false,
             offline_setup: String::new(),
@@ -194,6 +197,7 @@ impl Settings {
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
+                "relay_only" => flag(&mut s.relay_only),
                 "reveal_cards" => flag(&mut s.reveal_cards),
                 "welcomed" => flag(&mut s.welcomed),
                 "offline_setup" => s.offline_setup = string().unwrap_or_default(),
@@ -217,11 +221,12 @@ impl Settings {
         }
         out += &format!("reveal_cards={}\nwelcomed={}\n", self.reveal_cards, self.welcomed);
         out += &format!(
-            "\n[network]\nserver=\"{}\"\nprediction={}\n\n\
+            "\n[network]\nserver=\"{}\"\nprediction={}\nrelay_only={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\n\n\
              [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\nreduce_effects={}\n\n",
             escape(&self.server),
             self.prediction,
+            self.relay_only,
             self.master,
             self.music,
             self.sfx,
@@ -328,6 +333,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             prediction: false,
+            relay_only: true,
             calm: true,
             offline_setup: "7x00ff".into(),
             ..Default::default()

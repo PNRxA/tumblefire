@@ -69,17 +69,21 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--connect=ws://host:port` | straight into a game on a server (`wss://` works too) |
 | `--local` | straight into an offline game |
 | `--demo=<scenario>` | scripted scene for working on the interface: `round`, `countdown`, `roundend`, `cardpick`, `catchup`, `waiting`, `matchend`, `suddendeath`, `killfeed`, `spectate` |
-| `--screen=<page>` | open `menu`, `customize`, `join`, `settings`, `connecting`, `disconnected`, `controls`, `pause`, `setup` (the rules; of the running game with `--local` or `--connect`), `browser` (public rooms of the server given with `--connect`), `editor` (the map workshop), `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range` or `data` |
+| `--screen=<page>` | open `menu`, `customize`, `join`, `friend` (a friend's code), `settings`, `connecting`, `disconnected`, `controls`, `pause`, `setup` (the rules; of the running game with `--local` or `--connect`), `browser` (public rooms of the server given with `--connect`), `editor` (the map workshop), `scoreboard`, `codex`, `profile`, `howto`, `welcome`, `graduated`, `range`, `data`, `online` or `ending` (for the host of a game that friends join by code) |
 | `--mode=hill`, `--teams=2`, `--ff`, `--points=3`, `--fill=6`, `--bots=easy,expert`, `--mutators=rush,giants`, `--map=picnic,tilt`, `--lives=`, `--hill=`, `--bomb=` | rules of an offline game, also for `--screen=setup`; modes are `last`, `hill`, `potato` and `stock` |
 | `--lobby-tab=twists` | which part of the setup page to show: `twists`, `maps` or `cards` |
 | `--spectate` | only watch |
 | `--tab=<n>` | which tab to open on pages that have some (`codex`, `customize`, `profile`), from 0 |
 | `--tutorial`, `--practice` | straight into the lesson, or onto the practice range |
 | `--profile=<file>` | keep stats and unlocks in this file, even if the run is scripted (which otherwise keeps none); `--profile=demo` pretends that somebody has played for weeks |
-| `--editor-map=<map>` | open the map editor with a copy of a built-in map (`old-mill`, `blank`, ...), a map from the library, a file, or a share code; with `--connect`, that server is only where HOST ONLINE goes |
+| `--editor-map=<map>` | open the map editor with a copy of a built-in map (`old-mill`, `blank`, ...), a map from the library, a file, or a share code; with `--connect`, that server is only where OPEN A ROOM goes |
 | `--maps-dir=<path>` | the library of the map editor; default `user://maps`, or an empty one for scripted runs |
 | `--press=1.5:game_pause,3:click@960x500` | scripted input: `<seconds>:<action>`; `+` holds; `pad1:` and so on say which (pretended) gamepad: `3:pad1:join,4:+pad1:stick@80x-60,9:pad1:unplug`; `drag@10x20>300x400@shift`, `key@ctrl+z` and `clip@text` are for the editor, `@/path/to/file` reads a script from a file; everything it can do: `Press::parse` in `input.rs` |
 | `--couch=3` | that many players on this screen from the start, on pretended gamepads; bots with `--autoplay` |
+| `--host-online` | straight into a game that friends can join by code, with the rules of an offline game; the code is in the log if the run is scripted |
+| `--join-code=7K3M-QX9D` | straight into a friend's game |
+| `--relay-only` | as if that were on in the settings |
+| `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `retrying`, `failed`, `direct` or `relayed` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |
@@ -95,6 +99,28 @@ With `TUMBLEFIRE_LOG_AUDIO=1` in the environment, the client logs every sound it
 
 `scripts/screenshot.sh out.png [client options]` takes a screenshot on a virtual display (needs
 `xvfb`).
+
+## Games between friends
+
+They need the address of a [lilypad server](https://github.com/PNRxA/lilypad): `LILYPAD_SERVER` in the
+environment, either when the game starts, or, for builds to give away, when it is compiled. The
+former counts, and empty means unset. Without one, both buttons are grey. Scripted runs say in
+their log what there is, but never the address:
+
+```
+[online] available: yes, address built in: no
+```
+
+To try it on one machine, with a lilypad server of your own (`cargo build` in a clone of it):
+
+```sh
+lilypad-server --data /tmp/lily --public-host 127.0.0.1 &
+export LILYPAD_SERVER=$(lilypad-server --data /tmp/lily --public-host 127.0.0.1 address)
+godot --path godot -- --host-online --autoplay --quit-after=120   # says "the code is ..."
+godot --path godot -- --join-code=7K3M-QX9D
+```
+
+`cargo test -p tumblefire-client online::` does the same without a picture, and starts all it needs.
 
 ## Looks
 

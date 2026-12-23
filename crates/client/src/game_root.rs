@@ -5,7 +5,7 @@
 //!        session events -> arena effects and sound, HUD state -> interface, drawing
 //! ```
 
-use crate::app::{Flow, Plans, Remedy, Stage, Target, sentence};
+use crate::app::{Flow, Plans, Remedy, Stage, Target, Via, sentence};
 use crate::arena::{self, Arena};
 use crate::args::Args;
 use crate::audio::{Audio, Bus, Music};
@@ -16,6 +16,7 @@ use crate::cues::Cues;
 use crate::editor::{self, Order, Workshop};
 use crate::files::Kept;
 use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
+use crate::net::online::{self, Online, Status as Hosting, Way};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, RoomLister, Scenario};
 use crate::session::{News, Session};
 use crate::settings::{self, Settings};
@@ -62,6 +63,10 @@ pub struct GameRoot {
     /// The rules of offline games.
     rules: Option<(RoomSettings, Vec<BotSpec>)>,
     plans: Plans,
+    /// Games among friends.
+    online: Online,
+    /// Not there yet: to be entered as soon as it is known where it is.
+    heading: Option<Target>,
     /// The game stands still, and somebody has asked the room for something.
     asked: bool,
     /// While the list of rooms is open: the server it is from, and what asks it.
@@ -96,6 +101,10 @@ pub struct GameRoot {
     elapsed: f64,
     /// Seconds until the process ends, once that has been decided.
     quit_in: Option<f64>,
+    /// The rules of the last game that friends could join.
+    at_home: Option<(RoomSettings, Vec<BotSpec>)>,
+    /// The code that has been in the log.
+    told: Option<String>,
     /// Over everything, and what was on in the last frame, to notice cuts.
     finish: Option<Finish>,
     /// Where the player is, and whether a round is about to start.
@@ -116,6 +125,8 @@ impl INode2D for GameRoot {
             room: None,
             rules: None,
             plans: Plans::default(),
+            online: Online::default(),
+            heading: None,
             asked: false,
             lister: None,
             errors: BTreeMap::new(),
@@ -137,6 +148,8 @@ impl INode2D for GameRoot {
             window: (false, true),
             elapsed: 0.0,
             quit_in: None,
+            at_home: None,
+            told: None,
             finish: None,
             scene: None,
             net_debug: None,
@@ -151,7 +164,9 @@ impl INode2D for GameRoot {
             godot_warn!("{e}");
         }
         input::set_up();
-        let settings = if args.automated() { Settings::default() } else { self.load_settings() };
+        let mut settings =
+            if args.automated() { Settings::default() } else { self.load_settings() };
+        settings.relay_only |= args.relay_only;
         let mut me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
@@ -164,6 +179,14 @@ impl INode2D for GameRoot {
             window.signals().close_requested().connect(move || ctx.act(Action::Quit));
         }
         let (career, book) = Career::open(&args, user_path(STATS_FILE));
+        let (online, problem) = Online::new();
+        self.online = online;
+        if let Some(problem) = problem {
+            godot_warn!("{problem}");
+        }
+        if args.automated() {
+            godot_print!("{}", self.online.summary());
+        }
         for problem in self.trouble.as_deref().into_iter().chain(career.trouble()) {
             godot_warn!("{problem}");
         }
@@ -214,7 +237,14 @@ impl INode2D for GameRoot {
         let room = self.args.room.clone().map_or(RoomSelector::Quick, RoomSelector::Code);
         let in_game = matches!(
             self.screen,
-            Some(Page::Pause | Page::CouchPause | Page::Scoreboard | Page::Graduated)
+            Some(
+                Page::Pause
+                    | Page::CouchPause
+                    | Page::Scoreboard
+                    | Page::Graduated
+                    | Page::Online
+                    | Page::Ending
+            )
         );
         // Pages from before a game only take the address.
         let before = matches!(self.screen, Some(Page::Browser | Page::Join));
@@ -232,7 +262,14 @@ impl INode2D for GameRoot {
                 self.ui().ctx.shared.borrow_mut().settings.server = url;
                 None
             }
-            Some(url) => Some(Target::Server { url: url.clone(), room }),
+            Some(url) => Some(Target::Server { via: Via::Address(url.clone()), room }),
+            None if let Some(code) = &self.args.join_code => {
+                Some(Target::Server { via: Via::Code(code.clone()), room: RoomSelector::Quick })
+            }
+            None if self.args.host_online => {
+                self.host(self.rules.clone());
+                return self.update_music();
+            }
             None if in_game => Some(Target::Demo(Scenario::Round)),
             None => None,
         };
@@ -288,6 +325,7 @@ impl INode2D for GameRoot {
         for action in self.ui().take_actions() {
             self.perform(action);
         }
+        self.update_online(dt);
         self.update_couch(dt);
         if !self.frozen() {
             self.poll(dt);
@@ -353,6 +391,8 @@ impl INode2D for GameRoot {
         if let Some(mut session) = self.session.take() {
             session.shut_down();
         }
+        // After that, for which it is still needed.
+        self.online.shut_down();
         if self.save_in.is_some() {
             self.save_settings();
         }
@@ -532,6 +572,10 @@ impl GameRoot {
             return;
         }
         self.quit_in = Some(QUIT_SECONDS);
+        if self.flow.via() == Some(&Via::Home) {
+            // They have a little more time to hear about it.
+            self.online.leave();
+        }
         if let Some(audio) = &mut self.audio {
             audio.shut_down();
         }
@@ -550,6 +594,24 @@ impl GameRoot {
         self.flow.url().filter(|_| trying).map_or(configured, String::from)
     }
 
+    /// Starts a game here that friends can join.
+    fn host(&mut self, rules: Option<(RoomSettings, Vec<BotSpec>)>) {
+        if let Err(why) = self.online.open() {
+            let shared = self.ui().ctx.shared.clone();
+            let new = || (RoomConfig::default().initial_settings(), vec![]);
+            let (settings, bots) = rules.unwrap_or_else(new);
+            let mut form = Form::new(Purpose::Home, settings, bots);
+            form.refused(&why);
+            shared.borrow_mut().form = Some(form);
+            return self.ui().open(Page::Lobby);
+        }
+        self.plans.spectate = self.args.spectate;
+        self.plans.founding =
+            rules.map(|(rules, bots)| (RoomSettings { public: false, ..rules }, bots));
+        self.plans.hosting = None;
+        self.start(Target::Server { via: Via::Home, room: RoomSelector::Create { private: true } });
+    }
+
     fn start(&mut self, target: Target) {
         // From another game, perhaps.
         self.walk_out(None);
@@ -558,35 +620,95 @@ impl GameRoot {
         self.connect(target);
     }
 
-    /// Opens a connection for the first player; the others follow as soon as it is clear where to.
-    /// What comes of it arrives through `poll`.
+    /// Finds the way there, which for a friend's game takes a while.
     fn connect(&mut self, target: Target) {
         self.close_session();
         let description = match &target {
-            Target::Server { url, room } => match room {
+            Target::Server { via: Via::Home, .. } => "your own game".into(),
+            Target::Server { via: Via::Code(_), .. } => "a friend's game".into(),
+            Target::Server { via: Via::Address(url), room } => match room {
                 RoomSelector::Quick => url.clone(),
                 RoomSelector::Code(code) => format!("room {code} on {url}"),
                 RoomSelector::Create { .. } => format!("a new room on {url}"),
             },
             _ => String::new(),
         };
+        self.ui().ctx.shared.borrow_mut().target = description;
+        self.ui().reset(Some(Page::Connecting));
+        let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
+        let via = match &target {
+            Target::Server { via, .. } => Some(via),
+            _ => None,
+        };
+        self.online.head_for(via, relay_only, self.flow.reconnecting);
+        let first = self.couch.first();
+        self.couch.set_status(first, Status::Connecting);
+        match via.map(|via| self.online.way(via)) {
+            None | Some(Way::Open(_)) => self.enter(target),
+            Some(_) => self.heading = Some(target),
+        }
+    }
+
+    /// Once we know where a friend's game is, or that there is none.
+    fn update_online(&mut self, dt: f64) {
+        let news = self.online.update(dt);
+        match news {
+            Some(online::News::Closed) => {
+                if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
+                    let text = "The door is closed now, or they could come right back";
+                    hud.toast(ToastKind::Info, None, text);
+                }
+            }
+            Some(online::News::Stopped) if self.flow.via() == Some(&Via::Home) => {
+                let Way::Shut(why) = self.online.way(&Via::Home) else { return };
+                self.flow.cut_off(&why);
+                self.disconnected("");
+            }
+            Some(online::News::Stopped) | None => {}
+        }
+        if let Some(Target::Server { via, .. }) = &self.heading {
+            match self.online.way(via) {
+                Way::Wait => {}
+                Way::Open(_) => {
+                    let target = self.heading.take().expect("just looked");
+                    self.enter(target);
+                }
+                Way::Shut(_) | Way::Wrong(_) => self.disconnected(""),
+            }
+        }
+        if self.args.host_online && self.args.automated() {
+            let code = self.online.view().code.clone();
+            if code.is_some() && self.told != code {
+                godot_print!("[online] the code is {}", code.as_deref().unwrap_or_default());
+                self.told = code;
+            }
+        }
+        let (pretended, via) = (self.args.online.clone(), self.flow.via().cloned());
+        let mut s = self.ui.as_ref().expect("created in ready").ctx.shared.borrow_mut();
+        let view = pretended.as_ref().unwrap_or(self.online.view());
+        if s.online != *view {
+            s.online = view.clone();
+        }
+        s.via = via;
+    }
+
+    /// Opens a connection for the first player; the others follow as soon as it is clear where to.
+    /// What comes of it arrives through `poll`.
+    fn enter(&mut self, target: Target) {
         let seed = godot::classes::Time::singleton().get_ticks_usec();
         let special = self.career.prepare(&target, seed);
         let here = self.couch.count() as u8;
         let config = target.room(special, self.rules.as_ref(), here, seed);
         self.room = Some(LocalRoom::new(config));
         let first = self.couch.first();
-        let net = self.backend(first, &target).expect("the room is empty");
-        self.couch.set_status(first, Status::Connecting);
+        let Some(net) = self.backend(first, &target) else { return self.disconnected("") };
         let mut session = Session::new(first, net, self.args.autoplay);
         let wanted = self.ui().ctx.shared.borrow().settings.prediction;
         session.predict = wanted && !self.args.no_prediction && target != Target::Practice;
         self.session = Some(session);
-        self.ui().ctx.shared.borrow_mut().target = description;
-        self.ui().reset(Some(Page::Connecting));
     }
 
-    /// `None` if the room in this process is full.
+    /// `None` if the room in this process is full, or there is no way to the one that is not.
     fn backend(&self, slot: usize, target: &Target) -> Option<Box<dyn Backend>> {
         let hello = |room| {
             let ui = self.ui.as_ref().expect("created in ready");
@@ -613,8 +735,9 @@ impl GameRoot {
                 Box::new(self.career.range.as_ref()?.join(hello(RoomSelector::Quick))?)
             }
             Target::Demo(scenario) => Box::new(Demo::new(hello(RoomSelector::Quick), *scenario)),
-            Target::Server { url, room } => {
-                let remote = Box::new(Remote::connect(url.clone(), hello(room.clone())));
+            Target::Server { via, room } => {
+                let Way::Open(url) = self.online.way(via) else { return None };
+                let remote = Box::new(Remote::connect(url, hello(room.clone())));
                 match self.args.lag {
                     Some(lag) => Box::new(Laggy::new(remote, lag)),
                     None => remote,
@@ -645,6 +768,7 @@ impl GameRoot {
             self.leave_arena();
         }
         self.room = None;
+        self.heading = None;
         self.career.leave();
         self.errors.clear();
         self.boards.clear();
@@ -664,19 +788,40 @@ impl GameRoot {
         if let Some((_, (code, message))) = self.errors.pop_last() {
             self.flow.error(code, &message);
         }
+        // Whatever went wrong between us, this is why.
+        match self.flow.via().map(|via| self.online.way(via)) {
+            Some(Way::Shut(why)) => self.flow.cut_off(&why),
+            Some(Way::Wrong(why)) => self.flow.wrong_code(&why),
+            _ => {}
+        }
         match self.flow.closed(reason) {
             Some(target) => self.connect(target),
             None => {
                 self.close_session();
+                self.online.leave();
                 if let Remedy::EnterCode(_) = self.flow.remedy {
+                    let friend = matches!(self.flow.via(), Some(Via::Code(_)));
                     self.ui().reset(Some(Page::Menu));
-                    self.ui().open(Page::Join);
+                    self.ui().open(if friend { Page::Friend } else { Page::Join });
                 } else {
                     self.ui().reset(Some(Page::Lost));
                 }
             }
         }
         self.update_music();
+    }
+
+    /// The host is in: now friends may come.
+    fn announce(&mut self) {
+        if self.flow.via() != Some(&Via::Home) {
+            return;
+        }
+        let new = self.online.view().status == Hosting::Starting;
+        let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
+        self.online.announce(relay_only);
+        if new && !self.args.host_online {
+            self.ui().open(Page::Online);
+        }
     }
 
     /// Keeps the HUD informed about who plays here.
@@ -721,6 +866,7 @@ impl GameRoot {
                     self.update_locals();
                     if fresh {
                         self.prepare_room(slot, &welcome);
+                        self.announce();
                     }
                     if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
                         hud.doubt(welcome.you);
@@ -948,7 +1094,8 @@ impl GameRoot {
         for slot in self.couch.waiting() {
             let net = self.backend(slot, &target);
             let (Some(session), Some(net)) = (&mut self.session, net) else {
-                self.couch.dropped(slot, Some(ErrorCode::RoomFull));
+                let full = self.flow.offline().then_some(ErrorCode::RoomFull);
+                self.couch.dropped(slot, full);
                 continue;
             };
             session.add(slot, net, self.args.autoplay);
@@ -1078,14 +1225,29 @@ impl GameRoot {
             }
             Action::PlayOnline(room) => {
                 self.plans.spectate = false;
-                let url = self.server();
-                self.start(Target::Server { url, room });
+                let via = Via::Address(self.server());
+                self.start(Target::Server { via, room });
             }
             Action::Watch(room) => {
                 self.plans.spectate = true;
-                let url = self.server();
-                self.start(Target::Server { url, room });
+                let via = Via::Address(self.server());
+                self.start(Target::Server { via, room });
             }
+            Action::JoinFriend { code, watch } => {
+                self.plans.spectate = watch;
+                let (via, room) = (Via::Code(code), RoomSelector::Quick);
+                self.start(Target::Server { via, room });
+            }
+            Action::TypeFriend(text) => {
+                self.ui().ctx.shared.borrow_mut().typed = online::tidy(&text);
+                self.ui().back();
+                self.ui().open(Page::Friend);
+            }
+            Action::Announce => {
+                let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
+                self.online.announce(relay_only);
+            }
+            Action::Door(open) => self.online.set_open(open),
             Action::Setup(purpose) => self.open_lobby(purpose),
             Action::Start => self.start_as_decided(),
             Action::Send(slot, msg) => self.tell(slot, msg),
@@ -1104,9 +1266,16 @@ impl GameRoot {
                     self.connect(target);
                 }
             }
-            Action::Leave => {
+            Action::Leave
+                if self.flow.stage() == Stage::Playing
+                    && ui::online::left_behind(&self.ui().ctx.shared.borrow()) > 0 =>
+            {
+                self.ui().open(Page::Ending);
+            }
+            Action::Leave | Action::LeaveAnyway => {
                 self.walk_out(None);
                 self.close_session();
+                self.online.leave();
                 self.flow.leave();
                 self.ui().reset(Some(Page::Menu));
                 self.plans.hosting = None;
@@ -1162,8 +1331,9 @@ impl GameRoot {
             }
             Action::CopyCode => {
                 let shared = self.ui().ctx.shared.clone();
-                if let Some(hud) = &shared.borrow().hud {
-                    DisplayServer::singleton().clipboard_set(&hud.room.code);
+                let code = shared.borrow().code_to_share();
+                if let Some(code) = code {
+                    DisplayServer::singleton().clipboard_set(&code);
                 }
             }
         }
@@ -1226,6 +1396,8 @@ impl GameRoot {
                 self.rules.clone().or_else(last).unwrap_or((new, vec![]))
             }
             Purpose::Create { public } => (RoomSettings { public, ..new }, vec![]),
+            // As it was the last time, today.
+            Purpose::Home => self.at_home.clone().unwrap_or((new, vec![])),
         };
         s.form = Some(Form::new(purpose, settings, bots));
         (s.looking.maps, s.looking.cards) = (0, 0);
@@ -1250,8 +1422,12 @@ impl GameRoot {
             Purpose::Create { .. } => {
                 let room = RoomSelector::Create { private: !decided.0.public };
                 (self.plans.founding, self.plans.hosting) = (Some(decided), None);
-                let url = self.server();
-                self.start(Target::Server { url, room });
+                let via = Via::Address(self.server());
+                self.start(Target::Server { via, room });
+            }
+            Purpose::Home => {
+                self.at_home = Some(decided.clone());
+                self.host(Some(decided));
             }
         }
     }

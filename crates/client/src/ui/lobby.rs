@@ -11,8 +11,9 @@ use super::kit::*;
 use super::pages::{PageNode, page, window_with};
 use super::rules::*;
 use super::teams::{emblem, team_color, team_title};
-use super::{Action, Ctx, Shared};
+use super::{Action, Ctx, Shared, online};
 use crate::arena::picture::Picture;
+use crate::net::online::Role;
 use godot::classes::control::MouseFilter;
 use godot::classes::{Button, Control};
 use godot::prelude::*;
@@ -390,6 +391,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     window_with(ctx, &root, FRAME, |s| match s.form.as_ref().map(|f| f.purpose) {
         Some(Purpose::Offline) | None => "OFFLINE GAME",
         Some(Purpose::Create { .. }) => "NEW ROOM",
+        Some(Purpose::Home) => "HOST ONLINE",
         Some(Purpose::Live) => "GAME SETUP",
     });
     let site = Site { ctx: ctx.clone(), shown: Rc::default() };
@@ -624,7 +626,8 @@ fn rules(site: &Site, root: &Gd<Control>) {
     site.segments(&online, control(r, 306.0), &choices, |s| s.public, |s, p| s.public = p);
     site.when(&online, |s| match s.form.as_ref().map(|f| f.purpose) {
         Some(Purpose::Create { .. }) => true,
-        Some(Purpose::Live) => !s.offline,
+        // A game that runs here is for those who have the code.
+        Some(Purpose::Live) => !s.offline && s.online.role == Role::None,
         _ => false,
     });
 }
@@ -1227,11 +1230,27 @@ fn footer(site: &Site, root: &Gd<Control>) {
         let s = c.shared.borrow();
         let label = match s.form.as_ref().map(|f| f.purpose) {
             Some(Purpose::Create { .. }) => "OPEN THE ROOM",
+            Some(Purpose::Home) => "HOST ONLINE",
             Some(Purpose::Live) => "DONE",
             _ => "START",
         };
         pen.text_fit(label, size / 2.0 - v2(0.0, 5.0), size.x - 40.0, label_style(52.0));
     });
+    let home = |s: &Shared| {
+        s.form.as_ref().is_some_and(|f| f.purpose == Purpose::Home && f.error.is_none())
+    };
+    let c = ctx.clone();
+    let note = sketch(ctx, root, rect(320.0, y, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        let style = body(24.0, rgb(PAPER)).left();
+        pen.text_fit(online::privacy(&s, true), v2(0.0, 18.0), 560.0, style);
+        let more = "Relay only hides yours, but is slower.";
+        pen.text(more, v2(0.0, 48.0), body(21.0, rgb(PAPER_EDGE)).left());
+        pen.text("Relay only", v2(750.0, 32.0), body(24.0, rgb(PAPER)).right());
+    });
+    site.when(&note, home);
+    let switch = online::relay_switch(ctx, root, rect(1090.0, y + 10.0, 104.0, 44.0));
+    site.when(&switch.upcast(), home);
     let c = ctx.clone();
     sketch(ctx, root, rect(310.0, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();

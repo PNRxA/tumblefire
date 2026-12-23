@@ -10,6 +10,7 @@
 //! * [`wardrobe`], [`codex`], [`profile`], [`howto`], [`range`], [`data`] - pages with a file of
 //!   their own, made of [`grid`] and [`tabs`]; [`studio`] - the arena on a page; [`extra`] - what
 //!   they need to know.
+//! * [`online`] - playing with friends by code.
 //! * [`lobby`] - rules and players of a game ([`rules`], [`custom`]); [`browser`] - public rooms.
 //! * [`modes`], [`teams`] - what modes and teams add to the HUD; [`talk`] - chat and votes
 //!   ([`social`]).
@@ -32,6 +33,7 @@ pub mod icons;
 pub mod kit;
 pub mod lobby;
 mod modes;
+pub mod online;
 pub mod pages;
 mod pick;
 pub mod profile;
@@ -48,7 +50,7 @@ mod theme;
 pub mod wall;
 mod wardrobe;
 
-use crate::app::{Remedy, Stage};
+use crate::app::{Remedy, Stage, Via};
 use crate::controls::{Deed, Kind};
 use crate::couch::{Device, Status};
 use crate::net::range::Order;
@@ -75,6 +77,8 @@ pub enum Page {
     Menu,
     Customize,
     Join,
+    /// The same for the code of a friend who is the host.
+    Friend,
     /// The rules of a game: before it, or in the middle.
     Lobby,
     /// Public rooms.
@@ -97,6 +101,10 @@ pub enum Page {
     Range,
     /// Stats and unlocks.
     Data,
+    /// For the host of a game that friends join by code.
+    Online,
+    /// Asks the host whether they mean it.
+    Ending,
     /// The map editor, which has a node of its own.
     Workshop,
     /// Only for `--screen`: the scoreboard as if Tab were held.
@@ -125,6 +133,9 @@ impl Page {
             "graduated" => Self::Graduated,
             "range" => Self::Range,
             "data" => Self::Data,
+            "friend" => Self::Friend,
+            "online" => Self::Online,
+            "ending" => Self::Ending,
             _ => return None,
         })
     }
@@ -138,6 +149,17 @@ pub enum Action {
     PlayOnline(RoomSelector),
     /// The same, but only to look on.
     Watch(RoomSelector),
+    /// Go to a friend's game, to play or only to look on. The code is complete.
+    JoinFriend {
+        code: String,
+        watch: bool,
+    },
+    /// Somebody has begun to type such a code elsewhere.
+    TypeFriend(String),
+    /// Try again to let friends find the game that runs here.
+    Announce,
+    /// Let newcomers into it, or stop doing so.
+    Door(bool),
     /// Decide on the rules.
     Setup(Purpose),
     /// Play by the rules in `Shared::form`.
@@ -152,6 +174,8 @@ pub enum Action {
     Back,
     /// Give up on the current game or connection attempt.
     Leave,
+    /// The same, although it ends the game for others.
+    LeaveAnyway,
     Retry,
     Quit,
     /// `Shared::settings` changed.
@@ -196,6 +220,12 @@ pub struct Shared {
     pub remedy: Remedy,
     /// Where joining a room would take us.
     pub server: String,
+    /// How we got to where we are, or would have.
+    pub via: Option<Via>,
+    /// Playing with friends by code: whether that can be done, and how it is going.
+    pub online: crate::net::online::View,
+    /// What there is so far of the code of a friend.
+    pub typed: String,
     /// Round trip in ms; `None` offline.
     pub ping: Option<u32>,
     pub offline: bool,
@@ -249,6 +279,9 @@ impl Shared {
             dropped: false,
             remedy: Remedy::Retry,
             server: String::new(),
+            via: None,
+            online: Default::default(),
+            typed: String::new(),
             ping: None,
             offline: true,
             scoreboard: false,

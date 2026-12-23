@@ -317,12 +317,12 @@ fn details(desk: &mut Desk, pen: &mut Pen, e: &MapEntry) {
         desk.orders.push(Order::Play { map: Box::new(map), bots: 3, level: None, test: false });
     }
     let host = rect(x + half + 14.0, y, half, 66.0);
-    if desk.im.text_button(pen, id("host"), host, BLUE, ready, "HOST ONLINE")
+    if desk.im.text_button(pen, id("host"), host, BLUE, ready, "OPEN A ROOM")
         && let Some(map) = open(desk)
     {
         desk.orders.push(Order::Host(Box::new(map)));
     }
-    desk.im.explain(id("host"), host, "Host online", "Opens a private room with this map. Friends join with its code; they need not have the map.", "");
+    desk.im.explain(id("host"), host, "Open a room", "Opens a private room on the server, with this map. Friends join with its code; they need not have the map.", "");
     y += 82.0;
     if desk.im.text_button(pen, id("send"), rect(x, y, half, 54.0), PURPLE, ready, "COPY CODE")
         && let Some(map) = open(desk)

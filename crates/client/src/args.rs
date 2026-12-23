@@ -1,6 +1,7 @@
 //! Options after `--` on the Godot command line.
 
 use crate::input::Press;
+use crate::net::online::View;
 use crate::net::{Lag, Scenario};
 use crate::ui::Page;
 use crate::ui::lobby::Tab;
@@ -14,6 +15,16 @@ pub struct Args {
     /// `--connect=ws://host:port`: skip the menu and play on this server. With `--screen=browser`
     /// or `join`: only use it from there.
     pub connect: Option<String>,
+    /// `--host-online`: skip the menu, and play a game that friends can join by code; with the
+    /// rules below. If the run is scripted, the code is in the log.
+    pub host_online: bool,
+    /// `--join-code=7K3M-QX9D`: skip the menu and join such a game.
+    pub join_code: Option<String>,
+    /// `--relay-only`: as if that were on in the settings.
+    pub relay_only: bool,
+    /// `--online=<state>`: for looking at the interface: pretend that a game among friends is
+    /// going like that (see [`View::pretend`]).
+    pub online: Option<View>,
     /// `--local`: skip the menu and play offline, even if `--connect` is given too.
     pub local: bool,
     /// `--demo=<scenario>`: skip the menu and play a scripted scene (see [`Scenario`]).
@@ -106,6 +117,10 @@ impl Args {
                     out.autoplay = true;
                     true
                 }
+                "--relay-only" => {
+                    out.relay_only = true;
+                    true
+                }
                 "--no-prediction" => {
                     out.no_prediction = true;
                     true
@@ -118,6 +133,14 @@ impl Args {
                     out.spectate = true;
                     true
                 }
+                "--host-online" => {
+                    out.host_online = true;
+                    true
+                }
+                "--join-code" => {
+                    set(&mut out.join_code, value.as_deref().and_then(crate::net::online::code))
+                }
+                "--online" => set(&mut out.online, value.as_deref().and_then(View::pretend)),
                 "--unlock" => set(&mut out.unlock, value.as_deref().and_then(|v| v.parse().ok())),
                 "--lobby-tab" => set(&mut out.lobby_tab, value.as_deref().and_then(Tab::parse)),
                 "--mode" | "--teams" | "--mutators" | "--bots" | "--points" | "--fill"

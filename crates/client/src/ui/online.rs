@@ -1,0 +1,560 @@
+//! Games between friends without a server: typing a friend's code, the page of a host with their
+//! own code, and what both see of that during the game. What there is to show comes from
+//! [`crate::net::online`].
+
+use super::kit::*;
+use super::pages::{PageNode, page, window, window_with};
+use super::{Action, Ctx, Page, Shared};
+use crate::app::{Remedy, Via};
+use crate::net::online::{CODE_LEN, Line, Role, Route, Status, code, tidy};
+use godot::classes::{Button, Control, DisplayServer, LineEdit};
+use godot::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Shown wherever this cannot be used.
+pub const NOT_SET_UP: &str = "Online play is not set up in this build";
+/// How long a button says that it has copied something.
+const COPIED: f32 = 1.6;
+
+/// What everybody should know before they do this.
+pub fn privacy(s: &Shared, hosts: bool) -> &'static str {
+    match (s.settings.relay_only, hosts) {
+        (false, true) => "You and your guests can see each other's IP address.",
+        (false, false) => "You and the host can see each other's IP address.",
+        (true, true) => "Relay only is on: your guests cannot see your IP address.",
+        (true, false) => "Relay only is on: the host cannot see your IP address.",
+    }
+}
+
+/// `direct, 23 ms`
+pub fn line_text(line: Line) -> String {
+    format!("{}, {} ms", route_text(line.route), line.ping)
+}
+fn route_text(route: Route) -> &'static str {
+    match route {
+        Route::Direct => "direct",
+        Route::Relayed => "relayed",
+    }
+}
+
+/// People in the room who are not on this machine.
+fn others(s: &Shared) -> Vec<&str> {
+    let Some(hud) = &s.hud else { return vec![] };
+    let here = |id| hud.locals.iter().any(|l| l.id == id);
+    let away = hud.roster.values().filter(|r| !r.bot && !here(r.id));
+    away.map(|r| r.name.as_str()).collect()
+}
+/// How many people a host would leave behind.
+pub fn left_behind(s: &Shared) -> usize {
+    if s.online.role == Role::Host { others(s).len() } else { 0 }
+}
+
+impl Shared {
+    /// What to call the room, unless it is on this machine alone. The code of a game that runs
+    /// here is only for the eyes of the host.
+    pub fn room_name(&self) -> Option<String> {
+        let hud = self.hud.as_ref().filter(|_| !self.offline)?;
+        Some(match self.online.role {
+            Role::None => format!("room {}", hud.room.code),
+            Role::Host => "hosted here".into(),
+            Role::Guest => "a friend's game".into(),
+        })
+    }
+    /// The code to give to others, if that is up to us.
+    pub fn code_to_share(&self) -> Option<String> {
+        let hud = self.hud.as_ref().filter(|_| !self.offline)?;
+        match self.online.role {
+            Role::None => Some(hud.room.code.clone()),
+            Role::Host => self.online.code.clone(),
+            Role::Guest => None,
+        }
+    }
+}
+
+/// A switch that shows how the setting is, wherever it was changed.
+pub fn relay_switch(ctx: &Ctx, parent: &Gd<Control>, r: Rect2) -> Gd<Button> {
+    let c = ctx.clone();
+    let b = bare_button(ctx, parent, r, ("ui_hover", "ui_click"), move || {
+        let mut s = c.shared.borrow_mut();
+        s.settings.relay_only = !s.settings.relay_only;
+        drop(s);
+        c.act(Action::SettingsChanged);
+    });
+    let (c, me, mut shown) = (ctx.clone(), b.clone(), 0.0);
+    drawn(ctx, &b, move |pen| {
+        let on = c.shared.borrow().settings.relay_only;
+        ease_to(&mut shown, on as u8 as f32, 18.0);
+        let all = Rect2::new(V2::ZERO, me.get_size());
+        if focused(&me) {
+            pen.focus_ring(all.grow(4.0));
+        } else if me.is_hovered() {
+            pen.fill(all.grow(6.0), rgb(YELLOW));
+        }
+        pen.switch(all, shown, false);
+    });
+    b
+}
+
+// ---------------------------------------------------------------- joining
+
+/// Everything a code can consist of: for those who hold a gamepad.
+const KEYS: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Where somebody types the code of a friend.
+pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
+    let root = page(root);
+    // Also where one ends up after a code that nobody has.
+    let wrong = |s: &Shared| {
+        matches!(s.remedy, Remedy::EnterCode(_)) && matches!(s.via, Some(Via::Code(_)))
+    };
+    let frame = rect(420.0, 110.0, 1080.0, 860.0);
+    window_with(
+        ctx,
+        &root,
+        frame,
+        move |s| {
+            if wrong(s) { "COULDN'T JOIN" } else { "JOIN WITH CODE" }
+        },
+    );
+    let mid = W / 2.0;
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(mid, 286.0, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        let bad = wrong(&s);
+        pen.at(V2::ZERO, -0.01, V2::ONE, |pen| {
+            pen.poster(v2(860.0, 252.0), rgb(if bad { BAD_ON_PAPER } else { BLUE }));
+        });
+        if bad {
+            pen.paragraph(&s.reason, v2(0.0, -80.0), 780.0, body(26.0, rgb(BAD_ON_PAPER)));
+        } else {
+            let hint = "Type the code that your friend sees on their screen";
+            pen.text(hint, v2(0.0, -78.0), body(30.0, rgb(INK)));
+        }
+    });
+    let mut field = line_edit(&root, rect(mid - 290.0, 246.0, 580.0, 124.0), "", 40, 82);
+    field.set_placeholder("7K3M-QX9D");
+    let (mut me, c) = (field.clone(), ctx.clone());
+    let typed = move |text: &str| {
+        let text = tidy(text);
+        me.set_text(&text);
+        me.set_caret_column(text.len() as i32);
+        c.shared.borrow_mut().typed = text;
+    };
+    let mut type_in = typed.clone();
+    field.signals().text_changed().connect(move |text: GString| type_in(&text.to_string()));
+
+    // Keys, for whoever has none, and one for what a friend has sent.
+    let (w, h, gap) = (90.0, 62.0, 8.0);
+    let left = mid - (8.0 * (w + gap) + 150.0) / 2.0;
+    let at = |i: usize| v2(left + (i % 8) as f32 * (w + gap), 436.0 + (i / 8) as f32 * (h + gap));
+    let key = |r: Rect2, label: &'static str, press: Box<dyn FnMut()>| {
+        let b = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), press);
+        let me = b.clone();
+        drawn(ctx, &b, move |pen| {
+            let all = Rect2::new(V2::ZERO, r.size);
+            let hot = me.is_hovered() && !nav() || focused(&me);
+            if focused(&me) {
+                pen.focus_ring(all);
+            }
+            let hold = Hold { lit: false, hot, pressed: me.is_pressed(), off: false };
+            pen.slab_text(all, hold, label, if label.len() > 1 { 25.0 } else { 36.0 });
+        });
+        b
+    };
+    for i in 0..KEYS.len() {
+        let letter = &KEYS[i..=i];
+        let (mut set, text) = (typed.clone(), field.clone());
+        let press = move || set(&format!("{}{letter}", text.get_text()));
+        key(Rect2::new(at(i), v2(w, h)), letter, Box::new(press));
+    }
+    let side = at(0).x + 8.0 * (w + gap);
+    let tall = 2.0 * h + gap;
+    let (mut set, text) = (typed.clone(), field.clone());
+    key(
+        rect(side, at(0).y, 150.0, tall),
+        "DELETE",
+        Box::new(move || {
+            let mut text = text.get_text().to_string().replace('-', "");
+            text.pop();
+            set(&text);
+        }),
+    );
+    let mut set = typed;
+    key(
+        rect(side, at(16).y, 150.0, tall),
+        "PASTE",
+        Box::new(move || set(&DisplayServer::singleton().clipboard_get().to_string())),
+    );
+
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(left, 744.0, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        pen.text("Relay only", v2(798.0, 0.0), body(26.0, rgb(PAPER)).right());
+        if !s.online.available {
+            return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 620.0);
+        }
+        let style = body(26.0, rgb(PAPER)).left();
+        pen.text_fit(privacy(&s, false), v2(4.0, 0.0), 620.0, style);
+    });
+    relay_switch(ctx, &root, rect(side + 23.0, 722.0, 104.0, 44.0));
+
+    let go = |watch: bool| {
+        let (c, field) = (ctx.clone(), field.clone());
+        move || {
+            let ready = c.shared.borrow().online.available;
+            if let Some(code) = code(&field.get_text().to_string()).filter(|_| ready) {
+                c.act(Action::JoinFriend { code, watch });
+            }
+        }
+    };
+    let enter = go(false);
+    field.signals().text_submitted().connect(move |_: GString| enter());
+    let y = 806.0;
+    let back = ctx.clone();
+    let buttons = [
+        button(ctx, &root, rect(490.0, y, 260.0, 90.0), "BACK", GREY, move || {
+            back.act(Action::Back)
+        }),
+        button(ctx, &root, rect(780.0, y, 260.0, 90.0), "WATCH", PLAIN, go(true)),
+        button(ctx, &root, rect(1070.0, y, 360.0, 90.0), "JOIN", GO, go(false)),
+    ];
+    let (c, text) = (ctx.clone(), field.clone());
+    sketch(ctx, &root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+        // Pressing them would do nothing.
+        let ready = c.shared.borrow().online.available;
+        let off = !ready || code(&text.get_text().to_string()).is_none();
+        for b in &buttons[1..] {
+            if b.is_disabled() != off {
+                b.clone().set_disabled(off);
+            }
+        }
+    });
+
+    let mut node = PageNode::new(root, &field);
+    let (c, mut last) = (ctx.clone(), field);
+    node.refresh = Box::new(move || {
+        let s = c.shared.borrow();
+        let text = match &s.remedy {
+            Remedy::EnterCode(code) if wrong(&s) => code,
+            _ => &s.typed,
+        };
+        last.set_text(text);
+        continue_typing(&mut last);
+    });
+    node
+}
+
+/// Whoever has begun in another field goes on at the end.
+fn continue_typing(field: &mut Gd<LineEdit>) {
+    let begun = field.get_text().len();
+    // Else it is all selected, so that typing replaces it.
+    field.set_select_all_on_focus(begun == 0 || begun > CODE_LEN);
+    field.set_caret_column(begun as i32);
+}
+
+// ---------------------------------------------------------------- hosting
+
+/// For the host, during the game: the code, who is there, and the door.
+pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
+    let root = page(root);
+    let frame = rect(230.0, 100.0, 1460.0, 880.0);
+    window(ctx, &root, frame, "HOSTING ONLINE");
+    let (x, w) = (280.0, 700.0);
+
+    // The bill with the code on it
+    let c = ctx.clone();
+    sketch(ctx, &root, rect(x + w / 2.0, 330.0, 1.0, 1.0), move |pen| {
+        let s = c.shared.borrow();
+        pen.at(V2::ZERO, -0.012, V2::ONE, |pen| bill(pen, &s, v2(w - 20.0, 330.0)));
+    });
+
+    let failed = |s: &Shared| matches!(s.online.status, Status::Failed(_));
+    let copied = Rc::new(Cell::new(-10.0f32));
+    let (c, stamp) = (ctx.clone(), copied.clone());
+    let press = move || {
+        let s = c.shared.borrow();
+        let action = match (&s.online.code, failed(&s)) {
+            (_, true) => Action::Announce,
+            (Some(_), _) => {
+                stamp.set(time());
+                Action::CopyCode
+            }
+            _ => return,
+        };
+        drop(s);
+        c.act(action);
+    };
+    let c = ctx.clone();
+    let r = rect(x, 530.0, w, 92.0);
+    let copy = button_with(ctx, &root, r, GO, press, move |pen, size| {
+        let s = c.shared.borrow();
+        let text = match (failed(&s), &s.online.code) {
+            (true, _) => "TRY AGAIN",
+            (_, None) => "ONE MOMENT",
+            _ if time() - copied.get() < COPIED => "COPIED!",
+            _ => "COPY THE CODE",
+        };
+        pen.text_fit(text, size / 2.0, size.x - 40.0, label_style(40.0));
+    });
+
+    // The door
+    let slip = rect(x, 654.0, w, 164.0);
+    let c = ctx.clone();
+    sketch(ctx, &root, slip, move |pen| {
+        let s = c.shared.borrow();
+        pen.slip(Rect2::new(V2::ZERO, slip.size));
+        let ink = rgb(INK);
+        pen.text("LET PEOPLE IN", v2(26.0, 48.0), stencil(34.0, ink).left());
+        let (title, hint) = if s.online.open {
+            ("The door is open.", "Whoever has the code can come in.")
+        } else {
+            ("The door is closed.", "Whoever is here can stay, and return.")
+        };
+        pen.text(title, v2(26.0, 94.0), body(26.0, ink).left());
+        pen.text(hint, v2(26.0, 126.0), body(26.0, ink).left());
+    });
+    let c = ctx.clone();
+    let r = rect(x + w - 160.0, 674.0, 130.0, 54.0);
+    let door = bare_button(ctx, &root, r, ("ui_hover", "ui_click"), move || {
+        let open = c.shared.borrow().online.open;
+        c.act(Action::Door(!open));
+    });
+    let (c, me, mut shown) = (ctx.clone(), door.clone(), 1.0);
+    drawn(ctx, &door, move |pen| {
+        ease_to(&mut shown, c.shared.borrow().online.open as u8 as f32, 18.0);
+        let all = Rect2::new(V2::ZERO, r.size);
+        if focused(&me) {
+            pen.focus_ring(all.grow(4.0));
+        } else if me.is_hovered() {
+            pen.fill(all.grow(6.0), rgb(YELLOW));
+        }
+        pen.switch(all, shown, false);
+    });
+
+    let c = ctx.clone();
+    let r = rect(x, 854.0, w, 84.0);
+    button(ctx, &root, r, "PLAY", ORANGE, move || c.act(Action::Back));
+
+    // Who has come
+    let list = rect(1030.0, 164.0, 610.0, 774.0);
+    let c = ctx.clone();
+    sketch(ctx, &root, list, move |pen| guests(pen, &c.shared.borrow(), list.size));
+    PageNode::new(root, &copy)
+}
+
+/// The code, or why there is none.
+fn bill(pen: &mut Pen, s: &Shared, size: V2) {
+    let v = &s.online;
+    let bad = matches!(v.status, Status::Failed(_));
+    pen.poster(size, rgb(if bad { BAD_ON_PAPER } else { BLUE }));
+    let ink = rgb(INK);
+    let room = size.x - 60.0;
+    let words = body(28.0, ink);
+    let code = |pen: &mut Pen, y: f32, size: f32| {
+        if let Some(code) = &v.code {
+            pen.text_fit(code, v2(0.0, y), room, stencil(size, ink));
+        }
+    };
+    match &v.status {
+        Status::Starting => {
+            let dots = ".".repeat(1 + (time() * 2.5) as usize % 3);
+            let style = display(66.0, ink);
+            let title = "GOING ONLINE";
+            let w = pen.width(title, style);
+            pen.text(title, v2(-12.0, -40.0), style);
+            pen.text(&dots, v2(w / 2.0 - 6.0, -40.0), style.left());
+            pen.text("The code will be here. You can play already.", v2(0.0, 44.0), words);
+        }
+        Status::Online => {
+            pen.text("Friends join with this code", v2(0.0, -104.0), body(32.0, ink));
+            code(pen, 2.0, 132.0);
+            let hint =
+                if v.open { "JOIN WITH CODE, in the main menu" } else { "The door is closed" };
+            pen.text(hint, v2(0.0, 112.0), words);
+        }
+        Status::Retrying(why) => {
+            code(pen, -92.0, 80.0);
+            pen.paragraph(why, v2(0.0, 0.0), room, words);
+            let hint = "Trying again... Friends who are here can play on.";
+            pen.paragraph(hint, v2(0.0, 100.0), room, words);
+        }
+        Status::Failed(why) => {
+            pen.text("NOT ONLINE", v2(0.0, -96.0), display(66.0, rgb(BAD_ON_PAPER)));
+            pen.paragraph(why, v2(0.0, 4.0), room, words);
+            pen.text("The game goes on without new guests.", v2(0.0, 108.0), words);
+        }
+    }
+}
+
+/// People by name, and the computers they are at. Which is whose is not known here.
+fn guests(pen: &mut Pen, s: &Shared, size: V2) {
+    pen.well(Rect2::new(V2::ZERO, size));
+    let end = pen.strip("GUESTS", v2(14.0, 34.0), 30.0, rgb(PAPER));
+    let (names, lines) = (others(s), &s.online.guests);
+    let quiet = body(24.0, rgb(PAPER_EDGE));
+    if names.is_empty() && lines.is_empty() {
+        let hint = "Send friends the code. They start the game, choose JOIN WITH CODE and type it.";
+        pen.notice(size / 2.0, v2(500.0, 330.0), "people", "Nobody yet", hint, rgb(ORANGE));
+        return;
+    }
+    let count = match names.len() {
+        0 => "on their way in".into(),
+        1 => "1 person".into(),
+        n => format!("{n} people"),
+    };
+    pen.text(&count, v2(end + 20.0, 35.0), quiet.left());
+    let room = size.x - 60.0;
+    let mut y = 92.0;
+    let style = stencil(27.0, rgb(PAPER));
+    let text = names.join(", ");
+    let all = pen.wrap(&text, room, style.left());
+    for (i, name) in all.iter().take(5).enumerate() {
+        let more = i == 4 && all.len() > 5;
+        let name = if more { format!("{name}...") } else { name.clone() };
+        pen.text_fit(&name, v2(30.0, y), room, style.left());
+        y += 36.0;
+    }
+    y += 16.0;
+    let end = pen.strip("THEIR COMPUTERS", v2(14.0, y), 24.0, rgb(PAPER));
+    pen.text(&lines.len().to_string(), v2(end + 20.0, y + 1.0), quiet.left());
+    y += 34.0;
+    let step = ((size.y - y - 14.0) / lines.len().max(1) as f32).min(50.0);
+    for (i, line) in lines.iter().enumerate() {
+        let r = rect(20.0, y + i as f32 * step, size.x - 40.0, step - 6.0);
+        pen.fill(r, rgb(DIM));
+        let mid = r.center().y;
+        let size = (step * 0.5).min(24.0);
+        let ink = rgb(PAPER);
+        pen.text(&format!("{}", i + 1), v2(48.0, mid), stencil(size, ink));
+        route_sign(pen, v2(96.0, mid), size * 0.45, line.route);
+        pen.text(&line_text(*line), v2(126.0, mid), body(size, ink).left());
+    }
+}
+
+/// A line between two ends; or two of them, with a stop on the way.
+fn route_sign(pen: &mut Pen, at: V2, r: f32, route: Route) {
+    let ink = rgb(PAPER);
+    let end = v2(r * 1.7, 0.0);
+    pen.line(at - end, at + end, 3.0, ink);
+    for p in [at - end, at + end] {
+        pen.fill(Rect2::new(p - v2(4.0, 4.0), v2(8.0, 8.0)), ink);
+    }
+    if route == Route::Relayed {
+        let s = r * 0.62;
+        pen.fill(Rect2::new(at - v2(s, s), v2(s, s) * 2.0), rgb(YELLOW));
+        pen.fill(Rect2::new(at - v2(s, s) * 0.45, v2(s, s) * 0.9), rgb(INK));
+    }
+}
+
+/// Before the host takes the game away from everybody.
+pub fn ending(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
+    let root = page(root);
+    let frame = rect(480.0, 300.0, 960.0, 460.0);
+    window(ctx, &root, frame, "END THE GAME?");
+    let c = ctx.clone();
+    sketch(ctx, &root, frame, move |pen| {
+        let n = left_behind(&c.shared.borrow());
+        let text = match n {
+            0 => "Nobody else is here any more.".into(),
+            1 => "Leaving ends the game for 1 other.".to_string(),
+            n => format!("Leaving ends the game for {n} others."),
+        };
+        let mid = frame.size.x / 2.0;
+        pen.at(v2(mid, 184.0), -0.01, V2::ONE, |pen| {
+            pen.poster(v2(780.0, 190.0), rgb(BAD_ON_PAPER));
+            pen.text_fit(&text, v2(0.0, -24.0), 700.0, body(42.0, rgb(INK)));
+            let more = "The code stops working. The next game has a new one.";
+            pen.text_fit(more, v2(0.0, 36.0), 700.0, body(27.0, rgb(INK)));
+        });
+    });
+    let c = ctx.clone();
+    let r = rect(560.0, 620.0, 390.0, 90.0);
+    let stay = button(ctx, &root, r, "KEEP PLAYING", ORANGE, move || c.act(Action::Back));
+    let c = ctx.clone();
+    let r = rect(980.0, 620.0, 380.0, 90.0);
+    button(ctx, &root, r, "END IT", RED, move || c.act(Action::LeaveAnyway));
+    PageNode::new(root, &stay)
+}
+
+// ---------------------------------------------------------------- in passing
+
+/// What the big button of the pause page says about the way in. `None`: it is an ordinary room.
+pub fn invite(pen: &mut Pen, s: &Shared, size: V2) -> bool {
+    let v = &s.online;
+    let x = size.x / 2.0;
+    let (title, hint) = match v.role {
+        Role::None => return false,
+        Role::Guest => {
+            let how = v.line.map(line_text).unwrap_or_default();
+            ("A FRIEND'S GAME".into(), how)
+        }
+        Role::Host => {
+            let title = match (&v.status, &v.code) {
+                (Status::Failed(_), _) => "NOT ONLINE".into(),
+                (_, Some(code)) => code.clone(),
+                _ => "GOING ONLINE...".into(),
+            };
+            let door = if v.open { "door open" } else { "door closed" };
+            (title, format!("Code, guests ({}), {door}", others(s).len()))
+        }
+    };
+    pen.text_fit(&title, v2(x, 40.0), size.x - 30.0, display(43.0, rgb(YELLOW)));
+    pen.text_fit(&hint, v2(x, 77.0), size.x - 30.0, body(21.0, rgb(QUIET)));
+    true
+}
+/// What a press on that does.
+pub fn invite_action(s: &Shared) -> Option<Action> {
+    match s.online.role {
+        Role::None => Some(Action::CopyCode),
+        Role::Host => Some(Action::Open(Page::Online)),
+        Role::Guest => None,
+    }
+}
+
+/// For the corner of the screen: a few words on the ticket, and more below. The code is for the
+/// host, and only while they play: whoever looks on may be showing it to others.
+pub fn ticket(s: &Shared) -> Option<(String, String)> {
+    let v = &s.online;
+    let hud = s.hud.as_ref()?;
+    Some(match v.role {
+        Role::None => return None,
+        Role::Guest => ("GUEST".into(), v.line.map(line_text).unwrap_or_default()),
+        Role::Host => {
+            let door = if v.open { "" } else { "The door is closed" };
+            match &v.status {
+                Status::Starting => ("ONLINE...".into(), "Going online".into()),
+                Status::Failed(_) => ("OFFLINE".into(), "Not online: see the pause menu".into()),
+                Status::Retrying(_) => ("ONLINE...".into(), "Trying to get back online".into()),
+                Status::Online if hud.watching() => ("HOST".into(), door.into()),
+                Status::Online => (v.code.clone().unwrap_or_default(), door.into()),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    #[test]
+    fn everything_a_code_can_have_is_on_a_key() {
+        for i in 0..KEYS.len() {
+            let typed = KEYS[i..=i].repeat(CODE_LEN);
+            assert_eq!(code(&typed), Some(tidy(&typed)));
+        }
+        assert_eq!(KEYS.len(), 32);
+    }
+
+    #[test]
+    fn people_are_told_who_sees_what() {
+        let mut s = Shared::new(Settings::default());
+        for hosts in [true, false] {
+            s.settings.relay_only = false;
+            assert!(privacy(&s, hosts).contains("each other's IP address"));
+            s.settings.relay_only = true;
+            assert!(privacy(&s, hosts).contains("cannot see your IP address"));
+        }
+    }
+}

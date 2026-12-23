@@ -17,10 +17,12 @@ upgrade card, so the losers get steadily more ridiculous until somebody has won 
 - **Build your own maps** in the workshop, with everything the built-in ones have. Try them on the
   spot, share them as a line of text or a file, or open a room online with one: everybody who
   joins gets it by themselves.
+- **Play with friends by code.** *Host online* starts a game on your computer and shows a code;
+  friends type it and are in. No server, no forwarded port.
 - **Drop in any time.** Join a running match, get cards to catch up, and play. Bots fill the empty
   seats and make room when people arrive.
 - **Up to four on one couch**, with a gamepad each (or one of you on mouse and keyboard), offline
-  or together in a room on a server. Press A to join in, whenever you like.
+  or together in a friend's game or a room on a server. Press A to join in, whenever you like.
 - **New here?** A two-minute lesson shows how it works, a practice range lets you try any card on
   patient targets, and the codex explains every card, map and hazard.
 - **Dress up.** Hats, faces, patterns, trails, knock-outs and victory poses, most of them unlocked by
@@ -104,13 +106,31 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
 
 ## Play online
 
+### With friends, by code
+
+**Host Online** starts a game on your computer, with your rules, and shows a code such as
+`7K3M-QX9D`. Friends choose **Join with Code** and type it; lower case, spaces and dashes do not
+matter. The code is on the pause menu, too, where you see who has come, and can stop letting people
+in: those who are there can stay, and return if they lose the connection. The game lasts as long as
+you are in it, and the next one has a new code. Everybody needs the same version.
+
+Computers connect directly where they can, so **you and your guests can see each other's IP
+address**. *Relay only* in the settings hides yours, at the cost of speed. Where there is no direct
+way, the game is relayed anyway, encrypted, and says so next to the ping.
+
+This needs a [lilypad server](https://github.com/PNRxA/lilypad), which knows the codes. If both
+buttons are grey, the build has none; [here](docs/development.md#games-between-friends) is how to
+set it. Everything else works without it.
+
+### On a server
+
 Somebody has to run a server; there is no official one. Enter its address under **Settings >
 Server**, such as `ws://203.0.113.5:7777` or `wss://play.example.com`. Then:
 
 - **Quick Play** joins the fullest public room, or opens one.
 - **Find a Room** lists the public rooms, to join or to watch.
 - **New Room** opens your own, with your rules. Give friends the code shown in the pause menu.
-- **Join Code** gets them in.
+- **Room Code** gets them in.
 
 Whoever opened a room is its host and can change rules and bots at any time (pause menu, *Rules and
 bots*). Troublemakers can be muted there, removed by the host of a private room, or voted out of a
