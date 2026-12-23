@@ -71,7 +71,7 @@ Copies of a card stack, up to the number given.
 | **Popcorn**<br>*Every kernel, every time.* | Bullets explode (1.8 m; +0.8 m per extra copy) | -10% fire rate | 3 |
 | **Nosy Bullets**<br>*They just want to know what you're up to.* | Bullets steer towards enemies | -20% bullet speed<br>-20% damage | 3 |
 | **Skewer**<br>*Best served in rows.* | Bullets pass through 2 more bodies<br>+15% bullet speed | -20% damage | 2 |
-| **Chewed Gum**<br>*Found under a desk. Still ticking.* | Bullets stick, then blow up after 0.6 s<br>2.2 m blast (+0.7 m per extra copy) | -10% bullet speed | 2 |
+| **Chewed Gum**<br>*Found under a desk. Still ticking.* | Bullets stick, then blow up after 0.6 s<br>2.2 m blast (+0.7 m per extra copy)<br>Other effects of hits wait for that | -10% bullet speed | 2 |
 | **Mosquito Mode**<br>*Bzzzz. Thank you for your donation.* | Heal for 30% of damage dealt | -10% health | 3 |
 | **Long Haul**<br>*Bullets that have seen the world.* | +7% damage per metre flown (max +150%) | -20% damage up close | 2 |
 | **Cranky Ricochet**<br>*Angrier every time it hits a wall.* | +1 bounce<br>+45% damage per bounce | -10% damage | 3 |

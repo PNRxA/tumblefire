@@ -19,7 +19,9 @@ blob is shown in the present: `predict.rs` runs the server's movement code ahead
 and corrects it with each of them, and `shots.rs` does something similar for the bullets. The
 server uses exactly one input per tick, from a small queue (`room/inputs.rs`), which is what makes
 this exact. Anything new that moves a blob must be in `Sim::step`, and if it has a memory, in
-`OwnState`; `cargo test -p tumblefire-client feel` notices if it is not.
+`OwnState`, or `Sim::rewind` must at least put back what was predicted; `cargo test -p
+tumblefire-client feel` notices if it is not. The predictor also has to know whatever the movement
+of blobs depends on: cards, mutators and teams.
 
 The server and the client may run on different systems, whose C libraries disagree about the last
 bit of `sin` and the like. So the core gets those from `math.rs`, clippy refuses the ones of the
@@ -35,7 +37,8 @@ score, statistics and cards. The private token from the first welcome turns it b
   (60 px per metre at 1920x1080).
 - **Cards** are entries in `cards::CARDS` that modify `stats::Stats`, the only thing the
   simulation reads. A new card is usually one entry; new behaviour is a new field there plus the
-  code in the simulation that honours it. Print the list with
+  code in the simulation that honours it. What bullets do to whom they hit belongs in
+  `Sim::bullet_hit`, and in `Sim::detonate` for those that stick first. Print the list with
   `cargo run -p tumblefire-core --example catalog > docs/cards.md`.
 - **Maps** are `MapDef` data in `maps/mod.rs`, sent to clients in full.
 - **Bots** turn what they see of the simulation into the same input frames that people send.

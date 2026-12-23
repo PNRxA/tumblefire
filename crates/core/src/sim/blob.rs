@@ -102,7 +102,7 @@ pub struct Blob {
     /// Since the last shot.
     rested: u32,
     /// When it may ram, be treated, and swap places again.
-    ram_from: Tick,
+    pub(super) ram_from: Tick,
     pub(super) treat_from: Tick,
     pub(super) swap_from: Tick,
     /// When a hit may put a bullet back into the magazine.
@@ -578,8 +578,11 @@ impl Sim {
         }
     }
 
-    /// Pushes a blob against its will.
-    pub(super) fn push(&mut self, id: PlayerId, impulse: Vec2) {
+    /// Pushes a blob against its will, and remembers whose fault that was.
+    pub(super) fn push(&mut self, id: PlayerId, impulse: Vec2, by: Option<PlayerId>) {
+        if let Some(by) = by {
+            self.blame(id, by);
+        }
         let sturdy = self.blobs.get(&id).map_or(0.0, |b| b.stats.sturdy);
         self.shove(id, impulse * (1.0 - sturdy));
     }
@@ -627,11 +630,7 @@ impl Sim {
                     let incoming = vel.dot(dir).min(0.0);
                     body.set_linvel((vel - dir * incoming).into(), true);
                     let impulse = push * BASE_MASS.max(body.mass() * 0.5);
-                    self.push(other, impulse);
-                    let last_hit = Some((id, self.tick));
-                    if let Some(blob) = self.blobs.get_mut(&other) {
-                        blob.last_hit = last_hit;
-                    }
+                    self.push(other, impulse, Some(id));
                     let damage = stats.pulse_damage;
                     self.damage_blob(other, damage, Some(id), DamageKind::Pulse, dir);
                     let chill = Afflictions { slow: stats.pulse_chill, ..Default::default() };
@@ -803,6 +802,7 @@ impl Sim {
                     owner: Some(id),
                     spare: Some(id),
                     afflictions: Afflictions::default(),
+                    stats: None,
                 });
             }
         }
@@ -866,7 +866,7 @@ impl Sim {
             return;
         };
         self.blobs.get_mut(&id).expect("just seen").ram_from = tick + RAM_INTERVAL;
-        self.push(other, (dir + Vec2 { x: 0.0, y: -0.35 }) * (9.0 * BASE_MASS));
+        self.push(other, (dir + Vec2 { x: 0.0, y: -0.35 }) * (9.0 * BASE_MASS), Some(id));
         self.damage_blob(other, damage, Some(id), DamageKind::Ram, dir);
     }
 }

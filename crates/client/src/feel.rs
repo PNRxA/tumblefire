@@ -131,6 +131,8 @@ struct Case {
     cards: Vec<&'static str>,
     /// Those of the other player.
     their_cards: Vec<&'static str>,
+    /// In a team game, with the other player on the same side. Somebody idle is on the other one.
+    allies: bool,
     seconds: f64,
 }
 
@@ -193,12 +195,19 @@ fn play(case: &Case, link: Link) -> Played {
         maps: vec![case.map.clone()],
         timing,
         seed: 7,
+        teams: if case.allies { 2 } else { 0 },
         ..Default::default()
     };
     let mut room = Room::new(config);
     let me = room.join("Me", PlayerLook::default()).unwrap();
+    if case.allies {
+        room.join("Idle", PlayerLook::default()).unwrap();
+    }
     let other =
         case.other.map(|script| (room.join("Other", PlayerLook::default()).unwrap(), script));
+    if let Some((other, _)) = other.filter(|_| case.allies) {
+        assert!(room.sim().truce.allies(me, other));
+    }
     let mine = case.cards.iter().map(|name| (me, name));
     let theirs = other.iter().flat_map(|o| case.their_cards.iter().map(|name| (o.0, name)));
     for (id, name) in mine.chain(theirs) {
@@ -402,6 +411,7 @@ fn case(name: &str, map: MapDef, script: Script) -> Case {
         bots: 0,
         cards: vec![],
         their_cards: vec![],
+        allies: false,
         seconds: 14.0,
     }
 }
@@ -539,6 +549,7 @@ fn matches() -> Vec<Case> {
         bots: 4,
         cards: vec![],
         their_cards: vec![],
+        allies: false,
         seconds: 40.0,
     };
     maps::all().into_iter().map(bots).collect()
@@ -817,7 +828,13 @@ fn trouble(case: &Case, link: Link) -> Vec<String> {
     if jumps * 25 > all && jumps > 20 {
         out.push(format!("{jumps} jumps in {all} sightings of bullets"));
     }
-    let who = if case.other.is_some() { "duel" } else { "alone" };
+    let who = if case.allies {
+        "with an ally"
+    } else if case.other.is_some() {
+        "duel"
+    } else {
+        "alone"
+    };
     let (lag, fps) = (link.lag.one_way, link.fps);
     out.iter().map(|o| format!("{} ({who}, {lag} ms, {fps} fps): {o}", case.name)).collect()
 }
@@ -832,6 +849,92 @@ fn duel(case: Case) -> Case {
         roll(0.3 * swing(t, 90)).press(Buttons::FIRE, t < 720 && t % 80 < 20).aim(aim)
     };
     Case { map: MapDef { spawns, ..case.map }, other: Some(other), ..case }
+}
+
+/// The same with an ally, and an enemy who only watches.
+fn team(case: Case) -> Case {
+    let mut case = duel(case);
+    case.map.spawns.push(vec2(14.0, 5.4));
+    Case { allies: true, ..case }
+}
+
+/// Cards about running into people and things.
+fn encounters() -> Vec<Case> {
+    let still: Script = |_| roll(0.0);
+    let meet = |name: &str, cards: &[&'static str], script: Script| Case {
+        other: Some(still),
+        cards: cards.to_vec(),
+        script: Some(script),
+        ..busy_with(name, vec![])
+    };
+    let hop: Script = |t| roll(0.0).press(Buttons::JUMP, t % 60 < 20);
+    let mut out = vec![];
+
+    // Up and down on somebody's head.
+    let mut stomp = meet("stomping", &["Bad Landing"], hop);
+    stomp.map.spawns = vec![vec2(0.0, 5.4), vec2(0.0, 2.0)];
+    // They stay where they are.
+    stomp.map.statics.push(StaticDef::block(-1.1, 5.7, 1.0, 0.6));
+    stomp.map.statics.push(StaticDef::block(1.1, 5.7, 1.0, 0.6));
+    out.push(stomp);
+
+    let mut pads = meet("frequent flying", &["Frequent Flyer"], |t| {
+        roll(0.5 * swing(t, 90)).press(Buttons::FIRE, true).aim(vec2(12.0 * swing(t, 170), 3.0))
+    });
+    pads.other = None;
+    for x in [-5.0, 0.0, 5.0] {
+        pads.map.bounce_pads.push(BouncePadDef {
+            pos: vec2(x, 5.9),
+            half: vec2(1.2, 0.15),
+            rot: 0.0,
+            launch: vec2(0.0, -14.0),
+        });
+    }
+    out.push(pads);
+
+    for allies in [true, false] {
+        let spawns = vec![vec2(-3.0, 5.4), vec2(3.0, 5.4), vec2(14.0, 5.4)];
+        let mut tow = meet("being towed", &["Tow Rope"], |t| {
+            roll(swing(t, 70) * 0.6).press(Buttons::PULSE, t % 80 == 0)
+        });
+        let mut hug = meet("hugging", &["Cactus Hug"], |t| roll(swing(t, 50)));
+        for case in [&mut tow, &mut hug] {
+            (case.map.spawns, case.allies) = (spawns.clone(), allies);
+            case.name += if allies { " an ally" } else { " an enemy" };
+        }
+        // Something else to hold on to, further away.
+        let crate_ = PropDef::new(PropKind::Crate, Shape::rect(1.0, 1.0), vec2(-13.0, 5.5));
+        tow.map.props.push(crate_.density(0.7));
+        out.extend([tow, hug]);
+    }
+    out
+}
+
+#[test]
+fn encounters_are_predicted() {
+    let mut all = vec![];
+    for case in encounters() {
+        for lag in ["30,8", "80,20"] {
+            let played = play(&case, link(lag));
+            // Nobody else does anything, so there is no excuse for being knocked about.
+            let Feel { error, .. } = played.feel();
+            if error[1] > 0.04 {
+                all.push(format!("{} at {lag}: {error:?}", case.name));
+            }
+        }
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+#[test]
+fn every_card_is_predicted_among_allies() {
+    let mut all = vec![];
+    for card in CARDS {
+        let case = team(busy_with(card.name, vec![card.name; card.max_stacks as usize]));
+        all.extend(trouble(&case, link("80,20")));
+        all.extend(trouble(&case, link("0")));
+    }
+    assert!(all.is_empty(), "{all:#?}");
 }
 
 #[test]

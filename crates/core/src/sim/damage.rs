@@ -2,6 +2,7 @@
 
 use super::*;
 use rapier2d::parry::shape::Ball;
+use std::sync::Arc;
 
 /// Share of the damage players do to themselves with their own bullets, blasts and props.
 const SELF_DAMAGE: f32 = 0.35;
@@ -40,7 +41,9 @@ pub(super) const BASE_MASS: f32 = 0.785;
 struct Dot {
     damage: f32,
     ticks: u32,
+    /// Who is to blame, and for how long: as long as what they added takes.
     by: Option<PlayerId>,
+    by_ticks: u32,
 }
 
 impl Dot {
@@ -49,20 +52,26 @@ impl Dot {
         self.damage += damage;
         // Keep the rhythm, or a stream of hits would put off the next payment for ever.
         self.ticks = ticks + self.ticks % DOT_INTERVAL;
-        self.by = by.or(self.by);
+        if by.is_some() {
+            (self.by, self.by_ticks) = (by, self.ticks);
+        }
     }
-    /// Damage due this tick.
-    fn tick(&mut self) -> Option<f32> {
+    /// Damage due this tick, and whose fault it is.
+    fn tick(&mut self) -> Option<(f32, Option<PlayerId>)> {
+        if self.by_ticks == 0 {
+            self.by = None;
+        }
         if self.ticks == 0 {
             return None;
         }
         self.ticks -= 1;
+        self.by_ticks = self.by_ticks.saturating_sub(1);
         if !self.ticks.is_multiple_of(DOT_INTERVAL) {
             return None;
         }
         let due = self.damage / (self.ticks / DOT_INTERVAL + 1) as f32;
         self.damage -= due;
-        Some(due)
+        Some((due, self.by))
     }
 }
 
@@ -153,6 +162,8 @@ pub(super) struct Explosion {
     /// Not affected at all: whoever caused a shockwave, or a victim already hurt directly.
     pub spare: Option<PlayerId>,
     pub afflictions: Afflictions,
+    /// Of whoever shot it, if it comes from a bullet: some cards make a difference to victims.
+    pub stats: Option<Arc<Stats>>,
 }
 
 impl Sim {
@@ -167,13 +178,25 @@ impl Sim {
         dir: Vec2,
     ) {
         let Some(pos) = self.blob_pos(id) else { return };
-        let tick = self.tick;
-        let Some(blob) = self.blobs.get_mut(&id) else { return };
+        let Some(blob) = self.blobs.get(&id) else { return };
         let immune =
             self.predicting || blob.shield_ticks > 0 || self.truce.spares(id, source, kind);
         if blob.body.is_none() || immune || amount.is_nan() || amount <= 0.0 {
             return;
         }
+        // Whoever is only blamed for what the arena does must not be blamed any longer for it.
+        let direct = matches!(
+            kind,
+            DamageKind::Bullet
+                | DamageKind::Explosion
+                | DamageKind::Pulse
+                | DamageKind::Crush
+                | DamageKind::Ram
+        );
+        if let Some(by) = source.filter(|_| direct) {
+            self.blame(id, by);
+        }
+        let Some(blob) = self.blobs.get_mut(&id) else { return };
         let over_time = matches!(kind, DamageKind::Poison | DamageKind::Fire);
         let mut amount = amount;
         if kind != DamageKind::SuddenDeath {
@@ -190,18 +213,6 @@ impl Sim {
         }
         if source == Some(id) && !over_time {
             amount *= SELF_DAMAGE;
-        }
-        // Whoever is only blamed for what the arena does must not be blamed any longer for it.
-        let direct = matches!(
-            kind,
-            DamageKind::Bullet
-                | DamageKind::Explosion
-                | DamageKind::Pulse
-                | DamageKind::Crush
-                | DamageKind::Ram
-        );
-        if let Some(by) = source.filter(|&by| by != id && direct) {
-            blob.last_hit = Some((by, tick));
         }
         if kind != DamageKind::Toll {
             blob.effects.since_hurt = 0;
@@ -248,10 +259,19 @@ impl Sim {
         }
         // Reflected damage has no source of its own, so it cannot bounce back and forth.
         if thorns >= 1.0 && self.blobs.get(&by).is_some_and(|b| b.alive()) {
-            if let Some(attacker) = self.blobs.get_mut(&by) {
-                attacker.last_hit = Some((id, tick));
-            }
+            self.blame(by, id);
             self.damage_blob(by, thorns, None, kind, -dir);
+        }
+    }
+
+    /// Notes who shoved or hurt somebody, for what may come of it. Allies do not take the credit
+    /// from an enemy.
+    pub(super) fn blame(&mut self, id: PlayerId, by: PlayerId) {
+        let (tick, truce) = (self.tick, &self.truce);
+        let Some(blob) = self.blobs.get_mut(&id).filter(|_| by != id) else { return };
+        let foe = blob.recent_attacker(tick).is_some_and(|last| !truce.allies(id, last));
+        if !(foe && truce.allies(id, by)) {
+            blob.last_hit = Some((by, tick));
         }
     }
 
@@ -330,18 +350,15 @@ impl Sim {
             e.healed -= amount as f32;
             self.events.push(GameEvent::Healed { id, amount });
         }
-        let (poison, poisoner) = (e.poison.tick(), e.poison.by);
-        let (burn, burner) = (e.burn.tick(), e.burn.by);
+        let dots = [(e.poison.tick(), DamageKind::Poison), (e.burn.tick(), DamageKind::Fire)];
         let aura = blob.stats.aura;
         if aura > 0.0 && self.tick.is_multiple_of(AURA_INTERVAL) {
             let pos = self.blob_pos(id).unwrap_or_default();
             self.care(id, pos, AURA_RADIUS, aura * AURA_INTERVAL as f32 * DT, 0.0);
         }
         let up = Vec2 { x: 0.0, y: -1.0 };
-        for (due, by, kind) in
-            [(poison, poisoner, DamageKind::Poison), (burn, burner, DamageKind::Fire)]
-        {
-            if let Some(damage) = due {
+        for (due, kind) in dots {
+            if let Some((damage, by)) = due {
                 // Somebody who left does not get credit.
                 let by = by.filter(|by| self.blobs.contains_key(by));
                 self.damage_blob(id, damage, by, kind, up);
@@ -399,6 +416,7 @@ impl Sim {
                     owner: by,
                     spare: None,
                     afflictions: Afflictions::default(),
+                    stats: None,
                 },
             );
         }
@@ -441,6 +459,7 @@ impl Sim {
                     owner: Some(id),
                     spare: None,
                     afflictions: Afflictions::default(),
+                    stats: None,
                 },
             );
         }
@@ -495,6 +514,7 @@ impl Sim {
                     owner: by,
                     spare: None,
                     afflictions: Afflictions { burn: 6.0, ..Default::default() },
+                    stats: None,
                 },
             );
         }
@@ -510,6 +530,7 @@ impl Sim {
             owner: None,
             spare: None,
             afflictions: Afflictions::default(),
+            stats: None,
         };
         self.queue_explosion(0, explosion);
     }
@@ -532,7 +553,7 @@ impl Sim {
         }
     }
 
-    fn explode(&mut self, e: Explosion) {
+    pub(super) fn explode(&mut self, e: Explosion) {
         self.events.push(GameEvent::Explosion {
             pos: e.pos.into(),
             radius: e.radius.into(),
@@ -567,17 +588,29 @@ impl Sim {
             let push = away.normalize_or(Vec2 { x: 0.0, y: -1.0 }) * (e.force * strength);
             match tag {
                 Tag::Blob(id) if e.spare != Some(id) => {
-                    self.push(id, push * BASE_MASS);
-                    self.damage_blob(id, e.damage * strength, e.owner, DamageKind::Explosion, away);
-                    self.afflict(id, e.afflictions.scaled(strength), e.owner);
+                    self.push(id, push * BASE_MASS, e.owner);
+                    let mut afflictions = e.afflictions.scaled(strength);
+                    let mut damage = e.damage * strength;
+                    if let (Some(stats), Some(by)) = (&e.stats, e.owner) {
+                        if self.heals(stats, by, id) {
+                            continue;
+                        }
+                        let spite = self.spite(stats, by, id);
+                        damage *= spite;
+                        afflictions.poison *= spite;
+                    }
+                    self.damage_blob(id, damage, e.owner, DamageKind::Explosion, away);
+                    self.afflict(id, afflictions, e.owner);
                 }
                 Tag::Prop(id) => {
                     let body = &mut self.world.bodies[handle];
-                    let impulse = push * body.mass().min(BASE_MASS * 1.5);
+                    let (force, wreck) =
+                        e.stats.as_ref().map_or((1.0, 1.0), |s| (s.prop_force, s.wreck));
+                    let impulse = push * (body.mass().min(BASE_MASS * 1.5) * force);
                     body.apply_impulse(impulse.into(), true);
                     let spin = if at.x > e.pos.x { 1.0 } else { -1.0 };
                     body.apply_torque_impulse(spin * strength * 0.15 * body.mass(), true);
-                    self.hurt_prop(id, e.damage * strength, e.owner, CHAIN_TICKS);
+                    self.hurt_prop(id, e.damage * strength * wreck, e.owner, CHAIN_TICKS);
                 }
                 _ => {}
             }
