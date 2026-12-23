@@ -12,11 +12,21 @@
 #       means that an earlier attempt of this run got as far as making the release.
 #   scripts/release.sh image-tags <tag>
 #       Print what to call its container image, as of now: the version, and perhaps `latest`.
-#   scripts/release.sh publish [--dry-run] [--target <commit>] <tag> <file>...
-#       Attach the files to the tag's release, or create it if there is none. With a commit: create
-#       the tag as well, there, and have nothing to do with anybody else's release.
+#   scripts/release.sh publish [--dry-run] [--new] <tag> <commit> <file>...
+#       Attach the files to the tag's release, or create it if there is none. With --new: create the
+#       tag as well, and have nothing to do with anybody else's release. One of the files is
+#       SHA256SUMS.txt, for the others.
+#   scripts/release.sh release-id <tag>
+#       Print `release=`, by which `add` recognises it.
+#   scripts/release.sh add [--dry-run] <release> <tag> <commit> <first sums> <file>...
+#       Attach more files, some time later, and touch nothing else. Their checksums are added to the
+#       SHA256SUMS.txt that is there, or to the first ones, should it have got lost.
+#   scripts/release.sh wait-for <job> <minutes>
+#       Wait until that job of this run is over, but only for so long until it starts. Fail if it did.
 #   scripts/release.sh failed <event> <tag>
 #       Explain what to do about a release that got no downloads.
+#   scripts/release.sh failed-mac <publish?> <tag>
+#       The same if only those for the Mac are missing.
 #   scripts/release.sh check-public ghcr.io/<owner>/<image> <tag>
 #       Say what to click if not everybody can pull the image. Never fails.
 #   scripts/release.sh dockerhub <image> <digest> <tag>...
@@ -26,8 +36,8 @@
 #       Say which of the three are set, and whether signing in works. Changes nothing there.
 #   scripts/release.sh lilypad <address> [<client library>...]
 #       Fail unless this is the whole address of a Lilypad server, and the libraries have it inside.
-# The first five and check-public need GH_REPO=owner/name, the first four `gh`, and what makes the
-# tag also GITHUB_RUN_ID. Explanations go to the run's summary page, or to stderr.
+# All but those for Docker Hub need GH_REPO=owner/name, most of them `gh`, and what has to know its own
+# run also GITHUB_RUN_ID. Explanations go to the run's summary page, or to stderr.
 set -euo pipefail
 
 say() { printf '%s\n' "$@" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" >&2; }
@@ -39,7 +49,10 @@ refuse() { # <title> <explanation>...
   echo "::error title=$1::See the summary of the run" >&2
   exit 1
 }
-unanswered() { refuse "GitHub did not say $1" "Nothing was published. Try again: **Re-run jobs > Re-run failed jobs**."; }
+unanswered() {
+  refuse "GitHub did not say $1" \
+    "So this job has changed nothing. Try again: **Re-run jobs > Re-run failed jobs**."
+}
 
 # <draft?> <prerelease?> <immutable?> <author> <tag> <id> <run>, one release per line. The last is the
 # run of this workflow that made it, if it was started by hand; see `made_by`. Unlike
@@ -167,13 +180,78 @@ image-tags() {
   echo "$tags"
 }
 
-publish() {
-  local run=() dry="" commit="" tag all ids id release draft immutable author options file
-  if [[ "$1" == --dry-run ]]; then dry=1 run=(echo "would run:"); shift; fi
-  if [[ "$1" == --target ]]; then commit="$2"; shift 2; fi
-  tag="$1"; shift
+# Another run may have been started for the same tag, after it was deleted and made anew.
+still_here() { # <tag> <commit>
+  local refs at
+  refs="$(tags_like "$1")" || unanswered "which tags there are"
+  at="$(awk -F'\t' -v ref="refs/tags/$1" '$1 == ref {print $2}' <<< "$refs")"
+  if [[ -n "$at" && "$at" != "$2" ]]; then
+    # An annotated tag is an object of its own, which has the commit.
+    at="$(gh api "repos/$GH_REPO/commits/tags/$1" --jq .sha)" || unanswered "where the tag $1 is"
+  fi
+  if [[ "$at" != "$2" ]]; then
+    refuse "The tag $1 is not where it was" \
+      "It has been deleted or moved since this run started, so what was built here does not belong to" \
+      "it. Nothing was added."
+  fi
+}
 
-  if [[ -n "$commit" ]]; then
+refuse-immutable() { # <tag>
+  refuse "Cannot attach anything to $1" \
+    "[The release]($(page "$1")) is immutable, so GitHub does not take any more files for it. The files" \
+    "are at the bottom of this run's page, for signed-in users. For the next version, turn off" \
+    "*release immutability* in the repository settings."
+}
+
+# Replaces what is there of these names, and nothing else.
+attach() { # <dry?> <release> <tag> <first sums, or nothing> <file>...
+  local run=() release="$2" tag="$3" first="$4" file sums="" files=() work assets id
+  if [[ -n "$1" ]]; then run=(echo "would run:"); fi
+  for file in "${@:5}"; do
+    if [[ "${file##*/}" == SHA256SUMS.txt ]]; then sums="$file"; else files+=("$file"); fi
+  done
+  work="$(mktemp -d)"
+  : > "$work/old"
+  if [[ -n "$first" ]]; then cp "$first" "$work/old"; fi
+  if [[ -n "$release" ]]; then
+    assets="$(gh api --paginate "repos/$GH_REPO/releases/$release/assets?per_page=100" --jq \
+      '.[] | select(.state == "uploaded") | [.name, .id] | @tsv')" || unanswered "which files $tag has"
+    id="$(awk -F'\t' '$1 == "SHA256SUMS.txt" {print $2}' <<< "$assets")"
+    if [[ -n "$id" ]]; then
+      gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" \
+        > "$work/old" || unanswered "what is in SHA256SUMS.txt"
+      cp "$work/old" "$work/published"
+    fi
+  fi
+  awk 'NR == FNR {new[$2]; print; next} !($2 in new)' "$sums" "$work/old" |
+    LC_ALL=C sort -k 2 > "$work/SHA256SUMS.txt"
+  # First, so that no file is ever there without its line. GitHub cannot overwrite: `gh` deletes the
+  # old one right before it uploads the new one.
+  if ! cmp -s "$work/SHA256SUMS.txt" "$work/published"; then
+    "${run[@]}" gh release upload "$tag" "$work/SHA256SUMS.txt" --clobber
+  fi
+  "${run[@]}" gh release upload "$tag" "${files[@]}" --clobber
+  say "SHA256SUMS.txt:" "" '```' "$(cat "$work/SHA256SUMS.txt")" '```' ""
+  rm -r "$work"
+}
+
+report() { # <dry?> <tag> <file>...
+  local file
+  if [[ -n "$1" ]]; then
+    say "Trial: nothing was published. A release would now get these files:" ""
+  else
+    say "Attached to [$2]($(page "$2")):" ""
+  fi
+  for file in "${@:3}"; do say "- \`$(basename "$file")\`"; done
+}
+
+publish() {
+  local run=() dry="" new="" tag commit all ids id release draft immutable author options
+  if [[ "$1" == --dry-run ]]; then dry=1 run=(echo "would run:"); shift; fi
+  if [[ "$1" == --new ]]; then new=1; shift; fi
+  tag="$1" commit="$2"; shift 2
+
+  if [[ -n "$new" ]]; then
     # The workflow has just asked the same, and said whether a tag may be ours.
     vacant "$tag" "$commit" true
     all="$(releases)"
@@ -185,6 +263,7 @@ publish() {
     done
     options=(--target "$commit" --notes "$(made_by "$GITHUB_RUN_ID")")
   else
+    if [[ -z "$dry" ]]; then still_here "$tag" "$commit"; fi
     all="$(releases)"
     options=(--verify-tag)
   fi
@@ -200,29 +279,77 @@ publish() {
     # It stays a draft until all files are there.
     "${run[@]}" gh release create "$tag" "${options[@]}" "$@"
   else
-    IFS=$'\t' read -r draft _ immutable author _ <<< "$release"
-    if [[ "$immutable" == true ]]; then
-      say "## Cannot attach anything to [$tag]($(page "$tag"))" "" \
-        "The release is immutable. Turn off *release immutability* in the repository settings and" \
-        "publish a new version, or let the workflow create the release."
-      exit 1
-    fi
+    IFS=$'\t' read -r draft _ immutable author _ id _ <<< "$release"
+    if [[ "$immutable" == true ]]; then refuse-immutable "$tag"; fi
     # Title, notes and the prerelease mark stay as they are. Files from an earlier attempt go.
-    "${run[@]}" gh release upload "$tag" "$@" --clobber
+    attach "$dry" "$id" "$tag" "" "$@"
     if [[ "$draft" == true && "$author" == "github-actions[bot]" ]]; then
       # Left behind by an attempt of ours that was cut off while creating it.
       "${run[@]}" gh release edit "$tag" --draft=false
     elif [[ "$draft" == true ]]; then
-      say "The release for $tag is still a draft: publish it when you are ready."
+      say "The release for $tag is still a draft: publish it when you are ready." ""
     fi
   fi
+  report "$dry" "$tag" "$@"
+  say "" "The downloads for the Mac follow when they are ready."
+}
 
-  if [[ -n "$dry" ]]; then
-    say "Trial: nothing was published. A release would now have these files:" ""
-  else
-    say "Attached to [$tag]($(page "$tag")):" ""
+release-id() {
+  local release="" all
+  for _ in 1 2 3 4 5; do
+    all="$(releases)" || unanswered "which releases there are"
+    release="$(of_tag "$1" <<< "$all" | cut -f6)"
+    if [[ -n "$release" ]]; then break; fi
+    sleep "${PAUSE:-10}" # It was made a moment ago.
+  done
+  if [[ -z "$release" ]]; then refuse "There is no release $1" "Although there should be one by now."; fi
+  echo "release=$release"
+}
+
+add() {
+  local dry="" release tag commit first all found immutable
+  if [[ "$1" == --dry-run ]]; then dry=1; shift; fi
+  release="$1" tag="$2" commit="$3" first="$4"; shift 4
+  if [[ -z "$dry" ]]; then
+    all="$(releases)" || unanswered "which releases there are"
+    # Not by its notes or its author, as somebody may have edited it since.
+    IFS=$'\t' read -r _ _ immutable _ _ found _ <<< "$(of_tag "$tag" <<< "$all")"
+    if [[ -z "$release" || "${found:-}" != "$release" ]]; then
+      refuse "The release $tag of this run is gone" \
+        "It has been deleted, or replaced by another. Nothing was added."
+    fi
+    still_here "$tag" "$commit"
+    if [[ "$immutable" == true ]]; then refuse-immutable "$tag"; fi
   fi
-  for file in "$@"; do say "- \`$(basename "$file")\`"; done
+  attach "$dry" "$release" "$tag" "$first" "$@"
+  report "$dry" "$tag" "$@"
+}
+
+# `needs` would wait for a day if there is no machine for the job.
+wait-for() {
+  local name="$1" minutes="$2" began=$SECONDS jobs status result silent=0
+  while true; do
+    if jobs="$(gh api --paginate \
+      "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+      --jq '.jobs[] | [.name, .status, .conclusion // "-"] | @tsv')"; then
+      silent=0
+      IFS=$'\t' read -r _ status result <<< "$(awk -F'\t' -v name="$name" '$1 == name' <<< "$jobs")"
+      echo "$name: ${status:-not there yet} ${result:-}" >&2
+      if [[ "${status:-}" == completed ]]; then
+        if [[ "$result" == failure ]]; then
+          refuse "\"$name\" has failed" "Its log says why. So the downloads for the Mac are not published."
+        fi
+        return
+      elif [[ "${status:-}" != in_progress && $((SECONDS - began)) -ge $((minutes * 60)) ]]; then
+        say "GitHub has had no machine for \"$name\" in $minutes minutes, so it goes without."
+        return
+      fi
+    else
+      silent=$((silent + 1))
+      if [[ $silent -ge 10 ]]; then unanswered "how \"$name\" is doing"; fi
+    fi
+    sleep "${PAUSE:-30}"
+  done
 }
 
 failed() {
@@ -239,6 +366,20 @@ failed() {
       "top of this page; whatever succeeded is kept. If it needs a change to the code, delete the" \
       "release and its tag, and release again."
   fi
+}
+
+failed-mac() {
+  if [[ "$1" != true ]]; then
+    say "## The downloads for the Mac are missing" "" \
+      "This is a trial, so nothing is lost. A release would now be there for everything but the Mac."
+    return
+  fi
+  say "## [$2]($(page "$2")) has no downloads for the Mac yet" "" \
+    "Everything else is released, and stays as it is. A job for the Mac has failed, was cancelled, or" \
+    "GitHub had no machine for it." "" \
+    "Press **Re-run jobs > Re-run failed jobs** at the top of this page. That only repeats the Mac, and" \
+    "adds it to the release. Unless this page gives another reason: some do not go away by trying again." \
+    "If it needs a change to the code, release a new version."
 }
 
 # Without its key the address would still be one, just not of a server that players can reach.
@@ -432,7 +573,8 @@ dockerhub() {
 command="${1:?usage: see the top of release.sh}"
 shift
 case "$command" in
-  plan | vacant | image-tags | publish | failed | check-public | dockerhub | dockerhub-check | lilypad)
+  plan | vacant | image-tags | publish | release-id | add | wait-for | failed | failed-mac | \
+    check-public | dockerhub | dockerhub-check | lilypad)
     "$command" "$@"
     ;;
   *) echo "unknown command: $command" >&2; exit 2 ;;
