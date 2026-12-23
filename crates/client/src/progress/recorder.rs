@@ -2,7 +2,7 @@
 //! everybody on the couch at once.
 
 use super::goals::Goal;
-use super::{Book, Match, Record, Tally, Totals, mode_key};
+use super::{Book, Match, Record, Tally, Totals, map_key, mode_key};
 use crate::couch::SEATS;
 use std::collections::{BTreeMap, BTreeSet};
 use tumblefire_core::protocol::*;
@@ -66,6 +66,46 @@ struct Play {
     cornered: bool,
     bests: Vec<String>,
     goals: Vec<&'static Goal>,
+    /// Whose place in the room it is.
+    token: Option<RejoinToken>,
+    /// How far the match was when last heard of.
+    known: Known,
+}
+
+/// Things that only grow during a match.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    round: u16,
+    score: u8,
+    kills: u16,
+    deaths: u16,
+}
+
+impl Known {
+    fn new(round: u16, me: &RosterEntry) -> Self {
+        // One can move to a team that has fewer points.
+        let score = if me.team.is_none() { me.score } else { 0 };
+        Self { round, score, kills: me.kills, deaths: me.deaths }
+    }
+    /// Whether this can be the same match, some time later.
+    fn may_become(&self, now: &Self) -> bool {
+        self.round <= now.round
+            && self.score <= now.score
+            && self.kills <= now.kills
+            && self.deaths <= now.deaths
+    }
+}
+
+impl Play {
+    /// Another match.
+    fn start_over(&mut self) {
+        *self = Self { token: self.token, ..Self::default() };
+    }
+    /// Whether what has been played so far does not count: not just by how it ended, as the others
+    /// may have been replaced, and the rules changed.
+    fn easy(&self, points_to_win: u8) -> bool {
+        points_to_win < FAIR_POINTS || self.casual * 2 > self.sums.rounds
+    }
 }
 
 #[derive(Default)]
@@ -73,9 +113,48 @@ pub struct Recorder {
     plays: [Play; SEATS],
     /// Seconds in the current round; `None` between rounds.
     clock: Option<f64>,
+    /// Number of the round.
+    round: u16,
 }
 
 impl Recorder {
+    /// Somebody here has been let into a room, or back into it, or the server had to start over
+    /// with them. If they still have their place in the match they were in, it goes on for them.
+    /// `fresh`: everybody has lost track of what happened.
+    pub fn welcome(&mut self, slot: usize, w: &Welcome, fresh: bool) {
+        if fresh {
+            self.resync();
+            self.round = w.phase.round;
+        }
+        let play = &mut self.plays[slot];
+        let now = w.roster.iter().find(|r| r.id == w.you).map(|r| Known::new(w.phase.round, r));
+        let same = play.token == Some(w.rejoin) && now.is_some_and(|n| play.known.may_become(&n));
+        if !same {
+            *play = Play { token: Some(w.rejoin), ..Play::default() };
+        }
+        play.known = now.unwrap_or_default();
+    }
+
+    /// Somebody goes, of their own will, before the match is over. That does not count as a match,
+    /// but it is no way to keep a winning streak. Returns whether they had one.
+    pub fn give_up(
+        &mut self,
+        record: &mut Record,
+        slot: usize,
+        me: Option<&RosterEntry>,
+        points_to_win: u8,
+    ) -> bool {
+        let play = &mut self.plays[slot];
+        // Not everybody waits for the celebrations.
+        let won = me.is_some_and(|r| r.score >= points_to_win);
+        let lost = play.sums.rounds > 0 && !play.easy(points_to_win) && !won && record.streak > 0;
+        if lost {
+            record.streak = 0;
+        }
+        play.start_over();
+        lost
+    }
+
     /// Entered a room, or lost track of what happened in it.
     pub fn resync(&mut self) {
         self.clock = None;
@@ -105,10 +184,13 @@ impl Recorder {
         }
         for event in events {
             match event {
-                GameEvent::MatchReset => self.plays = Default::default(),
+                GameEvent::MatchReset => self.plays.iter_mut().for_each(Play::start_over),
                 GameEvent::PhaseChanged(info) => {
                     self.clock = (info.phase == Phase::Playing).then_some(0.0);
+                    self.round = info.round;
                     if info.phase == Phase::Playing {
+                        // Some may have missed the end of the last one.
+                        self.plays.iter_mut().for_each(|p| p.round = None);
                         for &(slot, id) in scene.locals {
                             let fights = scene.roster.get(&id).is_some_and(|r| !r.spectator);
                             self.plays[slot].round = fights.then(Round::default);
@@ -139,16 +221,30 @@ impl Recorder {
                 GameEvent::MatchEnded { standings, teams, cut_short: false } => {
                     for &(slot, id) in scene.locals {
                         let Some(me) = scene.roster.get(&id) else { continue };
-                        let mut place = standings.iter().position(|s| s.id == id);
-                        if !teams.is_empty() {
-                            place = teams.iter().position(|t| Some(t.team) == me.team);
-                        }
-                        if let Some(place) = place {
-                            let record = &mut book.seats[slot];
-                            let players = standings.len() as u8;
-                            self.match_over(record, scene, slot, me, (place, players), &mut news);
+                        let record = &mut book.seats[slot];
+                        let place = if me.spectator {
+                            // Either they won it before they went to watch, or they gave up.
+                            (me.score >= scene.points_to_win).then_some(0)
+                        } else if teams.is_empty() {
+                            standings.iter().position(|s| s.id == id)
+                        } else {
+                            teams.iter().position(|t| Some(t.team) == me.team)
+                        };
+                        let of = if teams.is_empty() { standings.len() } else { teams.len() };
+                        match place {
+                            Some(place) => {
+                                let place = (place, of as u8);
+                                self.match_over(record, scene, slot, me, place, &mut news);
+                            }
+                            None => {
+                                self.give_up(record, slot, Some(me), scene.points_to_win);
+                            }
                         }
                     }
+                }
+                // Whoever goes now does not give up anything.
+                GameEvent::MatchEnded { .. } => {
+                    self.plays.iter_mut().for_each(Play::start_over);
                 }
                 event => self.deed(book, scene, event),
             }
@@ -168,6 +264,11 @@ impl Recorder {
                     self.plays[slot].goals.push(goal);
                     news.push((slot, News::Unlocked(goal)));
                 }
+            }
+        }
+        for &(slot, id) in scene.locals {
+            if let Some(me) = scene.roster.get(&id) {
+                self.plays[slot].known = Known::new(self.round, me);
             }
         }
         // By now it is known what the match has unlocked.
@@ -314,9 +415,7 @@ impl Recorder {
         if play.sums.rounds == 0 {
             return; // Has not taken part.
         }
-        // Not just by how it ended: the others may have been replaced, and the rules changed.
-        let short = scene.points_to_win < FAIR_POINTS;
-        let (won, easy) = (place == 0, short || play.casual * 2 > play.sums.rounds);
+        let (won, easy) = (place == 0, play.easy(scene.points_to_win));
         let outcome = Totals { matches: 1, wins: won as u32, ..Default::default() };
         play.sums.add(&outcome);
         let mut broken = vec![];
@@ -361,7 +460,7 @@ impl Recorder {
         let entry = Match {
             when: scene.now,
             mode: mode_key(scene.mode),
-            map: scene.map.into(),
+            map: map_key(scene.map),
             place: place as u8 + 1,
             players,
             kills: play.sums.kills.min(u16::MAX as u32) as u16,
@@ -629,6 +728,187 @@ mod tests {
         t.rec.resync();
         t.play(1, &[phase(Phase::RoundEnd), round_end(1, &[]), match_end(&[1, 3])], 1.0);
         assert_eq!(t.book.seats[0].ranked, Totals::default());
+    }
+
+    /// The connection fails when somebody needs only one more point, and is back right away.
+    #[test]
+    fn a_real_room_lets_the_match_go_on() {
+        let config = RoomConfig { bot_fill: 3, seed: 5, ..Default::default() };
+        let mut room = Room::new(config);
+        let look = PlayerLook::default();
+        let me = room.join("Me", look).unwrap();
+        let (mut rec, mut book) = <(Recorder, Book)>::default();
+        let mut token = None;
+        let mut view = crate::view::View::new(room.welcome_for(me));
+        let (mut rounds, mut ticks) = (0, 0);
+        loop {
+            ticks += 1;
+            assert!(ticks < 60 * 60 * 30, "the match does not end");
+            room.tick();
+            for msg in room.drain_outbox(me) {
+                match msg {
+                    ServerMsg::Welcome(w) => {
+                        rec.welcome(0, &w, true);
+                        assert!(token.is_none_or(|t| t == w.rejoin));
+                        token = Some(w.rejoin);
+                        view = crate::view::View::new(*w);
+                    }
+                    ServerMsg::Events(batch) => view.push_events(batch),
+                    _ => {}
+                }
+            }
+            view.push_snapshot(room.snapshot_for(me));
+            let events = view.advance(1.0 / 60.0, None);
+            let points_to_win = view.room.points_to_win;
+            let scene = Scene {
+                locals: &[(0, me)],
+                roster: &view.roster,
+                states: &[],
+                map: "x",
+                mode: Mode::LastStanding,
+                points_to_win,
+                fair: true,
+                online: true,
+                now: 0,
+            };
+            rec.observe(&mut book, &scene, &events, &[], 1.0 / 60.0);
+            rounds += events.iter().any(|e| matches!(e, GameEvent::RoundEnded { .. })) as u32;
+            if events.iter().any(|e| matches!(e, GameEvent::MatchEnded { .. })) {
+                break;
+            }
+            let close = view.roster.values().any(|r| r.score + 1 == points_to_win);
+            let fighting = room.welcome_for(me).phase.phase == Phase::Playing;
+            if close && fighting && rec.clock.is_some() && room.knows(token.unwrap()) {
+                if room.haunted() || rec.plays[0].round.is_none() {
+                    continue; // has been done
+                }
+                room.leave(me);
+                assert_eq!(room.join_as("Me", look, token), Ok(me));
+            }
+        }
+        let a = &book.seats[0];
+        assert_eq!((a.ranked.matches, a.recent.len(), a.feat("online")), (1, 1, 1));
+        assert!(a.ranked.rounds >= 1 && a.ranked.rounds < rounds, "it was not a reconnect");
+    }
+
+    fn team_end(order: &[PlayerId], teams: &[u8]) -> GameEvent {
+        let GameEvent::MatchEnded { standings, .. } = match_end(order) else { unreachable!() };
+        let team = |&team: &u8| TeamStanding { team, score: 0, kills: 0, damage: 0 };
+        let teams = teams.iter().map(team).collect();
+        GameEvent::MatchEnded { standings, teams, cut_short: false }
+    }
+
+    impl Table {
+        /// Seat 0 enters a room.
+        fn enter(&mut self, token: u128, round: u16) {
+            let mut room = Room::new(RoomConfig::default());
+            let id = room.join("P1", PlayerLook::default()).unwrap();
+            let mut w = room.welcome_for(id);
+            (w.you, w.rejoin, w.phase.round) = (1, RejoinToken(token), round);
+            w.roster = self.roster.values().cloned().collect();
+            self.rec.welcome(0, &w, true);
+        }
+        fn round(&mut self, n: u16, winner: PlayerId) {
+            let info = PhaseInfo { phase: Phase::Playing, round: n, ticks_left: None };
+            self.play(1, &[GameEvent::PhaseChanged(info), shot(1, 1), died(3, Some(1))], 1.0);
+            let me = self.roster.get_mut(&1).unwrap();
+            me.kills += 1;
+            me.score += (winner == 1) as u8;
+            let info = PhaseInfo { phase: Phase::RoundEnd, ..info };
+            self.play(1, &[GameEvent::PhaseChanged(info), round_end(winner, &[])], 0.0);
+        }
+    }
+
+    /// Two each, and the connection fails in the last round, which goes on without us.
+    #[test]
+    fn a_match_goes_on_after_a_reconnect() {
+        for (token, round, counts) in [(7, 5, true), (8, 5, false), (7, 2, false)] {
+            let mut t = Table::new(BotLevel::Medium);
+            t.enter(7, 0);
+            for (n, winner) in [(1, 1), (2, 3), (3, 1), (4, 3)] {
+                t.round(n, winner);
+            }
+            let info = PhaseInfo { phase: Phase::Playing, round: 5, ticks_left: None };
+            t.play(1, &[GameEvent::PhaseChanged(info), shot(1, 9)], 1.0);
+            // Somebody else's token, or an earlier round: this is another match.
+            t.enter(token, round);
+            t.play(1, &[phase(Phase::RoundEnd), round_end(1, &[]), match_end(&[1, 3])], 1.0);
+            let a = &t.book.seats[0];
+            assert_eq!((a.ranked.matches, a.streak), (counts as u32, counts as u32));
+            assert_eq!((a.ranked.rounds, a.ranked.kills), (4, 4), "without the last one");
+            assert_eq!(a.recent.first().map(|m| m.kills), counts.then_some(4));
+        }
+        // The next match may have come to the same round, but not with fewer knock-outs.
+        let mut t = Table::new(BotLevel::Medium);
+        t.enter(7, 0);
+        t.round(1, 3);
+        t.roster.get_mut(&1).unwrap().kills = 0;
+        t.enter(7, 1);
+        t.play(1, &[match_end(&[3, 1])], 0.0);
+        assert!(t.book.seats[0].recent.is_empty());
+    }
+
+    #[test]
+    fn teams_are_ranked_among_teams() {
+        let mut t = Table::new(BotLevel::Medium);
+        for (id, team) in [(1, 0), (2, 1), (3, 1)] {
+            t.roster.get_mut(&id).unwrap().team = Some(team);
+        }
+        t.round(1, 3);
+        t.play(1, &[team_end(&[2, 3, 1], &[1, 0])], 0.0);
+        let m = &t.book.seats[0].recent[0];
+        assert_eq!((m.place, m.players), (2, 2));
+    }
+
+    /// In a row means without running away in between.
+    #[test]
+    fn giving_up_ends_a_streak() {
+        let points = 3;
+        for (rounds, level, score, streak) in [
+            (2, BotLevel::Medium, 1, 0),
+            // Has not taken part, or it would not have counted.
+            (0, BotLevel::Medium, 0, 4),
+            (2, BotLevel::Beginner, 1, 4),
+            // Has just won.
+            (3, BotLevel::Medium, 3, 4),
+        ] {
+            for watch in [false, true] {
+                let mut t = Table::new(level);
+                t.roster.remove(&2);
+                t.book.seats[0].streak = 4;
+                for n in 0..rounds {
+                    t.round(n + 1, if (n as u8) < score { 1 } else { 3 });
+                }
+                let me = t.roster.get_mut(&1).unwrap();
+                assert_eq!(me.score, score);
+                if !watch {
+                    let me = me.clone();
+                    t.rec.give_up(&mut t.book.seats[0], 0, Some(&me), points);
+                    assert_eq!(t.book.seats[0].streak, streak, "{rounds} {level:?}");
+                    // Only once.
+                    t.book.seats[0].streak = 9;
+                    t.rec.give_up(&mut t.book.seats[0], 0, Some(&me), points);
+                    assert_eq!(t.book.seats[0].streak, 9);
+                    continue;
+                }
+                // Watching how it ends is no better, unless it has been won already.
+                me.spectator = true;
+                t.play(1, &[match_end(&[3])], 0.0);
+                let a = &t.book.seats[0];
+                let won = score == points;
+                assert_eq!(a.streak, streak + won as u32, "{rounds} {level:?}");
+                assert_eq!(a.recent.len(), won as usize);
+            }
+        }
+        // The host has changed the rules: nobody has lost, so there is nothing to run away from.
+        let mut t = Table::new(BotLevel::Medium);
+        t.book.seats[0].streak = 4;
+        t.round(1, 3);
+        let GameEvent::MatchEnded { standings, teams, .. } = match_end(&[1, 3]) else { return };
+        t.play(1, &[GameEvent::MatchEnded { standings, teams, cut_short: true }], 0.0);
+        let me = t.roster[&1].clone();
+        assert!(!t.rec.give_up(&mut t.book.seats[0], 0, Some(&me), points));
+        assert_eq!(t.book.seats[0].streak, 4);
     }
 
     /// The numbers agree with what a real room says about a whole match.

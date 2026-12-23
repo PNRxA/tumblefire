@@ -3,7 +3,7 @@
 
 use crate::controls::Controls;
 use crate::couch::SEATS;
-use std::io::{self, ErrorKind};
+use crate::files::Kept;
 use tumblefire_core::protocol::{MAX_NAME_CHARS, PLAYER_COLORS, PlayerLook};
 
 /// A name for people who have not chosen one yet, e.g. "Zesty Noodle".
@@ -242,22 +242,48 @@ fn suffix(slot: usize) -> String {
     if slot == 0 { String::new() } else { (slot + 1).to_string() }
 }
 
-/// From this file, and whether something should be saved. Damaged parts of it are left out. If it
-/// is there but cannot be read at all, it stays as it is.
-pub fn read(path: &str, random: u64) -> (Settings, bool) {
-    match std::fs::read(path) {
-        Ok(bytes) => Settings::load(Some(&String::from_utf8_lossy(&bytes)), random),
+/// From this file. Also returns whether something should be saved, and what people should know.
+/// Damaged parts are left out, after making a copy. If the file is there but cannot be read (or
+/// copied) at all, it stays as it is, whatever is changed.
+pub fn read(file: &mut Kept, random: u64) -> (Settings, bool, Option<String>) {
+    let bytes = match file.read() {
+        Ok(Some(bytes)) => bytes,
         // Not having any yet is normal.
-        Err(e) if e.kind() == ErrorKind::NotFound => Settings::load(None, random),
-        Err(_) => (Settings::load(None, random).0, false),
+        Ok(None) => {
+            let (s, new) = Settings::load(None, random);
+            return (s, new, None);
+        }
+        Err(e) => {
+            let name = file.name();
+            let mut s = Settings::load(None, random).0;
+            // Whoever has such a file has been here before.
+            s.welcomed = true;
+            let note = format!("Cannot read {name}, so nothing is saved there today: {e}");
+            return (s, false, Some(note));
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let (mut s, new) = Settings::load(Some(&text), random);
+    let odd = |l: &str| !l.is_empty() && !l.starts_with(['[', ';', '#']) && !l.contains('=');
+    let damaged = std::str::from_utf8(&bytes).is_err()
+        || text.contains('\0')
+        || text.lines().any(|l| odd(l.trim()));
+    if !damaged {
+        return (s, new, None);
     }
-}
-
-/// All or nothing: a crash does not leave half a file.
-pub fn write(path: &str, text: &str) -> io::Result<()> {
-    let new = format!("{path}.new");
-    std::fs::write(&new, text)?;
-    std::fs::rename(new, path)
+    s.welcomed = true;
+    let note = match file.set_aside("broken") {
+        Ok(copy) => {
+            let copy = copy.unwrap_or_default();
+            format!("Your settings were damaged: the old file is {copy}")
+        }
+        Err(e) => {
+            let name = file.name();
+            format!("{name} is damaged and cannot be copied, so nothing is saved today: {e}")
+        }
+    };
+    // Or there would be another copy of it every time.
+    (s, !file.closed(), Some(note))
 }
 
 fn escape(s: &str) -> String {
@@ -292,6 +318,7 @@ pub fn normalize_code(input: &str) -> String {
 mod tests {
     use super::*;
     use crate::controls::{Deed, Kind, Source};
+    use crate::files::tests::Folder;
 
     #[test]
     fn round_trips() {
@@ -348,21 +375,41 @@ mod tests {
 
     #[test]
     fn files_survive_damage() {
-        let dir = std::env::temp_dir().join(format!("tumblefire-settings-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.cfg");
-        let path = path.to_str().unwrap();
-        assert!(read(path, 1).1, "a first run");
+        let dir = Folder::new("settings");
+        let mut file = Kept::at(dir.file("settings.cfg"));
+        let (_, new, problem) = read(&mut file, 1);
+        assert!(new && problem.is_none(), "a first run");
         // Saved by an editor in another encoding.
         let bytes = b"name=\"Jos\xe9\"\nmusic=0.25\n".to_vec();
-        std::fs::write(path, bytes).unwrap();
-        let (s, _) = read(path, 1);
+        std::fs::write(file.path(), &bytes).unwrap();
+        let (s, new, problem) = read(&mut file, 1);
         assert_eq!((s.music, &s.profiles[0].name[..3]), (0.25, "Jos"));
-        write(path, &s.to_text()).unwrap();
-        assert_eq!(read(path, 2), (s, false));
-        // There, but not readable: a directory.
-        assert!(!read(dir.to_str().unwrap(), 1).1);
-        std::fs::remove_dir_all(dir).unwrap();
+        assert!(new && problem.unwrap().contains("settings.cfg.broken1"));
+        assert_eq!(std::fs::read(dir.file("settings.cfg.broken1")).unwrap(), bytes);
+        file.write(&s.to_text()).unwrap();
+        assert_eq!(read(&mut file, 2), (s, false, None));
+        assert_eq!(dir.names(), ["settings.cfg", "settings.cfg.broken1"]);
+        // Nothing but zeros, as after a crash of the machine.
+        std::fs::write(file.path(), [0; 40]).unwrap();
+        assert!(read(&mut file, 1).2.is_some() && !file.closed());
+        assert_eq!(std::fs::read(dir.file("settings.cfg.broken2")).unwrap(), [0; 40]);
+        // People may write notes into it.
+        std::fs::write(file.path(), "; mine\n[audio]\n\nname=\"Ada\"\n").unwrap();
+        assert_eq!(read(&mut file, 1).2, None);
+    }
+
+    /// A virus scanner had its hand on it, say.
+    #[test]
+    fn what_could_not_be_read_is_not_replaced() {
+        let dir = Folder::new("settings-locked");
+        let mut file = Kept::at(dir.block("settings.cfg"));
+        let (s, new, problem) = read(&mut file, 1);
+        assert!(!new && problem.unwrap().contains("settings.cfg"));
+        assert!(s.welcomed, "nobody new, so nothing to ask and to save");
+        dir.unblock("settings.cfg", "name=\"Ada\"\n");
+        assert!(file.write(&s.to_text()).is_err());
+        let (s, ..) = read(&mut Kept::at(file.path()), 1);
+        assert_eq!(s.profiles[0].name, "Ada");
     }
 
     #[test]

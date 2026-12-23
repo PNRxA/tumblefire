@@ -14,6 +14,7 @@ use crate::controls::{Deed, Kind, Source, pad};
 use crate::couch::{self, Change, Couch, Device, Outcome, Place, Status};
 use crate::cues::Cues;
 use crate::editor::{self, Order, Workshop};
+use crate::files::Kept;
 use crate::input::{self, Cursor, Heard, InputReader, Pressed, Touched};
 use crate::net::{Backend, Demo, Laggy, LocalRoom, Remote, RoomLister, Scenario};
 use crate::session::{News, Session};
@@ -84,8 +85,10 @@ pub struct GameRoot {
     career: Career,
     /// The lesson is being offered.
     inviting: bool,
-    /// Seconds until changed settings are written.
+    /// Seconds until changed settings are written, to where, and what is wrong with that.
     save_in: Option<f64>,
+    settings_file: Option<Kept>,
+    trouble: Option<String>,
     /// `--screen`, until it has been opened.
     screen: Option<Page>,
     /// Window settings in effect, to only touch what changed.
@@ -128,6 +131,8 @@ impl INode2D for GameRoot {
             career: Career::default(),
             inviting: false,
             save_in: None,
+            settings_file: None,
+            trouble: None,
             screen: None,
             window: (false, true),
             elapsed: 0.0,
@@ -146,9 +151,7 @@ impl INode2D for GameRoot {
             godot_warn!("{e}");
         }
         input::set_up();
-        let (settings, new) = if args.automated() { Default::default() } else { load_settings() };
-        // Names that were made up are there to stay.
-        self.save_in = new.then_some(0.0);
+        let settings = if args.automated() { Settings::default() } else { self.load_settings() };
         let mut me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
@@ -160,9 +163,9 @@ impl INode2D for GameRoot {
             let ctx = self.ui().ctx.clone();
             window.signals().close_requested().connect(move || ctx.act(Action::Quit));
         }
-        let (career, book, problem) = Career::open(&args, user_path(STATS_FILE));
-        if let Some(problem) = problem {
-            godot_warn!("stats: {problem}");
+        let (career, book) = Career::open(&args, user_path(STATS_FILE));
+        for problem in self.trouble.as_deref().into_iter().chain(career.trouble()) {
+            godot_warn!("{problem}");
         }
         self.career = career;
         {
@@ -344,6 +347,8 @@ impl INode2D for GameRoot {
     }
 
     fn exit_tree(&mut self) {
+        // Closing the window is one way to leave a match.
+        self.walk_out(None);
         // Says goodbye to the server.
         if let Some(mut session) = self.session.take() {
             session.shut_down();
@@ -352,7 +357,7 @@ impl INode2D for GameRoot {
             self.save_settings();
         }
         if let Some(ui) = &self.ui {
-            self.career.save_now(&ui.ctx.shared.borrow().extra.book);
+            self.career.save_now(&ui.ctx.shared.borrow());
         }
         // Lets go of Godot objects while there still is a Godot.
         self.input.reset_cursor();
@@ -546,6 +551,8 @@ impl GameRoot {
     }
 
     fn start(&mut self, target: Target) {
+        // From another game, perhaps.
+        self.walk_out(None);
         self.plans.heading_for(&target);
         self.flow.start(target.clone());
         self.connect(target);
@@ -554,9 +561,6 @@ impl GameRoot {
     /// Opens a connection for the first player; the others follow as soon as it is clear where to.
     /// What comes of it arrives through `poll`.
     fn connect(&mut self, target: Target) {
-        // Whoever only watched wants to do so again.
-        let watched = self.ui().ctx.shared.borrow().hud.as_ref().map(HudState::watching);
-        self.plans.spectate = watched.unwrap_or(self.plans.spectate);
         self.close_session();
         let description = match &target {
             Target::Server { url, room } => match room {
@@ -567,16 +571,9 @@ impl GameRoot {
             _ => String::new(),
         };
         let seed = godot::classes::Time::singleton().get_ticks_usec();
-        let config = self.career.prepare(&target, seed);
-        let mut config = config.unwrap_or(RoomConfig { seed, ..Default::default() });
-        if let Target::Map { map, bots, level, .. } = &target {
-            config.maps = vec![(**map).clone()];
-            // That counts everybody.
-            config.bot_fill = if *bots == 0 { 0 } else { bots + self.couch.seats().count() as u8 };
-            config.bot_level = *level;
-        } else if let Some((settings, bots)) = self.rules.clone() {
-            (config.settings, config.bots) = (Some(Box::new(settings)), bots);
-        }
+        let special = self.career.prepare(&target, seed);
+        let here = self.couch.count() as u8;
+        let config = target.room(special, self.rules.as_ref(), here, seed);
         self.room = Some(LocalRoom::new(config));
         let first = self.couch.first();
         let net = self.backend(first, &target).expect("the room is empty");
@@ -604,7 +601,7 @@ impl GameRoot {
                 look,
                 room,
                 rejoin: self.flow.rejoin(slot),
-                spectate: self.plans.spectate,
+                spectate: self.plans.watches(slot),
             }
         };
         Some(match target {
@@ -624,6 +621,23 @@ impl GameRoot {
                 }
             }
         })
+    }
+
+    /// Somebody leaves the game they are in, or all of them do, because they want to.
+    fn walk_out(&mut self, slot: Option<usize>) {
+        self.keep_muted();
+        if let Some(ui) = &self.ui {
+            self.career.walk_out(&mut ui.ctx.shared.borrow_mut(), slot);
+        }
+    }
+
+    /// Call while we still are in the room.
+    fn keep_muted(&mut self) {
+        if let Some(ui) = &self.ui
+            && let Some(hud) = &ui.ctx.shared.borrow().hud
+        {
+            self.flow.keep_muted(hud.social.muted.clone());
+        }
     }
 
     fn close_session(&mut self) {
@@ -646,6 +660,7 @@ impl GameRoot {
 
     /// Everybody's connection is gone.
     fn disconnected(&mut self, reason: &str) {
+        self.keep_muted();
         if let Some((_, (code, message))) = self.errors.pop_last() {
             self.flow.error(code, &message);
         }
@@ -688,14 +703,16 @@ impl GameRoot {
                     self.flow.joined(slot, &welcome.room.code, welcome.rejoin);
                     self.couch.set_status(slot, Status::In);
                     self.errors.remove(&slot);
+                    self.career.welcome(slot, &welcome, fresh);
                     if fresh {
-                        self.career.welcome(&welcome);
                         let shared = self.ui().ctx.shared.clone();
                         let hud = &mut shared.borrow_mut().hud;
                         match hud {
                             Some(hud) => hud.resync(&welcome),
                             None => {
-                                *hud = Some(HudState::new(slot, &welcome));
+                                let mut new = HudState::new(slot, &welcome);
+                                new.mute(self.flow.muted());
+                                *hud = Some(new);
                                 self.ui().reset(None);
                             }
                         }
@@ -710,7 +727,7 @@ impl GameRoot {
                     }
                     self.found(slot);
                     // Offline there is nobody to say it to beforehand.
-                    if self.plans.spectate && self.flow.offline() {
+                    if self.plans.watches(slot) && self.flow.offline() {
                         self.tell(Some(slot), ClientMsg::SetSpectating(true));
                     }
                 }
@@ -719,7 +736,7 @@ impl GameRoot {
                         hud.observe(&snapshot);
                     }
                 }
-                News::Refused(message) => self.refused(&message),
+                News::Refused(message) => self.refused(Some(slot), &message),
                 News::Error(code, message) => {
                     godot_print!("server error for P{}: {code:?}: {message}", slot + 1);
                     self.errors.insert(slot, (code, message));
@@ -746,13 +763,14 @@ impl GameRoot {
         }
         let mut heard = vec![];
         let sounds = {
-            let mut shared = self.ui().ctx.shared.borrow_mut();
+            let ui = self.ui.as_ref().expect("created in ready");
+            let mut shared = ui.ctx.shared.borrow_mut();
             let Some(hud) = &mut shared.hud else { return };
             hud.update(dt);
             for event in &events {
                 hud.apply(event);
                 if let &GameEvent::Chat { id, preset } = event
-                    && !hud.social.muted.contains(&id)
+                    && !hud.social.is_muted(id)
                 {
                     heard.extend(CHAT_PRESETS.get(preset as usize).map(|line| (id, *line)));
                 }
@@ -761,6 +779,9 @@ impl GameRoot {
                 hud.apply_private(*slot, event);
             }
             hud.set_states(states.into_iter());
+            for (slot, watches) in hud.intentions() {
+                self.plans.saw(slot, watches);
+            }
             std::mem::take(&mut hud.sounds)
         };
         let feats = {
@@ -893,6 +914,9 @@ impl GameRoot {
     /// Devices, and connections for whoever has none yet.
     fn update_couch(&mut self, dt: f64) {
         let input = &self.input;
+        // Those who go because of that did not mean to.
+        let lost: Vec<_> =
+            self.couch.seats().filter(|(_, s)| s.lost.is_some()).map(|s| s.0).collect();
         for change in self.couch.update(dt, |n| input.connected(n)) {
             match change {
                 Change::Lost(slot) => {
@@ -903,7 +927,7 @@ impl GameRoot {
                     }
                 }
                 Change::Found(_) => self.audio().play_ui("player_join"),
-                Change::Left(slot) => self.gone(slot),
+                Change::Left(slot) => self.gone(slot, !lost.contains(&slot)),
             }
         }
         let mut shared = self.ui.as_ref().expect("created in ready").ctx.shared.borrow_mut();
@@ -932,10 +956,14 @@ impl GameRoot {
         }
     }
 
-    /// Somebody has got up from the couch.
-    fn gone(&mut self, slot: usize) {
+    /// Somebody has got up from the couch, because they wanted to or not.
+    fn gone(&mut self, slot: usize, wanted: bool) {
         godot_print!("P{} has left the couch", slot + 1);
         self.errors.remove(&slot);
+        self.plans.left(slot);
+        if wanted {
+            self.walk_out(Some(slot));
+        }
         if self.flow.stage() != Stage::Playing {
             self.audio().play_ui("player_leave");
             // The one everybody was waiting for.
@@ -1035,18 +1063,12 @@ impl GameRoot {
                 let shared = self.ui().ctx.shared.clone();
                 let mut s = shared.borrow_mut();
                 let who = s.selected;
-                s.extra.book.seats[who].reset();
-                s.extra.notice = "Done. A fresh start!".into();
-                self.career.soon();
+                s.extra.notice = self.career.reset(&mut s.extra.book.seats[who]);
             }
             Action::ExportStats => {
                 let shared = self.ui().ctx.shared.clone();
                 let mut s = shared.borrow_mut();
-                let path = copy_path();
-                s.extra.notice = match s.extra.book.save(&path) {
-                    Ok(()) => format!("Saved as {path}"),
-                    Err(e) => format!("Cannot write {path}: {e}"),
-                };
+                s.extra.notice = self.career.export(&s.extra.book, &copy_path());
             }
             Action::ImportStats => {
                 let shared = self.ui().ctx.shared.clone();
@@ -1069,7 +1091,8 @@ impl GameRoot {
             Action::Send(slot, msg) => self.tell(slot, msg),
             Action::Mute(id) => {
                 if let Some(hud) = &mut self.ui().ctx.shared.borrow_mut().hud {
-                    hud.social.toggle_mute(id);
+                    let who = hud.who(id);
+                    hud.social.toggle_mute(who);
                 }
             }
             Action::Open(page) => self.ui().open(page),
@@ -1082,6 +1105,7 @@ impl GameRoot {
                 }
             }
             Action::Leave => {
+                self.walk_out(None);
                 self.close_session();
                 self.flow.leave();
                 self.ui().reset(Some(Page::Menu));
@@ -1112,7 +1136,7 @@ impl GameRoot {
             }
             Action::DropOut(slot) => {
                 if self.couch.leave(slot) {
-                    self.gone(slot);
+                    self.gone(slot, true);
                 }
             }
             Action::Rebind(kind, deed, place) => {
@@ -1171,11 +1195,14 @@ impl GameRoot {
         self.asked = true;
     }
 
-    /// The room did not like something.
-    fn refused(&mut self, why: &str) {
+    /// The room did not like something that this seat has asked for.
+    fn refused(&mut self, slot: Option<usize>, why: &str) {
         let covered = self.ui().page() == Some(Page::Lobby);
         let mut s = self.ui().ctx.shared.borrow_mut();
         let s = &mut *s;
+        if let (Some(hud), Some(slot)) = (&mut s.hud, slot) {
+            hud.refused(slot);
+        }
         match (&mut s.form, &mut s.hud) {
             (Some(form), _) if covered => form.refused(why),
             (_, Some(hud)) => hud.toast(ToastKind::Info, None, sentence(why)),
@@ -1248,8 +1275,13 @@ impl GameRoot {
             if let Some(hud) = &mut shared.borrow_mut().hud {
                 hud.look_at(still.settings, still.roster);
             }
-            for (_, why) in still.refusals {
-                self.refused(&why);
+            for (id, why) in still.refusals {
+                let slot = {
+                    let s = shared.borrow();
+                    let locals = s.hud.iter().flat_map(|h| &h.locals);
+                    locals.filter(|l| l.id == id).map(|l| l.slot).next()
+                };
+                self.refused(slot, &why);
             }
         }
         self.asked = false;
@@ -1589,8 +1621,11 @@ impl GameRoot {
             (self.flow.stage(), self.flow.reconnecting, self.flow.reason.clone());
         let (dropped, remedy) = (self.flow.dropped, self.flow.remedy.clone());
         let server = self.server();
+        let trouble = self.trouble.as_deref().into_iter().chain(self.career.trouble());
+        let trouble: Vec<String> = trouble.map(String::from).collect();
         {
             let mut s = self.ui().ctx.shared.borrow_mut();
+            s.trouble = trouble;
             s.stage = stage;
             s.reconnecting = reconnecting;
             if stage != Stage::Menu {
@@ -1724,13 +1759,22 @@ impl GameRoot {
 
     fn save_settings(&mut self) {
         self.save_in = None;
-        if self.args.automated() {
-            return;
-        }
         let text = self.ui().ctx.shared.borrow().settings.to_text();
-        if let Err(e) = settings::write(&settings_path(), &text) {
+        // Closed: that has been said. None: this run is scripted.
+        let Some(file) = self.settings_file.as_ref().filter(|f| !f.closed()) else { return };
+        if let Err(e) = file.write(&text) {
             godot_warn!("cannot save settings: {e}");
         }
+    }
+
+    fn load_settings(&mut self) -> Settings {
+        let mut file = Kept::at(user_path(SETTINGS_FILE));
+        let random = RandomState::new().hash_one(0);
+        let (settings, new, trouble) = settings::read(&mut file, random);
+        // Names that were made up are there to stay.
+        self.save_in = new.then_some(0.0);
+        (self.settings_file, self.trouble) = (Some(file), trouble);
+        settings
     }
 
     // ------------------------------------------------------------ automation
@@ -1792,9 +1836,6 @@ fn maps_dir(args: &Args) -> std::path::PathBuf {
     }
 }
 
-fn settings_path() -> String {
-    user_path(SETTINGS_FILE)
-}
 /// Where copies of the stats go: somewhere people find them.
 fn copy_path() -> String {
     use godot::classes::os::SystemDir;
@@ -1803,10 +1844,4 @@ fn copy_path() -> String {
         return user_path("user://tumblefire-stats.cfg");
     }
     format!("{folder}/tumblefire-stats.cfg")
-}
-
-/// Also returns whether they should be saved.
-fn load_settings() -> (Settings, bool) {
-    let random = RandomState::new().hash_one(0);
-    settings::read(&settings_path(), random)
 }

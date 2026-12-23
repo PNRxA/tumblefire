@@ -222,6 +222,8 @@ pub struct Shared {
     pub browser: Browser,
     /// Whose chat menu the mouse is on.
     pub on_menu: Option<usize>,
+    /// What is wrong with the files of the player, for the menu.
+    pub trouble: Vec<String>,
 }
 
 /// A copy of what is worth knowing about a [`crate::couch::Seat`].
@@ -235,6 +237,37 @@ pub struct SeatView {
 }
 
 impl Shared {
+    /// Before anything has happened.
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            hud: None,
+            stage: Stage::Menu,
+            target: String::new(),
+            reconnecting: false,
+            reason: String::new(),
+            dropped: false,
+            remedy: Remedy::Retry,
+            server: String::new(),
+            ping: None,
+            offline: true,
+            scoreboard: false,
+            reticles: vec![],
+            covered: false,
+            seats: vec![],
+            selected: 0,
+            owner: None,
+            free_pads: false,
+            capture: None,
+            extra: Extra::default(),
+            form: None,
+            looking: Default::default(),
+            library: vec![],
+            browser: Default::default(),
+            on_menu: None,
+            trouble: vec![],
+        }
+    }
     /// Which set of controls somebody uses.
     pub fn kind_of(&self, slot: usize) -> Kind {
         let seat = self.seats.iter().find(|s| s.slot == slot);
@@ -286,37 +319,10 @@ impl Ui {
     pub fn new(mut parent: Gd<Node>, settings: Settings) -> Self {
         let fonts = Fonts::load();
         let theme = theme::build(&fonts);
-        let shared = Shared {
-            settings,
-            hud: None,
-            stage: Stage::Menu,
-            target: String::new(),
-            reconnecting: false,
-            reason: String::new(),
-            dropped: false,
-            remedy: Remedy::Retry,
-            server: String::new(),
-            ping: None,
-            offline: true,
-            scoreboard: false,
-            reticles: vec![],
-            covered: false,
-            seats: vec![],
-            selected: 0,
-            owner: None,
-            free_pads: false,
-            capture: None,
-            extra: Extra::default(),
-            form: None,
-            looking: Default::default(),
-            library: vec![],
-            browser: Default::default(),
-            on_menu: None,
-        };
         let ctx = Ctx {
             fonts,
             theme: theme.clone(),
-            shared: Rc::new(RefCell::new(shared)),
+            shared: Rc::new(RefCell::new(Shared::new(settings))),
             actions: Rc::default(),
             animated: Rc::default(),
         };

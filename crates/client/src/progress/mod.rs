@@ -11,14 +11,16 @@ pub mod goals;
 pub mod recorder;
 
 use crate::couch::SEATS;
+use crate::files::Kept;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::io;
 use tumblefire_core::cards::CardId;
 
 /// Of the file. Newer ones are read as far as possible, but kept.
 pub const VERSION: u32 = 1;
 const RECENT: usize = 20;
+/// Bytes.
+const MAX_NAME: usize = 80;
 const HEAD: &str = "[tumblefire-profile]";
 const END: &str = "[end]";
 
@@ -117,10 +119,11 @@ pub struct Match {
     /// Seconds since 1970.
     pub when: u64,
     pub mode: String,
-    /// See [`tumblefire_core::maps::slug`]; the one of the last round.
+    /// The one of the last round, as [`map_key`] calls it.
     pub map: String,
     /// 1 = won.
     pub place: u8,
+    /// Or teams, if there were some.
     pub players: u8,
     pub kills: u16,
     /// Did not count; see [`recorder`].
@@ -166,6 +169,21 @@ pub struct Record {
     pub unlocked: BTreeSet<goals::Item>,
     /// Unlocked, but not looked at yet.
     pub fresh: BTreeSet<goals::Item>,
+}
+
+/// Whether something can be a name in the file.
+fn is_name(name: &str) -> bool {
+    let ok = |c: char| c.is_alphanumeric() || "-_".contains(c);
+    !name.is_empty() && name.len() <= MAX_NAME && name.chars().all(ok)
+}
+
+/// How a map is called in the file: by its [`tumblefire_core::maps::slug`] if possible, but people
+/// can give their maps names of which nothing is left then, or too much.
+pub fn map_key(slug: &str) -> String {
+    let mut key: String =
+        slug.chars().filter(|&c| c.is_alphanumeric() || "-_".contains(c)).collect();
+    key.truncate(key.floor_char_boundary(MAX_NAME));
+    if key.is_empty() { "-".into() } else { key }
 }
 
 /// How a mode is called in the file.
@@ -214,9 +232,12 @@ impl Record {
         }
         for m in &self.recent {
             let cards: Vec<_> = m.cards.iter().map(|c| c.0.to_string()).collect();
-            let (easy, cards) = (m.easy as u8, cards.join(","));
-            let numbers = format!("{} {} {} {} {easy}", m.when, m.place, m.players, m.kills);
-            line("match", format!("{numbers} {} {} {cards}", m.mode, m.map));
+            // Something has to be there, or the line would end in a space. Earlier versions can
+            // read this as well.
+            let cards = if cards.is_empty() { ",".into() } else { cards.join(",") };
+            let numbers =
+                format!("{} {} {} {} {}", m.when, m.place, m.players, m.kills, m.easy as u8);
+            line("match", format!("{numbers} {} {} {cards}", m.mode, map_key(&m.map)));
         }
         for item in &self.unlocked {
             let fresh = if self.fresh.contains(item) { " new" } else { "" };
@@ -232,10 +253,7 @@ impl Record {
             [played, won, ..] => Some(Tally { played, won }),
             _ => None,
         };
-        let sane = |name: &str| {
-            let ok = |c: char| c.is_alphanumeric() || "-_".contains(c);
-            (!name.is_empty() && name.len() <= 80 && name.chars().all(ok)).then(|| name.to_string())
-        };
+        let sane = |name: &str| is_name(name).then(|| name.to_string());
         match key.split_once('.') {
             None => match key {
                 "ranked" => self.ranked = Totals::parse(value)?,
@@ -256,10 +274,13 @@ impl Record {
                     };
                 }
                 "match" => {
-                    let parts: Vec<&str> = value.splitn(8, ' ').collect();
-                    let [when, place, players, kills, easy, mode, map, cards] = parts[..] else {
-                        return None;
-                    };
+                    // Earlier versions left nothing in the place of no cards, or of a map
+                    // without a usable name, and so nothing at the end of the line.
+                    let mut parts = value.splitn(8, ' ');
+                    let mut part = || parts.next();
+                    let (when, place, players) = (part()?, part()?, part()?);
+                    let (kills, easy, mode) = (part()?, part()?, part()?);
+                    let (map, cards) = (part().unwrap_or(""), part().unwrap_or(""));
                     let cards = cards.split(',').filter(|c| !c.is_empty());
                     let cards = cards.map(|c| c.parse().ok().map(CardId)).collect::<Option<_>>()?;
                     if self.recent.len() < RECENT {
@@ -270,7 +291,7 @@ impl Record {
                             kills: kills.parse().ok()?,
                             easy: easy == "1",
                             mode: sane(mode)?,
-                            map: sane(map)?,
+                            map: map_key(map),
                             cards,
                         });
                     }
@@ -364,13 +385,17 @@ impl Book {
         (book, condition)
     }
 
-    /// A file that is not in order is put aside before anything overwrites it. The second value
-    /// says so, for people.
-    pub fn load(path: &str) -> (Self, Option<String>) {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Default::default(),
-            Err(e) => return (Self::default(), Some(format!("Cannot read your statistics: {e}"))),
+    /// A file that is not in order is put aside before anything overwrites it; if that is not
+    /// possible, nothing will. The second value says so, for people.
+    pub fn load(file: &mut Kept) -> (Self, Option<String>) {
+        let bytes = match file.read() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Default::default(),
+            Err(e) => {
+                let name = file.name();
+                let note = format!("Cannot read {name}, so nothing is saved there today: {e}");
+                return (Self::default(), Some(note));
+            }
         };
         let (book, condition) = Self::parse(&String::from_utf8_lossy(&bytes));
         let what = match condition {
@@ -378,36 +403,32 @@ impl Book {
             Condition::Damaged => "broken",
             Condition::Newer => "newer",
         };
-        let note = match set_aside(path, what) {
+        let note = match file.set_aside(what) {
             Ok(copy) => {
-                let name = copy.file_name().map_or("?".into(), |n| n.to_string_lossy());
+                let copy = copy.unwrap_or_default();
                 match condition {
-                    Condition::Newer => format!("Statistics from a newer version: kept as {name}"),
-                    _ => format!("Your statistics were damaged: the old file is {name}"),
+                    Condition::Newer => format!("Statistics from a newer version: kept as {copy}"),
+                    _ => format!("Your statistics were damaged: the old file is {copy}"),
                 }
             }
-            Err(e) => format!("Your statistics are damaged, and there is no copy: {e}"),
+            Err(e) => {
+                let name = file.name();
+                format!("{name} is damaged and cannot be copied, so nothing is saved today: {e}")
+            }
         };
         (book, Some(note))
     }
 
     /// All or nothing.
-    pub fn save(&self, path: &str) -> io::Result<()> {
-        crate::settings::write(path, &self.to_text())
+    pub fn save(&self, file: &Kept) -> io::Result<()> {
+        file.write(&self.to_text())
     }
-}
-
-/// Copies a file to a name that is still free. Returns that.
-pub fn set_aside(path: &str, what: &str) -> io::Result<PathBuf> {
-    let free = (1..1000).map(|n| PathBuf::from(format!("{path}.{what}{n}"))).find(|p| !p.exists());
-    let copy = free.ok_or_else(|| io::Error::other("too many copies"))?;
-    std::fs::copy(Path::new(path), &copy)?;
-    Ok(copy)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::tests::Folder;
 
     #[test]
     fn files_survive_the_round_trip() {
@@ -449,24 +470,68 @@ mod tests {
 
     #[test]
     fn broken_files_are_kept() {
-        let dir = std::env::temp_dir().join(format!("tumblefire-profile-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("profile.cfg");
-        let path = path.to_str().unwrap();
-        assert_eq!(Book::load(path), (Book::default(), None), "a first run");
+        let dir = Folder::new("profile");
+        let path = &dir.file("profile.cfg");
+        let mut file = Kept::at(path);
+        assert_eq!(Book::load(&mut file), (Book::default(), None), "a first run");
         let book = fixture::book();
-        book.save(path).unwrap();
-        assert_eq!(Book::load(path), (book.clone(), None));
+        book.save(&file).unwrap();
+        assert_eq!(Book::load(&mut file), (book.clone(), None));
         for n in 1..=2 {
             std::fs::write(path, b"\xff\xfe nonsense").unwrap();
-            let (empty, note) = Book::load(path);
+            let (empty, note) = Book::load(&mut file);
             assert!(empty == Book::default() && note.unwrap().contains("damaged"));
             let copy = std::fs::read(format!("{path}.broken{n}")).unwrap();
             assert_eq!(copy, b"\xff\xfe nonsense");
         }
-        // There, but not readable.
-        assert!(Book::load(dir.to_str().unwrap()).1.is_some());
-        std::fs::remove_dir_all(dir).unwrap();
+        book.save(&file).unwrap();
+        assert_eq!(Book::load(&mut file), (book.clone(), None));
+        // There, but not readable at first, and then not to be copied.
+        let mut file = Kept::at(dir.block("locked.cfg"));
+        assert!(Book::load(&mut file).1.is_some());
+        dir.unblock("locked.cfg", &book.to_text());
+        assert!(Book::default().save(&file).is_err());
+        assert_eq!(Book::load(&mut Kept::at(dir.file("locked.cfg"))), (book, None));
+        std::fs::write(path, "nonsense").unwrap();
+        dir.block("profile.cfg.broken3.new");
+        let mut file = Kept::at(path);
+        assert!(Book::load(&mut file).1.unwrap().contains("nothing is saved"));
+        assert!(Book::default().save(&file).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"nonsense");
+    }
+
+    /// Whoever wins every round has no cards, and maps can be called anything.
+    #[test]
+    fn matches_without_cards_or_a_proper_map_survive() {
+        use tumblefire_core::maps::slug;
+        let mut book = fixture::book();
+        let recent = &mut book.seats[0].recent;
+        recent[0].cards.clear();
+        recent[1].map = map_key(&slug("???"));
+        (recent[2].map, recent[2].cards) = (map_key(&slug("...")), vec![]);
+        recent[3].map = map_key(&slug(&"\u{5b57}".repeat(32)));
+        // Its small letters come with a dot that is not a letter.
+        recent[4].map = map_key(&slug("\u{130}"));
+        assert_eq!(Book::parse(&book.to_text()), (book.clone(), Condition::Fine));
+
+        // The same matches as they used to be written, which looked like damage.
+        let text = book.to_text();
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        let first = lines.iter().position(|l| l.starts_with("match=")).unwrap();
+        for (line, m) in lines[first..].iter_mut().zip(&book.seats[0].recent) {
+            let cards: Vec<_> = m.cards.iter().map(|c| c.0.to_string()).collect();
+            let map = match m.map.as_str() {
+                "-" => String::new(),
+                map if map.starts_with('\u{5b57}') => "\u{5b57}".repeat(32),
+                "i" => "i\u{307}".into(),
+                map => map.into(),
+            };
+            let numbers = line.splitn(7, ' ').take(6).collect::<Vec<_>>().join(" ");
+            *line = format!("{numbers} {map} {}", cards.join(","));
+        }
+        assert!(lines[first].ends_with(' ') && lines[first + 2].ends_with("  "));
+        assert_ne!(lines.join("\n"), text.trim_end());
+        assert_eq!(Book::parse(&lines.join("\n")), (book, Condition::Fine));
     }
 
     #[test]

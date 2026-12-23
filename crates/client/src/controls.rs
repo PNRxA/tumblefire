@@ -288,11 +288,15 @@ impl Controls {
     pub fn bind(&mut self, kind: Kind, deed: Deed, place: usize, source: Option<Source>) {
         let before = self.get(kind, deed)[place];
         if let Some(source) = source {
+            let moves = self.get(kind, deed).contains(&Some(source));
             while let Some(c) = self.conflict(kind, deed, source) {
-                // In exchange, but only once, and without causing the next conflict.
+                // In exchange, but only once, and without causing the next conflict: nobody else
+                // whom that deed meets may have it. (There can be several, such as a card and an
+                // emote.) If the key only moves, this deed keeps the other one, too.
                 let free = before.filter(|&b| {
-                    !self.get(kind, c.deed).contains(&Some(b))
-                        && self.conflict(kind, c.deed, b).is_none_or(|x| x.deed == deed)
+                    let has = |d: Deed| self.get(kind, d).contains(&Some(b));
+                    let taken = |d: Deed| d != deed && (d == c.deed || d.meets(c.deed)) && has(d);
+                    !moves && !Deed::ALL.into_iter().any(taken)
                 });
                 self.sets.get_mut(&(kind, c.deed)).expect("all are there")[c.place] = free;
             }
@@ -578,6 +582,46 @@ mod tests {
         }
         assert_eq!(c.label(Keyboard, Fire), "1");
         assert_eq!(c.label(Keyboard, Pick1), "Left click");
+    }
+
+    /// Whatever is changed, and changed again, no key ever means two things at the same moment.
+    #[test]
+    fn no_exchange_causes_a_conflict() {
+        let clash = |c: &Controls, kind: Kind| {
+            Deed::ALL.into_iter().find_map(|deed| {
+                let mut sources = c.sources(kind, deed);
+                sources.find_map(|s| Some((deed, s, c.conflict(kind, deed, s)?.deed)))
+            })
+        };
+        for kind in [Keyboard, Pad] {
+            let first = Controls::default();
+            let sources: std::collections::BTreeSet<Source> =
+                Deed::ALL.into_iter().flat_map(|d| first.sources(kind, d)).collect();
+            let binds: Vec<_> = Deed::ALL
+                .into_iter()
+                .flat_map(|d| (0..places(kind)).map(move |p| (d, p)))
+                .flat_map(|(d, p)| sources.iter().map(move |&s| (d, p, s)))
+                .collect();
+            let mut long = first.clone();
+            for (i, &(deed, place, source)) in binds.iter().enumerate() {
+                let mut c = first.clone();
+                c.bind(kind, deed, place, Some(source));
+                assert_eq!(clash(&c, kind), None, "{deed:?} {place} {source:?}");
+                assert!(c.get(kind, deed).contains(&Some(source)));
+                // Far apart, so that they have little to do with each other.
+                let (deed, place, source) = binds[i * 7919 % binds.len()];
+                long.bind(kind, deed, place, Some(source));
+                assert_eq!(clash(&long, kind), None, "{deed:?} {place} {source:?} after {i}");
+            }
+        }
+        // What was reported: jumping would have shown an emote as well.
+        let mut c = Controls::default();
+        c.bind(Keyboard, Pick1, 0, Some(Source::Key(87)));
+        assert_eq!(
+            c.get(Keyboard, Jump),
+            &[None, Some(Source::Key(32)), Some(Source::Key(KEY_UP))]
+        );
+        assert_eq!(c.label(Keyboard, Emote1), "1");
     }
 
     #[test]
