@@ -9,6 +9,8 @@ publish = false
 
 [workspace.dependencies]
 tumblefire-core = { path = "crates/core" }
+# Without its command line, which needs a few things more.
+tumblefire-server = { path = "crates/server", default-features = false }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 # Without this feature it computes angles with the C library, which differs between systems.
@@ -26,6 +28,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
+# Hosting over the internet by code, see docs/server.md. Both are one repository, so change both
+# commits together.
+lilypad = { git = "https://github.com/PNRxA/lilypad", rev = "ad128bf35341c7d87514c2a94b4781ec16abda48" }
+lilypad-server = { git = "https://github.com/PNRxA/lilypad", rev = "ad128bf35341c7d87514c2a94b4781ec16abda48" }
 
 [profile.dev]
 opt-level = 1
