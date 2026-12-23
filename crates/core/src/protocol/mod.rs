@@ -19,6 +19,7 @@ mod events;
 pub mod look;
 mod map;
 mod quant;
+mod sane;
 mod settings;
 mod snapshot;
 
