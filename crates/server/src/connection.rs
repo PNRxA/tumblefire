@@ -94,7 +94,13 @@ pub async fn run(
         Some(ip) => match rooms.visitors.enter(ip, rooms.config().max_connections_per_address) {
             None => {
                 let message = "too many connections from your address";
-                reject(&mut socket, ErrorCode::ServerFull, message).await?;
+                explain(&mut socket, ErrorCode::ServerFull, message).await?;
+                // Nothing counts this one for its address, so it must not keep a place from
+                // others while it says goodbye.
+                if let Some(_goodbye) = rooms.goodbyes.begin(ip) {
+                    drop(place);
+                    hang_up(&mut socket).await;
+                }
                 bail!(message);
             }
             visit => visit,

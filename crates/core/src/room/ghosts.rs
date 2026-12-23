@@ -174,6 +174,12 @@ impl Room {
         self.ghosts.iter().any(|g| g.member.entry.id == id)
     }
 
+    /// The same, and they were not just watching.
+    pub(super) fn is_ghost_of_player(&self, id: PlayerId) -> bool {
+        let same = |g: &Ghost| g.member.entry.id == id && !g.member.entry.spectator;
+        self.ghosts.iter().any(same)
+    }
+
     /// Keeps a member who has just been removed.
     pub(super) fn remember(&mut self, mut member: Member) {
         if self.config.timing.rejoin_grace <= 0.0 {

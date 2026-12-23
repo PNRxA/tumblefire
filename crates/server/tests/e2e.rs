@@ -624,6 +624,32 @@ async fn one_address_cannot_have_everything() {
     assert_eq!(full.1, "too many connections from your address");
 }
 
+/// They have finished the handshake, so they count, but not once they have been turned away. The
+/// server waits a moment for them to hang up, which they never do.
+#[tokio::test(start_paused = true)]
+async fn those_turned_away_keep_nobody_out() {
+    let settings = ServerConfig {
+        trust_proxy: true,
+        max_connections: 10,
+        max_connections_per_address: 2,
+        bot_fill: 0,
+        ..Default::default()
+    };
+    let url = start_server_with(settings).await;
+    let mut request = url.as_str().into_client_request().unwrap();
+    request.headers_mut().insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    let mut flood = vec![];
+    for i in 0..8 {
+        for _ in 0..12 {
+            // Whoever finds no place at all is cut off.
+            flood.extend(connect_async(request.clone()).await);
+        }
+        let friend = format!("203.0.113.{}", 20 + i);
+        from_address(&url, &friend, RoomSelector::Quick).await.unwrap();
+    }
+    assert_eq!(flood.len(), 8 * 12);
+}
+
 /// After a stall, everything arrives at once.
 #[tokio::test(start_paused = true)]
 async fn late_input_is_not_a_flood() {

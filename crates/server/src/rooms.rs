@@ -1,5 +1,5 @@
 use crate::Doorman;
-use crate::limits::Visitors;
+use crate::limits::{Goodbyes, Visitors};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -186,6 +186,7 @@ pub struct Rooms {
     config: ServerConfig,
     doorman: Doorman,
     pub visitors: Visitors,
+    pub goodbyes: Goodbyes,
     directory: Arc<Mutex<Directory>>,
     trials: Arc<Semaphore>,
 }
@@ -196,6 +197,7 @@ impl Rooms {
             config,
             doorman,
             visitors: Visitors::default(),
+            goodbyes: Goodbyes::default(),
             directory: Default::default(),
             trials: Arc::new(Semaphore::new(TRIALS)),
         }
@@ -599,7 +601,10 @@ impl RoomTask {
 
     /// Whether this is their own [`ServerConfig::house`].
     fn lives_here(&self, id: PlayerId) -> bool {
-        self.house && self.clients.get(&id).is_some_and(|c| !c.origin.guest)
+        // Or has their place here, while they are away.
+        let away = || self.departed.get(&id);
+        self.house
+            && self.clients.get(&id).map(|c| &c.origin).or_else(away).is_some_and(|o| !o.guest)
     }
 
     /// Why somebody new from there cannot come in now, if so. This is not for those who prove that
@@ -616,7 +621,7 @@ impl RoomTask {
         if whom.clone().any(same) {
             return Some(BARRED);
         }
-        if origin.guest && !self.doorman.is_open() {
+        if origin.guest && !self.doorman.admits(origin.peer) {
             return Some(DOOR_SHUT);
         }
         if origin.guest && self.house {
@@ -754,6 +759,9 @@ impl RoomTask {
             summary: self.room.summary(),
         };
         *self.listing.lock().unwrap() = listing;
+        if self.house {
+            self.doorman.seat(self.guests());
+        }
     }
 
     fn remove(&mut self, id: PlayerId, why: &str) {

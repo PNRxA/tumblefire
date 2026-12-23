@@ -83,7 +83,9 @@ pub struct Doorman(Arc<DoorState>);
 #[derive(Default)]
 struct DoorState {
     closed: AtomicBool,
-    removal: Mutex<Option<Vec<IpAddr>>>,
+    removal: AtomicBool,
+    guests: Mutex<Vec<IpAddr>>,
+    strangers: Mutex<Vec<IpAddr>>,
 }
 
 impl Doorman {
@@ -95,18 +97,42 @@ impl Doorman {
         !self.0.closed.load(Ordering::Relaxed)
     }
 
-    /// Set when a guest is removed from a house: the addresses (as [`Entrance::who`] gave them, but
-    /// only the first 64 bits of IPv6) of all guests who still have a place there, each once. That
-    /// includes those who are gone but can return to theirs. Taken once; of several removals, only
-    /// the last one counts.
-    pub fn take_removal(&self) -> Option<Vec<IpAddr>> {
-        self.0.removal.lock().unwrap().take()
+    /// The addresses (as [`Entrance::who`] gave them, but only the first 64 bits of IPv6) of all
+    /// guests who have a place in a house right now, each once. That includes those who are gone but
+    /// can return to theirs. The room keeps this up to date, so ask again whenever it matters:
+    /// whoever returns may have another address than before.
+    pub fn guests(&self) -> Vec<IpAddr> {
+        self.0.guests.lock().unwrap().clone()
+    }
+
+    /// Whether a guest has been removed from a house since the last call. The door is closed by then,
+    /// and [`Self::guests`] are those who are left.
+    pub fn take_removal(&self) -> bool {
+        self.0.removal.swap(false, Ordering::AcqRel)
+    }
+
+    /// Guests from these addresses can return to a place of theirs in a house, but not take a new
+    /// one, even if the door is open. Replaces those named before.
+    pub fn set_strangers(&self, strangers: impl IntoIterator<Item = IpAddr>) {
+        let strangers = strangers.into_iter().filter_map(limits::identify).collect();
+        *self.0.strangers.lock().unwrap() = strangers;
+    }
+
+    /// Whether somebody new may come in from there.
+    fn admits(&self, guest: Option<IpAddr>) -> bool {
+        let stranger = |ip| self.0.strangers.lock().unwrap().contains(&ip);
+        self.is_open() && !guest.is_some_and(stranger)
+    }
+
+    fn seat(&self, guests: Vec<IpAddr>) {
+        *self.0.guests.lock().unwrap() = guests;
     }
 
     /// A guest was removed, and these are left.
     fn close_after_removal(&self, left: Vec<IpAddr>) {
         self.set_open(false);
-        *self.0.removal.lock().unwrap() = Some(left);
+        self.seat(left);
+        self.0.removal.store(true, Ordering::Release);
     }
 }
 
