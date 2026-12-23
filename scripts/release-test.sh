@@ -389,6 +389,9 @@ expect "and in a release" "" failed-mac true v0.2.0
 
 # How long to wait for Apple silicon. Each word is an answer: <status>/<result>.
 job="try on Apple silicon"
+workflow="$(dirname "$release")/../.github/workflows/release.yml"
+same "the job has the name that is waited for" "    name: $job" "$(grep -x "    name: $job" "$workflow")"
+same "and that is what is waited for" 1 "$(grep -c "wait-for \"$job\" " "$workflow")"
 waits() { # <what> <times asked> <minutes> <answer>...
   local what="$1" times="$2" minutes="$3" n=0 answer
   shift 3
@@ -397,7 +400,8 @@ waits() { # <what> <times asked> <minutes> <answer>...
   for answer in "$@"; do
     n=$((n + 1))
     if [[ $answer == none ]]; then continue; fi
-    jq -n --arg name "$job" --arg status "${answer%/*}" --arg result "${answer#*/}" \
+    # As GitHub calls a job with a matrix.
+    jq -n --arg name "$job (macos-universal, macos-latest)" --arg status "${answer%/*}" --arg result "${answer#*/}" \
       '{jobs: ([{name: "try (windows)", status: "completed", conclusion: "failure"}] +
         if $status == "absent" then [] else
           [{$name, $status, conclusion: (if $result == "" then null else $result end)}] end)}' > jobs.$n

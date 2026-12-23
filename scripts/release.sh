@@ -333,7 +333,9 @@ wait-for() {
       "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
       --jq '.jobs[] | [.name, .status, .conclusion // "-"] | @tsv')"; then
       silent=0
-      IFS=$'\t' read -r _ status result <<< "$(awk -F'\t' -v name="$name" '$1 == name' <<< "$jobs")"
+      # GitHub adds the values of a matrix: `name (linux, ubuntu-latest)`.
+      IFS=$'\t' read -r _ status result <<< \
+        "$(awk -F'\t' -v name="$name" '$1 == name || index($1, name " (") == 1' <<< "$jobs")"
       echo "$name: ${status:-not there yet} ${result:-}" >&2
       if [[ "${status:-}" == completed ]]; then
         if [[ "$result" == failure ]]; then
@@ -341,6 +343,9 @@ wait-for() {
         fi
         return
       elif [[ "${status:-}" != in_progress && $((SECONDS - began)) -ge $((minutes * 60)) ]]; then
+        if [[ -z "${status:-}" ]]; then
+          echo "::warning::There is no job \"$name\" in this run. Is that still its name?" >&2
+        fi
         say "GitHub has had no machine for \"$name\" in $minutes minutes, so it goes without."
         return
       fi
