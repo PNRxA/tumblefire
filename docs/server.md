@@ -68,6 +68,9 @@ the same rooms as those who connect to the port, which goes on working as before
 server cannot be reached, the log says so and the server keeps trying; meanwhile, and also if the
 address is wrong, only the code does not work.
 
+The lilypad server had better be 0.1.1 or newer. It works with 0.1.0 as well, but there somebody who
+tries out codes in great numbers can keep everybody else from joining meanwhile.
+
 `--lilypad-identity` names a file with a secret key. It is made if there is none, and as long as the
 server has it, its code stays the same. Keep a copy, show it to nobody (whoever has it can pose as
 your server), and never use it for two servers at once. Without the option the code is another one
@@ -85,7 +88,8 @@ What to know about it:
 - For the same reason, the limits on rooms, wrong room codes and maps start anew for somebody who
   enters the code again.
 - They connect directly to your server where possible, so they and the server learn each other's IP
-  addresses. The lilypad server sees everybody's, and carries what cannot go directly, encrypted.
+  addresses, including those in the local network. The lilypad server sees everybody's, and carries
+  what cannot go directly, encrypted.
 
 ## Running on Unraid
 

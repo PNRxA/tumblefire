@@ -18,8 +18,8 @@ use limits::Door;
 use rooms::Rooms;
 use std::future::{Future, poll_fn};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -77,22 +77,36 @@ impl Entrance {
 ///
 /// In a [`ServerConfig::house`] it closes by itself when a guest is removed: they could come back
 /// as somebody new at once, and nothing would tell them from others.
-#[derive(Clone)]
-pub struct Doorman(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct Doorman(Arc<DoorState>);
 
-impl Default for Doorman {
-    fn default() -> Self {
-        Self(Arc::new(AtomicBool::new(true)))
-    }
+#[derive(Default)]
+struct DoorState {
+    closed: AtomicBool,
+    removal: Mutex<Option<Vec<IpAddr>>>,
 }
 
 impl Doorman {
     pub fn set_open(&self, open: bool) {
-        self.0.store(open, Ordering::Relaxed);
+        self.0.closed.store(!open, Ordering::Relaxed);
     }
 
     pub fn is_open(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        !self.0.closed.load(Ordering::Relaxed)
+    }
+
+    /// Set when a guest is removed from a house: the addresses (as [`Entrance::who`] gave them, but
+    /// only the first 64 bits of IPv6) of all guests who still have a place there, each once. That
+    /// includes those who are gone but can return to theirs. Taken once; of several removals, only
+    /// the last one counts.
+    pub fn take_removal(&self) -> Option<Vec<IpAddr>> {
+        self.0.removal.lock().unwrap().take()
+    }
+
+    /// A guest was removed, and these are left.
+    fn close_after_removal(&self, left: Vec<IpAddr>) {
+        self.set_open(false);
+        *self.0.removal.lock().unwrap() = Some(left);
     }
 }
 
