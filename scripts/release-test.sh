@@ -1,59 +1,461 @@
 #!/usr/bin/env bash
-# Tries what release.sh decides about versions and `latest`, with a pretended list of releases.
+# Tries what release.sh decides about versions, releases and `latest`, against a pretended GitHub.
 set -euo pipefail
 
 release="$(cd "$(dirname "$0")" && pwd)/release.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export GH_REPO=someone/tumblefire GITHUB_STEP_SUMMARY="$work/summary.md" PATH="$work:$PATH"
-printf '#!/bin/sh\ncat "%s/releases"\nexit "$(cat "%s/status")"\n' "$work" "$work" > "$work/gh"
-chmod +x "$work/gh"
-echo 0 > "$work/status"
+export GH_REPO=someone/tumblefire GITHUB_RUN_ID=77 PAUSE=0 GITHUB_STEP_SUMMARY="$work/summary.md"
+export PATH="$work/bin:$PATH" PRETENDED="$work"
 
-# <draft?> <prerelease?> <tag>, one per argument.
+# The stand-in for `gh`. Keeps releases.json, tags.json and assets/<release>/<file> as GitHub would,
+# notes in `calls` what changes something, and fails at what `trouble` says. The jobs of a run are in
+# jobs.<n>, for the n-th time somebody asks.
+mkdir "$work/bin"
+cat > "$work/bin/gh" << 'END'
+#!/usr/bin/env bash
+set -euo pipefail
+here="$PWD"
+cd "$PRETENDED"
+change() { jq "${@:2}" "$1" > new.json; mv new.json "$1"; }
+trouble="$(cat trouble)"
+fail_if() { if [[ "$trouble" == "$1" ]]; then echo '{"message": "Not Found", "status": "404"}'; exit 1; fi; }
+id_of() { jq -r --arg tag "$1" 'map(select(.tag_name == $tag)) | sort_by(.draft)[0].id // empty' releases.json; }
+store() { # <release> <file>...
+  mkdir -p "assets/$1"
+  (cd "$here" && cp "${@:2}" "$PRETENDED/assets/$1/")
+}
+if [[ "$1" == api && "$2" != --method ]]; then
+  case "$*" in
+    *" repos/someone/tumblefire/releases?"*)
+      fail_if releases
+      jq -r "$5" releases.json ;;
+    *" repos/someone/tumblefire/git/matching-refs/tags/"*)
+      fail_if tags
+      jq --arg like "refs/tags/${3##*/}" '[.[] | select(.ref | startswith($like))]' tags.json | jq -r "$5" ;;
+    *" repos/someone/tumblefire/commits/tags/"*)
+      fail_if commits
+      jq -r --arg ref "refs/tags/${2##*/}" '.[] | select(.ref == $ref) | .peeled // .object.sha' tags.json ;;
+    *"/assets?per_page=100 "*)
+      fail_if assets
+      release="${3%/assets*}" release="${release##*/}"
+      mkdir -p "assets/$release"
+      { find "assets/$release" -type f; [[ "$trouble" != half ]] || echo half/SHA256SUMS.txt; } |
+        jq -R '{name: sub(".*/"; ""), id: (sub("^assets/"; "") | sub("/"; "+")),
+          state: (if startswith("half") then "starter" else "uploaded" end)}' | jq -s . | jq -r "$5" ;;
+    *" Accept: application/octet-stream repos/someone/tumblefire/releases/assets/"*)
+      fail_if content
+      id="${4##*/}"
+      cat "assets/${id/+//}" ;;
+    *"/actions/runs/77/attempts/2/jobs?per_page=100 "*)
+      asked=$(($(cat asked) + 1))
+      echo $asked > asked
+      [[ -f jobs.$asked ]] || exit 1
+      jq -r "$5" "jobs.$asked" ;;
+    *) echo "unexpected: $*" >&2; exit 1 ;;
+  esac
+  exit
+fi
+args=()
+for arg in "$@"; do
+  if [[ -f "$here/$arg" || -f "$arg" ]]; then arg="${arg##*/}"; fi
+  args+=("$arg")
+done
+echo "${args[*]}" >> calls
+case "$1 $2" in
+  "api --method") change releases.json --arg id "${4##*/}" 'map(select("\(.id)" != $id))' ;;
+  "release edit") change releases.json --arg tag "$3" 'map(if .tag_name == $tag then .draft = false else . end)' ;;
+  "release upload")
+    files=("${@:4}") files=("${files[@]:0:${#files[@]}-1}")
+    if [[ "$trouble" == "upload ${files[0]##*/}" ]]; then
+      rm -f "assets/$(id_of "$3")/${files[0]##*/}" # It deletes before it uploads.
+      exit 1
+    fi
+    store "$(id_of "$3")" "${files[@]}" ;;
+  "release create")
+    tag="$3" target="" notes="" prerelease=false files=(); shift 3
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --target) target="$2"; shift ;;
+        --notes) notes="$2"; shift ;;
+        --title) shift ;;
+        --prerelease) prerelease=true ;;
+        --*) ;;
+        *) files+=("$1") ;;
+      esac
+      shift
+    done
+    if [[ "$trouble" == nothing-made ]]; then exit 1; fi
+    if [[ "$trouble" != only-tag ]]; then
+      change releases.json --arg tag "$tag" --arg notes "$notes" --argjson prerelease "$prerelease" \
+        --argjson draft "$([[ "$trouble" == only-draft ]] && echo true || echo false)" \
+        '. + [{id: 500, tag_name: $tag, $draft, $prerelease, body: "\($notes)\n## What is new",
+          author: {login: "github-actions[bot]"}}]'
+      store 500 "${files[@]}"
+    fi
+    if [[ -n "$target" && "$trouble" != only-draft ]]; then
+      change tags.json --arg ref "refs/tags/$tag" --arg sha "$target" \
+        'if any(.ref == $ref) then . else . + [{$ref, object: {$sha}}] end'
+    fi
+    [[ -z "$trouble" ]] || exit 1
+    ;;
+esac
+END
+chmod +x "$work/bin/gh"
+
+# What there is: "release|draft|prerelease <tag> [<author> [<run that made it>]]", or
+# "tag <tag> <commit>". The ids of the releases are 1, 2, 3...
 given() {
-  local entry draft prerelease tag
-  : > "$work/releases"
+  local entry kind tag by run
+  echo '[]' | tee "$work/releases.json" > "$work/tags.json"
+  : > "$work/calls"
+  : > "$work/trouble"
+  rm -rf "$work/assets"
   for entry in "$@"; do
-    read -r draft prerelease tag <<< "$entry"
-    printf '%s\t%s\tfalse\tsomeone\t%s\thttps://example.com\n' "$draft" "$prerelease" "$tag" \
-      >> "$work/releases"
+    read -r kind tag by run <<< "$entry"
+    if [[ $kind == tag ]]; then
+      jq --arg ref "refs/tags/$tag" --arg sha "$by" '. + [{$ref, object: {$sha}}]' "$work/tags.json"
+    else
+      jq --arg kind "$kind" --arg tag "$tag" --arg by "${by:-someone}" --arg run "$run" \
+        '. + [{id: (length + 1), tag_name: $tag, draft: ($kind == "draft"),
+          prerelease: ($kind == "prerelease"), author: {login: $by},
+          body: (if $run == "" then null else "<!-- made by run \($run) -->\nNews" end)}]' \
+        "$work/releases.json"
+    fi > "$work/new.json"
+    if [[ $kind == tag ]]; then kind=tags; else kind=releases; fi
+    mv "$work/new.json" "$work/$kind.json"
   done
 }
+trouble() { echo "$1" > "$work/trouble"; }
+
 failures=0
-# <what> <expected> <command>...
+same() { # <what> <expected> <got>
+  if [[ "$2" == "$3" ]]; then return; fi
+  printf '%s: expected "%s", got "%s"\n' "$@" >&2
+  failures=$((failures + 1))
+}
+# <what> <expected output, or "failed"> <command>...
 expect() {
   local what="$1" expected="$2" got
   shift 2
   got="$("$release" "$@" 2> /dev/null)" || got="failed"
-  if [[ "$got" == "$expected" ]]; then return; fi
-  echo "$what: expected \"$expected\", got \"$got\"" >&2
-  failures=$((failures + 1))
+  same "$what" "$expected" "$got"
 }
+# <what> <words that the explanation must have> <command>...
+refuses() {
+  local what="$1" words="$2"
+  shift 2
+  : > "$GITHUB_STEP_SUMMARY"
+  expect "$what" "failed" "$@"
+  if ! grep -qF -- "$words" "$GITHUB_STEP_SUMMARY"; then
+    same "$what" "an explanation with $words" "$(cat "$GITHUB_STEP_SUMMARY")"
+  fi
+}
+# <what> <expected calls that change something> <command>...
+changes() {
+  local what="$1" expected="$2"
+  shift 2
+  : > "$work/calls"
+  "$release" "$@" > /dev/null 2>&1 || echo "failed" >> "$work/calls"
+  same "$what" "$expected" "$(cat "$work/calls")"
+}
+planned() { printf '%s\n' "publish=$1" "version=$2" "tag=v$2"; }
+
+here=1234567890123456789012345678901234567890
+elsewhere=9999999999999999999999999999999999999999
+bot="github-actions[bot]"
+main=refs/heads/main
+click=(plan workflow_dispatch "$main" "$here" true)
+
+# ---------------------------------------------------------------- what a run is for
+
+trial="$(planned false 0.0.0-test.g1234567)"
+given
+expect "a push to release-test" "$trial" plan push refs/heads/release-test "$here" "" ""
+expect "by hand" "$trial" plan workflow_dispatch "$main" "$here" false ""
+expect "by hand, with a version but without publish" "$trial" \
+  plan workflow_dispatch "$main" "$here" false 0.2.0
+expect "by hand, on another branch" "$trial" plan workflow_dispatch refs/heads/other "$here" false ""
+expect "by hand, with a tag selected" "$trial" plan workflow_dispatch refs/tags/v0.2.0 "$here" false ""
+expect "a pushed tag" "$(planned true 0.2.0)" plan push refs/tags/v0.2.0 "$here" "" ""
+refuses "a tag that is not a version" "is not a version" plan push refs/tags/0.2 "$here" "" ""
+given "release v0.2.0" "tag v0.2.0 $here"
+expect "a release made on GitHub" "$(planned true 0.2.0)" plan push refs/tags/v0.2.0 "$here" "" ""
 
 given
-expect "a branch" "version=0.0.0-test.g1234567" plan branch main 123456789
-expect "a tag" "version=0.2.0" plan tag v0.2.0 123456789
-expect "not a version" "failed" plan tag 0.2 123456789
-expect "the first release, not listed" "0.2.0 latest" image-tags v0.2.0
+expect "one click" "$(planned true 0.2.0)" "${click[@]}" 0.2.0
+expect "with a v" "$(planned true 0.2.0)" "${click[@]}" v0.2.0
+expect "a prerelease" "$(planned true 0.2.0-rc.1)" "${click[@]}" 0.2.0-rc.1
+refuses "no version" "Which version?" "${click[@]}" ""
+refuses "nothing but a v" "Which version?" "${click[@]}" v
+# shellcheck disable=SC2016 # Such a version must not be run.
+for bad in 0.2 0.2.0.1 01.2.0 vv0.2.0 V0.2.0 0.2.0- 0.2.0+build "0.2.0 " latest '$(id)' '0.2.0"; id' \
+  $'0.2.0\npublish=true' ; do
+  refuses "the version $bad" "not a version" "${click[@]}" "$bad"
+done
+for ref in refs/heads/other refs/heads/release-test refs/tags/v0.1.0 refs/tags/main; do
+  refuses "one click on $ref" "made from main" plan workflow_dispatch "$ref" "$here" true 0.2.0
+done
 
-given "false false v0.2.0"
+given "release v0.1.0" "tag v0.1.0 $elsewhere" "tag v0.2.0-rc.1 $elsewhere" "tag v0.2.01 $here"
+expect "others of a similar name" "$(planned true 0.2.0)" "${click[@]}" 0.2.0
+given "tag v0.2.0 $elsewhere"
+refuses "a tag elsewhere" "a tag v0.2.0 already" "${click[@]}" 0.2.0
+given "tag v0.2.0 $here"
+refuses "a tag right here" "a tag v0.2.0 already" "${click[@]}" 0.2.0
+for by in someone "$bot" "$bot 76" "someone 77"; do
+  given "release v0.2.0 $by" "tag v0.2.0 $here"
+  refuses "a release by $by" "a release v0.2.0 already" "${click[@]}" 0.2.0
+done
+given "release v0.2.0 $bot 77" "tag v0.2.0 $here"
+expect "all jobs again, after releasing" "$(planned true 0.2.0)" "${click[@]}" 0.2.0
+given "release v0.2.0 $bot 77" "tag v0.2.0 $elsewhere"
+refuses "its tag was moved since" "a tag v0.2.0 already" "${click[@]}" 0.2.0
+given
+trouble releases
+refuses "no answer about releases" "did not say which releases" "${click[@]}" 0.2.0
+expect "no answer about releases, for a tag" "failed" plan push refs/tags/v0.2.0 "$here" "" ""
+trouble tags
+refuses "no answer about tags" "did not say which tags" "${click[@]}" 0.2.0
+
+# ---------------------------------------------------------------- making the release
+
+cd "$work"
+sums() { (cd "$work" && sha256sum "$@"); }
+published() { cat "$work/assets/$1/SHA256SUMS.txt"; }
+mkdir first mac
+echo 1 > linux; echo 2 > windows; echo 3 > mac/mac-game; echo 4 > mac/mac-server
+sums linux windows | tee SHA256SUMS.txt > first/SHA256SUMS.txt
+(cd mac && sha256sum mac-game mac-server > SHA256SUMS.txt)
+files=(SHA256SUMS.txt linux windows)
+names="${files[*]}"
+annotation=5555555555555555555555555555555555555555
+
+attach() { printf 'release upload v0.2.0 %s --clobber\n' SHA256SUMS.txt "linux windows"; }
+create() { # <tag> <options in between>
+  echo "release create $1 --target $here --notes <!-- made by run 77 -->" \
+    "--generate-notes --title Tumblefire $1${2:+ $2} $names"
+}
+old=(publish v0.2.0 "$here" "${files[@]}")
+new=(publish --new v0.2.0 "$here" "${files[@]}")
+
+given "release v0.2.0" "tag v0.2.0 $here"
+changes "made on GitHub" "$(attach)" "${old[@]}"
+same "and its checksums" "$(sums linux windows)" "$(published 1)"
+given "tag v0.2.0 $here"
+changes "a pushed tag" "release create v0.2.0 --verify-tag --generate-notes --title Tumblefire v0.2.0 $names" \
+  "${old[@]}"
+given "draft v0.2.0 $bot" "tag v0.2.0 $here"
+changes "a pushed tag, cut off" "$(attach)"$'\n'"release edit v0.2.0 --draft=false" "${old[@]}"
+given "release v0.2.0" "tag v0.2.0 $elsewhere"
+changes "a tag that was moved meanwhile" "failed" "${old[@]}"
+given "release v0.2.0" "tag v0.2.0 $annotation"
+jq --arg commit "$here" '.[0].peeled = $commit' "$work/tags.json" > "$work/new.json"
+mv "$work/new.json" "$work/tags.json"
+changes "an annotated tag" "$(attach)" "${old[@]}"
+
+given "release v0.1.0"
+changes "one click" "$(create v0.2.0)" "${new[@]}"
+expect "and its image" "0.2.0 latest" image-tags v0.2.0
+same "the tag it made" "refs/tags/v0.2.0 $here" \
+  "$(jq -r '.[] | "\(.ref) \(.object.sha)"' "$work/tags.json")"
+changes "the same again" "release upload v0.2.0 linux windows --clobber" "${new[@]}"
+GITHUB_RUN_ID=78 changes "the same from another run" "failed" "${new[@]}"
+given "release v0.3.0"
+changes "an older version" "$(create v0.2.0 --latest=false)" "${new[@]}"
+expect "and its image" "0.2.0" image-tags v0.2.0
+given
+changes "a prerelease" "$(create v0.2.0-rc.1 --prerelease)" \
+  publish --new v0.2.0-rc.1 "$here" "${files[@]}"
+expect "and its image" "0.2.0-rc.1" image-tags v0.2.0-rc.1
+for entry in "release v0.2.0" "draft v0.2.0" "draft v0.2.0 $bot 76" "tag v0.2.0 $elsewhere"; do
+  given "$entry"
+  changes "nothing is done to: $entry" "failed" "${new[@]}"
+  refuses "nor before: $entry" "already" vacant v0.2.0 "$here" false
+done
+for what in releases tags; do
+  given
+  trouble $what
+  changes "no answer about $what" "failed" "${new[@]}"
+done
+given
+changes "a trial changes nothing" "" publish --dry-run --new v0.2.0 "$here" "${files[@]}"
+given "draft v0.2.0 $bot 77"
+changes "nor cleans up" "" publish --dry-run --new v0.2.0 "$here" "${files[@]}"
+
+# A tag alone is only trusted once this run has begun.
+given "tag v0.2.0 $here"
+refuses "somebody else's tag, right here" "a tag v0.2.0 already" vacant v0.2.0 "$here" false
+expect "a tag of an earlier attempt" "" vacant v0.2.0 "$here" true
+given "tag v0.2.0 $elsewhere"
+refuses "a tag elsewhere, all the same" "a tag v0.2.0 already" vacant v0.2.0 "$here" true
+
+# Cut off, then "Re-run failed jobs".
+for what in nothing-made only-draft only-tag; do
+  given
+  trouble $what
+  changes "cut off: $what" "$(create v0.2.0)"$'\n'"failed" "${new[@]}"
+  trouble ""
+  expect "$what: go on" "" vacant v0.2.0 "$here" true
+  cleanup=""
+  if [[ $what == only-draft ]]; then
+    cleanup="api --method DELETE repos/someone/tumblefire/releases/500"$'\n'
+  fi
+  changes "$what: once more" "$cleanup$(create v0.2.0)" "${new[@]}"
+  same "$what: releases in the end" "v0.2.0 false" \
+    "$(jq -r '.[] | "\(.tag_name) \(.draft)"' "$work/releases.json")"
+done
+
+# ---------------------------------------------------------------- the Mac, some time later
+
+mac=(mac/SHA256SUMS.txt mac/mac-game mac/mac-server)
+add=(add 1 v0.2.0 "$here" first/SHA256SUMS.txt "${mac[@]}")
+upload_sums="release upload v0.2.0 SHA256SUMS.txt --clobber"
+upload_mac="release upload v0.2.0 mac-game mac-server --clobber"
+everything="$(sums linux windows; tail -n 2 mac/SHA256SUMS.txt)"
+everything="$(sort -k 2 <<< "$everything")"
+
+for kind in "release v0.2.0" "prerelease v0.2.0" "release v0.2.0 $bot 77"; do
+  given "$kind" "tag v0.2.0 $here"
+  "$release" "${old[@]}" > /dev/null 2>&1
+  before="$(cat releases.json)"
+  expect "$kind: which one" "release=1" release-id v0.2.0
+  changes "$kind: the Mac" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
+  same "$kind: checksums" "$everything" "$(published 1)"
+  changes "$kind: the Mac again" "$upload_mac" "${add[@]}"
+  same "$kind: checksums, still" "$everything" "$(published 1)"
+  changes "$kind: the others again" "release upload v0.2.0 linux windows --clobber" "${old[@]}"
+  same "$kind: the Mac's stay" "$everything" "$(published 1)"
+  echo 5 > mac/mac-game
+  (cd mac && sha256sum mac-game mac-server > SHA256SUMS.txt)
+  changes "$kind: another build" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
+  same "$kind: no line twice" "4 $(grep mac-game mac/SHA256SUMS.txt)" \
+    "$(published 1 | wc -l) $(published 1 | grep mac-game)"
+  echo 3 > mac/mac-game
+  (cd mac && sha256sum mac-game mac-server > SHA256SUMS.txt)
+  same "$kind: nothing else changed" "$before" "$(cat releases.json)"
+done
+
+given "release v0.2.0" "tag v0.2.0 $here"
+"$release" "${old[@]}" > /dev/null 2>&1
+trouble "upload SHA256SUMS.txt"
+changes "cut off while replacing the checksums" "$upload_sums"$'\n'"failed" "${add[@]}"
+same "they are gone" "linux windows" "$(cd assets/1 && echo *)"
+trouble ""
+changes "once more" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
+same "all of them are back" "$everything" "$(published 1)"
+given "release v0.2.0" "tag v0.2.0 $here"
+trouble half
+changes "somebody's upload was cut off" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
+same "it does not count" "$everything" "$(published 1)"
+
+# With a newer release in between.
+given "release v0.2.0" "tag v0.2.0 $here"
+"$release" "${old[@]}" > /dev/null 2>&1
+"$release" publish --new v0.3.0 "$elsewhere" "${files[@]}" > /dev/null 2>&1
+before="$(cat releases.json)"
+changes "late, after another release" "$upload_sums"$'\n'"$upload_mac" "${add[@]}"
+same "that one is untouched" "$(sums linux windows)" "$(published 500)"
+same "and so is what they say" "$before" "$(cat releases.json)"
+expect "latest stays with it" "0.3.0 latest" image-tags v0.3.0
+
+expect "the release is gone, which one" "failed" release-id v0.1.0
+given "tag v0.2.0 $here"
+refuses "the release is gone" "is gone" "${add[@]}"
+given "release v0.1.0" "release v0.2.0" "tag v0.2.0 $here"
+refuses "it is another one now" "is gone" "${add[@]}"
+refuses "no release is known" "is gone" add "" "${add[@]:2}"
+given "release v0.2.0" "tag v0.2.0 $elsewhere"
+refuses "the tag was moved" "not where it was" "${add[@]}"
+given "release v0.2.0"
+refuses "the tag is gone" "not where it was" "${add[@]}"
+given "release v0.2.0" "tag v0.2.0 $here"
+jq '.[0].immutable = true' releases.json > new.json
+mv new.json releases.json
+refuses "immutable" "release immutability" "${add[@]}"
+refuses "immutable, the first files" "release immutability" "${old[@]}"
+same "nothing happened to it" "" "$(cat calls)"
+for what in releases tags assets content; do
+  given "release v0.2.0" "tag v0.2.0 $here"
+  "$release" "${old[@]}" > /dev/null 2>&1
+  trouble $what
+  refuses "no answer about $what" "GitHub did not say" "${add[@]}"
+  same "no answer about $what: nothing done" "$(sums linux windows)" "$(published 1)"
+done
+given
+changes "a trial changes nothing for the Mac" "" add --dry-run "" v0.2.0 "$here" "${add[@]:4}"
+expect "it explains that" "" failed-mac false v0.0.0-test.g1234567
+expect "and in a release" "" failed-mac true v0.2.0
+
+# How long to wait for Apple silicon. Each word is an answer: <status>/<result>.
+job="try on Apple silicon"
+waits() { # <what> <times asked> <minutes> <answer>...
+  local what="$1" times="$2" minutes="$3" n=0 answer
+  shift 3
+  rm -f jobs.*
+  echo 0 > asked
+  for answer in "$@"; do
+    n=$((n + 1))
+    if [[ $answer == none ]]; then continue; fi
+    jq -n --arg name "$job" --arg status "${answer%/*}" --arg result "${answer#*/}" \
+      '{jobs: ([{name: "try (windows)", status: "completed", conclusion: "failure"}] +
+        if $status == "absent" then [] else
+          [{$name, $status, conclusion: (if $result == "" then null else $result end)}] end)}' > jobs.$n
+  done
+  if GITHUB_RUN_ATTEMPT=2 "$release" wait-for "$job" "$minutes" > /dev/null 2>&1; then
+    answer=on
+  else
+    answer=stop
+  fi
+  same "$what" "$times" "$answer after $(cat asked)"
+}
+waits "it succeeds" "on after 4" 9 absent/ queued/ in_progress/ completed/success
+waits "it fails" "stop after 2" 9 in_progress/ completed/failure
+waits "it is cancelled" "on after 2" 9 queued/ completed/cancelled
+waits "there is no machine" "on after 1" 0 queued/
+waits "there is no such job" "on after 1" 0 absent/
+waits "it has started just in time" "stop after 3" 0 in_progress/ in_progress/ completed/failure
+waits "GitHub does not answer once" "on after 3" 9 queued/ none completed/success
+waits "GitHub does not answer" "stop after 10" 0
+
+# ---------------------------------------------------------------- `latest`
+
+given
+expect "the first release, not listed" "0.2.0 latest" image-tags v0.2.0
+given "release v0.2.0"
 expect "the only release" "0.2.0 latest" image-tags v0.2.0
 # The same question again, some time later.
-given "false false v0.3.0" "false false v0.2.0"
+given "release v0.3.0" "release v0.2.0"
 expect "a late second attempt" "0.2.0" image-tags v0.2.0
 expect "the newest" "0.3.0 latest" image-tags v0.3.0
-given "false false v0.10.0" "false false v0.9.0"
+given "release v0.10.0" "release v0.9.0"
 expect "ten is more than nine" "0.10.0 latest" image-tags v0.10.0
 expect "nine is less than ten" "0.9.0" image-tags v0.9.0
 
-given "true false v0.4.0" "false true v0.3.0" "false false v0.4.0-rc.1" "false false v0.2.0"
+given "draft v0.4.0" "prerelease v0.3.0" "release v0.4.0-rc.1" "release v0.2.0"
 expect "drafts and prereleases do not count" "0.2.0 latest" image-tags v0.2.0
 expect "a prerelease by checkbox" "0.3.0" image-tags v0.3.0
 expect "a prerelease by name" "0.4.0-rc.1" image-tags v0.4.0-rc.1
 
-echo 1 > "$work/status"
+trouble releases
 expect "no answer from GitHub" "failed" image-tags v0.2.0
+
+# ---------------------------------------------------------------- the address of the Lilypad server
+
+key=abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrsq
+expect "an address" "" lilypad "example.com:5459/$key"
+expect "with IPv6" "" lilypad "[2001:db8::1]:5459/$key"
+for bad in "" " " example.com example.com:5459 example.com:5459/ "$key" "/$key" "example.com:/$key" \
+  "example.com:5459/${key%?}" "example.com:5459/${key}q" "example.com:5459/${key%q}b" \
+  "https://example.com:5459/$key" "example.com:5459/$key " ; do
+  refuses "the address \"$bad\"" "missing or incomplete" lilypad "$bad"
+done
+# If the client in this checkout does not use the address, no library is expected to have it.
+if grep -rqF 'option_env!("LILYPAD_SERVER")' "$(dirname "$release")/../crates/client/src"; then
+  printf '\0old.example.com:5459/%s\0' "$key" > "$work/library"
+  expect "built with it" "" lilypad "old.example.com:5459/$key" "$work/library"
+  refuses "built with an older one" "without the address" lilypad "new.example.com:5459/$key" "$work/library"
+fi
 
 if [[ $failures -gt 0 ]]; then exit 1; fi
 echo "release.sh decides as it should"
