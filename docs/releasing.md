@@ -38,9 +38,9 @@ become prereleases.
 ### If no downloads appear
 
 Open the failed run and press **Re-run jobs > Re-run failed jobs**. Whatever succeeded is kept, and
-files that were already attached are replaced. This is also the cure if GitHub ran out of macOS
-machines, which happens. After more than a week, use *Re-run all jobs*, as the intermediate files
-are gone.
+files that were already attached are replaced. If there is a newer release by now, `latest` stays
+with that one. This is also the cure if GitHub ran out of macOS machines, which happens. After more
+than a week, use *Re-run all jobs*, as the intermediate files are gone.
 
 If the code needs fixing, delete the release **and** its tag, and release again.
 
@@ -97,7 +97,7 @@ Each release checks whether strangers can pull its images, and its summary says 
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | version check, formatting, clippy, tests |
+| [`ci.yml`](../.github/workflows/ci.yml) | pushes to `main`, pull requests | version check, tests of `release.sh`, formatting, clippy, tests |
 | [`release.yml`](../.github/workflows/release.yml) | new version tags, pushes to `release-test`, "Run workflow" | everything below |
 
 The release workflow
@@ -112,7 +112,12 @@ The release workflow
    without it,
 5. builds the server's container image and shakes hands with it, and runs the checks of `ci.yml`,
 6. **only on a tag, and if all of that went well**: attaches the files to the release
-   (`scripts/release.sh`), then pushes the image to ghcr.io, then copies it to Docker Hub.
+   (`scripts/release.sh`), then pushes the image to ghcr.io, then copies it to Docker Hub. Images of
+   several releases wait for each other, and only then is it decided which one is `latest`. (GitHub
+   lets one wait and cancels others that were waiting before it; repeat those with **Re-run failed
+   jobs**.)
+
+`scripts/release-test.sh` tries those decisions with a pretended list of releases.
 
 Without a tag it is a trial, with a version like `0.0.0-test.g1a2b3c4`. The archives are at the
 bottom of the run's page, for signed-in GitHub users, the `publish` job prints what it would have

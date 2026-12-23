@@ -88,9 +88,24 @@ game; to stay on one, put its tag into the repository, such as `:0.2.0`.
 
 ## Limits
 
-To keep one person from using up everything, each address can have 64 connections, open about 6
-rooms per minute, and try about 12 wrong room codes per minute. People who are voted out of a room
-cannot come back to it from their address for ten minutes.
+To keep one person from using up everything, each address can
+
+- have 64 connections (`--max-connections-per-address`). Every player is one, so that is 16 machines
+  with four players each. As many again may be in the middle of connecting; beyond that, the one
+  that has said nothing for longest makes way for the next.
+- open about 6 rooms per minute, after the first 12.
+- try about 12 wrong room codes per minute.
+- bring about 12 new custom maps per minute, after the first 48. Each has to be tried out, which
+  happens for one map per address at a time, and for two on the whole server.
+
+When there are `--max-connections`, those that are still in the middle of connecting make way as
+well, first those from the address that has most of them. So only finished connections can fill the
+server, whether or not there is a proxy.
+
+Whoever is removed from a room, by its host or by a vote, cannot come back for ten minutes. As they
+could claim to be somebody new, nobody new can join that room from the same address meanwhile. The
+others who live there are not affected: who is in the room stays, and who loses the connection can
+return to their place as usual, for 90 seconds.
 
 Addresses of the same machine and of private networks are exempt, since they may stand for many
 people. That includes a proxy in front of the server, so tell the server to believe what the proxy

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The decisions of .github/workflows/release.yml, kept here so that they can be tried anywhere.
 #   scripts/release.sh plan tag|branch <name> <commit>
-#       Refuse a tag that is not vX.Y.Z[-prerelease]; print `version=` and `image_tags=`.
+#       Refuse a tag that is not vX.Y.Z[-prerelease]; print `version=`.
+#   scripts/release.sh image-tags <tag>
+#       Print what to call its container image, as of now: the version, and perhaps `latest`.
 #   scripts/release.sh publish [--dry-run] <tag> <file>...
 #       Attach the files to the tag's release, or create it if there is none.
 #   scripts/release.sh failed <tag>
@@ -13,7 +15,7 @@
 #       $DOCKERHUB_TOKEN. Skipped if they are not set.
 #   scripts/release.sh dockerhub-check
 #       Say which of the three are set, and whether signing in works. Changes nothing there.
-# All but the last two need GH_REPO=owner/name, and the first two `gh`. Explanations go to the run's
+# All but the last two need GH_REPO=owner/name, and the first three `gh`. Explanations go to the run's
 # summary page, or to stderr.
 set -euo pipefail
 
@@ -31,12 +33,11 @@ releases() {
 of_tag() { awk -F'\t' -v tag="$1" '$5 == tag' | sort | sed -n 1p; }
 
 plan() {
-  local type="$1" name="$2" commit="$3" version all release prerelease newest image_tags
+  local type="$1" name="$2" commit="$3" version release
   if [[ "$type" != tag ]]; then
     version="0.0.0-test.g${commit:0:7}"
     say "Trial build $version. Nothing will be published."
     echo "version=$version"
-    echo "image_tags="
     return
   fi
 
@@ -48,8 +49,7 @@ plan() {
     exit 1
   fi
 
-  all="$(releases)"
-  release="$(of_tag "$name" <<< "$all")"
+  release="$(releases | of_tag "$name")"
   if [[ -n "$release" ]]; then
     say "Building $version. The downloads will be attached to the existing release" \
       "[$name]($(page "$name")), usually within 25 minutes."
@@ -58,16 +58,26 @@ plan() {
       "$(page "$name")."
   fi
 
-  # `latest` follows the highest version that is not a prerelease, by name or by checkbox.
-  image_tags="$version"
-  prerelease="$(cut -f2 <<< "$release")"
+  echo "version=$version"
+}
+
+# `latest` follows the highest version that is not a prerelease, by name or by checkbox. To be asked
+# right before pushing: this may be a late second attempt, or another release may have been quicker.
+image-tags() {
+  local name="$1" version="${1#v}" all prerelease newest tags
+  all="$(releases)"
+  tags="$version"
+  prerelease="$(of_tag "$name" <<< "$all" | cut -f2)"
   if [[ "$version" != *-* && "$prerelease" != true ]]; then
     newest="$({ awk -F'\t' '$1 == "false" && $2 == "false" {print $5}' <<< "$all"; echo "$name"; } |
       grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-    if [[ "$newest" == "$name" ]]; then image_tags+=" latest"; fi
+    if [[ "$newest" == "$name" ]]; then
+      tags+=" latest"
+    else
+      say "\`latest\` stays where it is: there is a newer release, $newest." ""
+    fi
   fi
-  echo "version=$version"
-  echo "image_tags=$image_tags"
+  echo "$tags"
 }
 
 publish() {
@@ -274,6 +284,6 @@ dockerhub() {
 command="${1:?usage: see the top of release.sh}"
 shift
 case "$command" in
-  plan | publish | failed | check-public | dockerhub | dockerhub-check) "$command" "$@" ;;
+  plan | image-tags | publish | failed | check-public | dockerhub | dockerhub-check) "$command" "$@" ;;
   *) echo "unknown command: $command" >&2; exit 2 ;;
 esac

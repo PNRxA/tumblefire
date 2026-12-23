@@ -45,7 +45,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      image_tags: ${{ steps.plan.outputs.image_tags }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -369,18 +368,22 @@ jobs:
 
   # Last, so that `latest` never points to something that was not released.
   publish-image:
-    needs: [plan, publish]
+    needs: publish
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    # One release after the other, whatever their tags, or the older one might win `latest`.
+    concurrency:
+      group: publish-image-${{ github.ref_type == 'tag' && 'release' || github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       packages: write
     outputs:
+      tags: ${{ steps.push.outputs.tags }}
       digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/pnrxa/tumblefire-server
-      TAGS: ${{ needs.plan.outputs.image_tags }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -393,31 +396,39 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in $TAGS; do
+          # Not in `plan`, whose answer would still be the old one when this job is repeated.
+          tags="$(scripts/release.sh image-tags "$GITHUB_REF_NAME")"
+          for tag in $tags; do
             docker tag "$IMAGE" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
             echo "- \`$IMAGE:$tag\`" >> "$GITHUB_STEP_SUMMARY"
           done
-          digest="$(docker buildx imagetools inspect "$IMAGE:${TAGS%% *}" --format '{{.Manifest.Digest}}')"
+          digest="$(docker buildx imagetools inspect "$IMAGE:${tags%% *}" --format '{{.Manifest.Digest}}')"
+          echo "tags=$tags" | tee -a "$GITHUB_OUTPUT"
           echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
       - name: Is it public?
         if: github.ref_type == 'tag'
         continue-on-error: true
         env:
           GH_REPO: ${{ github.repository }}
-        run: scripts/release.sh check-public "$IMAGE" "${TAGS%% *}"
+        run: scripts/release.sh check-public "$IMAGE" "${GITHUB_REF_NAME#v}"
 
   # The same image on Docker Hub, if the repository has the settings for it (docs/releasing.md).
   # A job of its own, so that it can fail and be repeated without touching the rest. The only one
   # that sees these secrets, and never in a fork.
   publish-dockerhub:
-    needs: [plan, publish-image]
+    needs: publish-image
     # A trial checks the settings even if the game has failed its tests.
     if: >-
       ${{ !cancelled() && github.repository == 'PNRxA/tumblefire' &&
       (github.ref_type != 'tag' || needs.publish-image.result == 'success') }}
+    # As above. It only moves `latest` if that is still this image on ghcr.io.
+    concurrency:
+      group: publish-dockerhub-${{ github.ref_type == 'tag' && 'release' || github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -441,7 +452,7 @@ jobs:
           DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
           IMAGE: ghcr.io/pnrxa/tumblefire-server
           DIGEST: ${{ needs.publish-image.outputs.digest }}
-          TAGS: ${{ needs.plan.outputs.image_tags }}
+          TAGS: ${{ needs.publish-image.outputs.tags }}
         run: |
           # To read the image, which may still be private.
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin

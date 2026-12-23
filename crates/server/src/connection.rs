@@ -1,4 +1,4 @@
-use crate::limits::{Bucket, identify};
+use crate::limits::{Bucket, Place, identify};
 use crate::rooms::{Command, Rooms, Seat};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -52,7 +52,12 @@ impl Callback for Forwarded<'_> {
     }
 }
 
-pub async fn run(stream: TcpStream, address: IpAddr, rooms: &Rooms) -> anyhow::Result<()> {
+pub async fn run(
+    stream: TcpStream,
+    address: IpAddr,
+    rooms: &Rooms,
+    mut place: Place,
+) -> anyhow::Result<()> {
     stream.set_nodelay(true)?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_SETTINGS_BYTES))
@@ -63,7 +68,14 @@ pub async fn run(stream: TcpStream, address: IpAddr, rooms: &Rooms) -> anyhow::R
     let trust = rooms.config().trust_proxy;
     let callback = Forwarded(if trust { &mut forwarded } else { &mut ignored });
     let accept = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(config));
-    let stream = timeout(HANDSHAKE_TIMEOUT, accept).await.context("handshake timeout")??;
+    let stream = tokio::select! {
+        biased;
+        _ = place.lost() => bail!("made way during the handshake"),
+        accepted = timeout(HANDSHAKE_TIMEOUT, accept) => accepted.context("handshake timeout")??,
+    };
+    if !place.settle() {
+        bail!("made way during the handshake");
+    }
     let mut socket = Socket { stream, control_frames: CONTROL_FRAMES };
     let peer = forwarded.and_then(identify);
     let _visit = match peer {

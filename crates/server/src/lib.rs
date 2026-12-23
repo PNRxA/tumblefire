@@ -13,12 +13,12 @@ mod rooms;
 
 pub use rooms::ServerConfig;
 
+use limits::Door;
 use rooms::Rooms;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
@@ -37,7 +37,7 @@ pub async fn serve_until(
     settings: ServerConfig,
     shutdown: impl Future<Output = ()>,
 ) {
-    let slots = Arc::new(Semaphore::new(settings.max_connections));
+    let door = Door::default();
     let rooms = Arc::new(Rooms::new(settings));
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
@@ -50,15 +50,14 @@ pub async fn serve_until(
         };
         match accepted {
             Ok((stream, peer)) => {
-                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                let Some(place) = door.arrive(peer.ip(), rooms.config()) else {
                     tracing::warn!(%peer, "turned away: too many connections");
                     continue;
                 };
                 let rooms = rooms.clone();
                 connections.spawn(async move {
-                    let _slot = slot;
                     tracing::debug!(%peer, "connected");
-                    if let Err(e) = connection::run(stream, peer.ip(), &rooms).await {
+                    if let Err(e) = connection::run(stream, peer.ip(), &rooms, place).await {
                         tracing::debug!(%peer, "connection ended: {e:#}");
                     }
                 });

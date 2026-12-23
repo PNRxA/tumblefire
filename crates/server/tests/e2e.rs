@@ -222,11 +222,35 @@ async fn limits_on_rooms_and_connections() {
     let refused = HeadlessClient::join(&url, "B", create).await;
     assert!(refused.is_err_and(|e| e.to_string().contains("ServerFull")));
     let _b = HeadlessClient::join(&url, "B", RoomSelector::Quick).await.unwrap();
-    // Two that never say anything use up what is left.
-    let address = url.strip_prefix("ws://").unwrap();
-    let _idle = (TcpStream::connect(address).await, TcpStream::connect(address).await);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(HeadlessClient::join(&url, "C", RoomSelector::Quick).await.is_err());
+    let _c = HeadlessClient::join(&url, "C", RoomSelector::Quick).await.unwrap();
+    assert!(HeadlessClient::join(&url, "D", RoomSelector::Quick).await.is_err());
+}
+
+/// Only those who say something can use up the places.
+#[tokio::test(start_paused = true)]
+async fn silent_sockets_keep_nobody_out() {
+    for trust_proxy in [false, true] {
+        let settings =
+            ServerConfig { bot_fill: 0, max_connections: 10, trust_proxy, ..Default::default() };
+        let url = start_server_with(settings).await;
+        let address = url.strip_prefix("ws://").unwrap();
+        let mut witness = HeadlessClient::join(&url, "W", RoomSelector::Quick).await.unwrap();
+        let mut silent = vec![];
+        let mut players = vec![];
+        for i in 0..9 {
+            for _ in 0..12 {
+                silent.push(TcpStream::connect(address).await.unwrap());
+            }
+            // Long enough for all to be accepted, and not for any to be given up.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            witness.send(&ClientMsg::Ping { time: i }).await.unwrap();
+            let name = i.to_string();
+            players.push(HeadlessClient::join(&url, &name, RoomSelector::Quick).await.unwrap());
+        }
+        let pong = |m: &ServerMsg| matches!(m, ServerMsg::Pong { time: 8, .. }).then_some(());
+        wait_for(&mut witness, pong).await;
+        assert!(HeadlessClient::join(&url, "Late", RoomSelector::Quick).await.is_err());
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -447,23 +471,55 @@ async fn an_abandoned_room_waits_for_its_players() {
 
 // ---------------------------------------------------------------- abuse
 
-/// Says hello through a pretended proxy, from a certain address.
-async fn from_address(url: &str, address: &str, room: RoomSelector) -> Result<Welcome, ServerMsg> {
-    let mut request = url.into_client_request().unwrap();
-    // Whatever clients claim themselves comes first.
-    let header = format!("198.51.100.7, {address}");
-    request.headers_mut().insert("x-forwarded-for", header.parse().unwrap());
-    let (mut socket, _) = connect_async(request).await.unwrap();
-    let _ = socket.send(Message::binary(encode(&ClientMsg::Hello(hello("X", room))))).await;
-    loop {
-        match futures_util::StreamExt::next(&mut socket).await.unwrap().unwrap() {
-            Message::Binary(bytes) => match decode(&bytes).unwrap() {
-                ServerMsg::Welcome(welcome) => return Ok(*welcome),
-                other => return Err(other),
-            },
-            _ => continue,
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+/// Somebody who comes through a pretended proxy, from a certain address.
+struct Caller {
+    socket: Socket,
+    welcome: Welcome,
+}
+
+impl Caller {
+    async fn join(url: &str, address: &str, hello: Hello) -> Result<Self, ServerMsg> {
+        let mut request = url.into_client_request().unwrap();
+        // Whatever clients claim themselves comes first.
+        let header = format!("198.51.100.7, {address}");
+        request.headers_mut().insert("x-forwarded-for", header.parse().unwrap());
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        let _ = socket.send(Message::binary(encode(&ClientMsg::Hello(hello)))).await;
+        match Self::next(&mut socket).await {
+            ServerMsg::Welcome(welcome) => Ok(Self { socket, welcome: *welcome }),
+            other => Err(other),
         }
     }
+
+    async fn next(socket: &mut Socket) -> ServerMsg {
+        loop {
+            let message = futures_util::StreamExt::next(socket).await.unwrap().unwrap();
+            if let Message::Binary(bytes) = message {
+                return decode(&bytes).unwrap();
+            }
+        }
+    }
+
+    async fn send(&mut self, msg: &ClientMsg) {
+        self.socket.send(Message::binary(encode(msg))).await.unwrap();
+    }
+
+    async fn wait_for<T>(&mut self, pick: impl Fn(&ServerMsg) -> Option<T>) -> T {
+        let search = async {
+            loop {
+                if let Some(found) = pick(&Self::next(&mut self.socket).await) {
+                    return found;
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), search).await.expect("nothing of the kind")
+    }
+}
+
+async fn from_address(url: &str, address: &str, room: RoomSelector) -> Result<Welcome, ServerMsg> {
+    Caller::join(url, address, hello("X", room)).await.map(|caller| caller.welcome)
 }
 
 fn hello(name: &str, room: RoomSelector) -> Hello {
@@ -695,4 +751,132 @@ async fn removed_people_stay_out() {
     assert!(back.is_err_and(|e| e.to_string().contains("Kicked")));
     // This address could be anybody's, so others can still come.
     HeadlessClient::join(&url, "Friend", room).await.unwrap();
+}
+
+/// Everybody in a house has the same address.
+#[tokio::test(start_paused = true)]
+async fn housemates_of_the_removed_can_return() {
+    const HOME: &str = "203.0.113.5";
+    let settings = ServerConfig { trust_proxy: true, bot_fill: 0, ..Default::default() };
+    let url = start_server_with(settings).await;
+    let mut host = Caller::join(&url, HOME, hello("Host", PRIVATE)).await.unwrap();
+    let room = RoomSelector::Code(host.welcome.room.code.clone());
+    let mate = Caller::join(&url, HOME, hello("Mate", room.clone())).await.unwrap();
+    let mut pest = Caller::join(&url, HOME, hello("Pest", room.clone())).await.unwrap();
+    host.send(&ClientMsg::Kick { target: pest.welcome.you }).await;
+    pest.wait_for(|m| matches!(m, ServerMsg::Error { code: ErrorCode::Kicked, .. }).then_some(()))
+        .await;
+
+    // The pest does not get in, whatever they say.
+    for rejoin in [Some(pest.welcome.rejoin), None, Some(RejoinToken(7))] {
+        let back = Hello { rejoin, ..hello("Pest", room.clone()) };
+        let why = refused(Caller::join(&url, HOME, back).await.map(|c| c.welcome));
+        assert_eq!(why.0, ErrorCode::Kicked);
+        assert!(why.1.contains("at your address"), "{}", why.1);
+    }
+    // The others lose their connections for a moment.
+    let were = [mate.welcome.clone(), host.welcome.clone()];
+    drop((mate, host));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut back = vec![];
+    for was in were {
+        let again = Hello { rejoin: Some(was.rejoin), ..hello("Back", room.clone()) };
+        let caller = Caller::join(&url, HOME, again).await.unwrap();
+        assert_eq!(caller.welcome.you, was.you);
+        back.push(caller);
+    }
+    // Somebody new has to wait, unless they live elsewhere.
+    from_address(&url, "203.0.113.6", room.clone()).await.unwrap();
+    assert_eq!(refused(from_address(&url, HOME, room).await).0, ErrorCode::Kicked);
+}
+
+/// So many maps that look fine until somebody starts there, which is quickly found out.
+fn traps(count: usize) -> Vec<MapDef> {
+    let mut map = tumblefire_core::maps::all().remove(0);
+    map.statics.clear();
+    (0..count).map(|i| MapDef { name: format!("Trap {i}"), ..map.clone() }).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_address_cannot_have_all_maps_tried_out() {
+    let settings = ServerConfig { trust_proxy: true, bot_fill: 0, ..Default::default() };
+    let url = start_server_with(settings).await;
+    let mut answers = vec![];
+    // Another room each time.
+    for _ in 0..7 {
+        let mut c = Caller::join(&url, "203.0.113.5", hello("H", PRIVATE)).await.unwrap();
+        let mut settings = c.welcome.settings.clone();
+        settings.custom_maps = traps(MAX_CUSTOM_MAPS);
+        c.send(&ClientMsg::SetSettings(settings)).await;
+        answers.push(c.wait_for(bad_request).await);
+    }
+    assert!(answers[..6].iter().all(|why| why.contains("Trap 0")), "{answers:?}");
+    assert_eq!(answers[6], "too many new maps, wait a minute");
+    // Others are not affected.
+    let mut c = Caller::join(&url, "203.0.113.6", hello("H", PRIVATE)).await.unwrap();
+    let mut settings = c.welcome.settings.clone();
+    settings.custom_maps = traps(1);
+    c.send(&ClientMsg::SetSettings(settings)).await;
+    assert!(c.wait_for(bad_request).await.contains("Trap 0"));
+}
+
+/// Whatever the host does while maps are being tried out is newer than the request with the maps.
+#[tokio::test(start_paused = true)]
+async fn the_last_word_counts() {
+    let url = start_server().await;
+    let mut map = tumblefire_core::maps::all().remove(0);
+    let maps: Vec<MapDef> = (0..3)
+        .map(|i| {
+            map.name = format!("Mine {i}");
+            map.clone()
+        })
+        .collect();
+    for case in 0..4 {
+        let mut host = HeadlessClient::join(&url, "Host", PRIVATE).await.unwrap();
+        let old = host.welcome.settings.clone();
+        let mut first = old.clone();
+        (first.custom_maps, first.bot_fill, first.lives) = (maps.clone(), 5, 1);
+        let mut last = first.clone();
+        let then = match case {
+            // Everything anew, without the maps.
+            0 => {
+                (last.custom_maps, last.bot_fill, last.public) = (vec![], 2, !old.public);
+                ClientMsg::SetSettings(last.clone())
+            }
+            // The same, with the maps.
+            1 => {
+                (last.bot_fill, last.lives) = (2, 4);
+                ClientMsg::SetSettings(last.clone())
+            }
+            // Only one thing.
+            2 => {
+                last.bot_fill = 2;
+                ClientMsg::SetBotFill(2)
+            }
+            // What the room still has.
+            _ => {
+                last.bot_fill = old.bot_fill;
+                ClientMsg::SetBotFill(old.bot_fill)
+            }
+        };
+        host.send(&ClientMsg::SetSettings(first)).await.unwrap();
+        host.send(&then).await.unwrap();
+        // The clock stands still during the trial, so this is long enough for all to be over.
+        let mut settings = old;
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            match host.recv().await.unwrap() {
+                ServerMsg::Events(batch) => {
+                    for event in batch.events {
+                        if let GameEvent::SettingsChanged(new) = event {
+                            settings = new;
+                        }
+                    }
+                }
+                ServerMsg::Error { message, .. } => panic!("case {case}: {message}"),
+                _ => {}
+            }
+        }
+        assert!(settings == last, "case {case}: {} {}", settings.bot_fill, settings.lives);
+    }
 }

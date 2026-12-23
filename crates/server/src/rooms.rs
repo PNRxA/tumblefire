@@ -33,7 +33,7 @@ pub struct ServerConfig {
     pub max_rooms: usize,
     /// Sockets, including those that have not joined a room yet.
     pub max_connections: usize,
-    /// Not for local addresses.
+    /// The same number may be in the middle of the handshake. Not for local addresses.
     pub max_connections_per_address: usize,
     /// Believe a proxy that says who somebody is with `X-Forwarded-For`.
     pub trust_proxy: bool,
@@ -93,10 +93,9 @@ pub enum Command {
         from: Sender,
         msg: ClientMsg,
     },
-    /// Settings whose maps have been tried out, or what is wrong with them.
+    /// The maps of the [`Request`] have been tried out. What is wrong with them, if anything.
     Vetted {
-        from: Sender,
-        result: Result<Box<RoomSettings>, String>,
+        result: Result<(), String>,
     },
     Disconnected {
         from: Sender,
@@ -209,7 +208,7 @@ impl Rooms {
                 Ok(Err(JoinError::Barred)) => {
                     return Err((
                         ErrorCode::Kicked,
-                        "you were removed from that room not long ago",
+                        "somebody at your address was removed from that room not long ago",
                     ));
                 }
                 Err(_) => continue,
@@ -293,7 +292,8 @@ impl Rooms {
             clients: BTreeMap::new(),
             sessions: 0,
             barred: vec![],
-            vetting: false,
+            request: None,
+            visitors: self.visitors.clone(),
             trials: self.trials.clone(),
             commands: handle.commands.downgrade(),
             listing: handle.listing.clone(),
@@ -380,6 +380,14 @@ struct Client {
     peer: Option<IpAddr>,
 }
 
+/// Settings that wait until their maps have been tried out.
+struct Request {
+    from: Sender,
+    maps: Vec<MapDef>,
+    /// `None` if the host has decided otherwise by now.
+    settings: Option<Box<RoomSettings>>,
+}
+
 struct RoomTask {
     code: String,
     room: Room,
@@ -388,8 +396,9 @@ struct RoomTask {
     sessions: u64,
     /// Where people came from who have been removed, and until when they are kept out.
     barred: Vec<(IpAddr, Instant)>,
-    /// Maps are being tried out.
-    vetting: bool,
+    /// Maps are being tried out for it.
+    request: Option<Request>,
+    visitors: Visitors,
     trials: Arc<Semaphore>,
     /// For the results.
     commands: mpsc::WeakSender<Command>,
@@ -440,7 +449,7 @@ impl RoomTask {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Join { peer, reply, .. } if self.keeps_out(peer) => {
+            Command::Join { guest, peer, reply } if self.keeps_out(&guest, peer) => {
                 let _ = reply.send(Err(JoinError::Barred));
             }
             Command::Join { guest, peer, reply } => {
@@ -475,12 +484,12 @@ impl RoomTask {
                 // delivery removes the player again.
                 let _ = reply.send(result);
             }
-            Command::Vetted { from, result } => self.vetted(from, result),
+            Command::Vetted { result } => self.vetted(result),
             Command::Message { from, .. } | Command::Disconnected { from }
                 if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) => {}
             Command::Message { from, msg: ClientMsg::Leave } => self.remove(from.id, "left"),
             Command::Message { from, msg: ClientMsg::SetSettings(new) } => self.vet(from, new),
-            Command::Message { from, msg } => self.room.handle_msg(from.id, msg),
+            Command::Message { from, msg } => self.pass_on(from, msg),
             Command::Disconnected { from } => self.remove(from.id, "disconnected"),
             Command::Close => {}
         }
@@ -488,10 +497,27 @@ impl RoomTask {
         self.publish();
     }
 
-    fn keeps_out(&mut self, peer: Option<IpAddr>) -> bool {
+    /// Whether they come from where somebody was removed. That may be a whole household, so those
+    /// who prove that they are somebody else, by coming back to their own place, may do so. (The
+    /// room itself does not take back the one who was removed.)
+    fn keeps_out(&mut self, guest: &Guest, peer: Option<IpAddr>) -> bool {
         let now = Instant::now();
         self.barred.retain(|(_, until)| now < *until);
         peer.is_some_and(|peer| self.barred.iter().any(|(ip, _)| *ip == peer))
+            && !guest.token.is_some_and(|token| self.room.knows(token))
+    }
+
+    fn pass_on(&mut self, from: Sender, msg: ClientMsg) {
+        let before = self.room.settings().bot_fill;
+        let decides = matches!(msg, ClientMsg::SetBotFill(_)) && self.room.host() == Some(from.id);
+        self.room.handle_msg(from.id, msg);
+        // This is newer than what waits for its maps. Nothing else changes with such messages.
+        let bot_fill = self.room.settings().bot_fill;
+        if (decides || bot_fill != before)
+            && let Some(settings) = self.request.as_mut().and_then(|r| r.settings.as_mut())
+        {
+            settings.bot_fill = bot_fill;
+        }
     }
 
     /// Disconnects those whom the room has removed.
@@ -512,41 +538,67 @@ impl RoomTask {
 
     /// Has new maps tried out elsewhere, so that the room does not stand still meanwhile.
     fn vet(&mut self, from: Sender, new: Box<RoomSettings>) {
-        let maps: Vec<MapDef> = self.room.unvetted_maps(&new).into_iter().cloned().collect();
-        if maps.is_empty() {
-            return self.room.set_settings_vetted(from.id, *new);
-        }
         if !self.room.accepts_settings(from.id, &new) {
             return;
         }
-        if self.vetting {
+        let maps: Vec<MapDef> = self.room.unvetted_maps(&new).into_iter().cloned().collect();
+        if maps.is_empty() {
+            // Settings replace all earlier ones, also those that are still waiting.
+            if let Some(request) = &mut self.request {
+                request.settings = None;
+            }
+            return self.room.set_settings_vetted(from.id, *new);
+        }
+        if let Some(request) = &mut self.request {
+            // Something else has changed since.
+            if request.from == from && request.maps == maps {
+                request.settings = Some(new);
+                return;
+            }
             return self.room.refuse(from.id, "still trying out the previous maps");
         }
-        self.vetting = true;
-        let (trials, commands) = (self.trials.clone(), self.commands.clone());
+        let peer = self.clients.get(&from.id).and_then(|c| c.peer);
+        if !self.visitors.may_bring_maps(peer, maps.len()) {
+            return self.room.refuse(from.id, "too many new maps, wait a minute");
+        }
+        self.request = Some(Request { from, maps: maps.clone(), settings: Some(new) });
+        let (visitors, trials) = (self.visitors.clone(), self.trials.clone());
+        let commands = self.commands.clone();
         tokio::spawn(async move {
-            let _permit = trials.acquire_owned().await;
-            let trial = move || {
-                let verdict = maps
-                    .iter()
-                    .try_for_each(|map| validate_fully(map).map_err(|e| map_problem(map, &e)));
-                verdict.map(|()| new)
-            };
-            let result = tokio::task::spawn_blocking(trial).await;
-            let result = result.unwrap_or_else(|_| Err("the maps cannot be tried out".into()));
+            let mut result = Ok(());
+            for map in maps {
+                // For each map anew, or a few long lists would hold up everybody else.
+                let turn = visitors.turn(peer).await;
+                let permit = trials.clone().acquire_owned().await;
+                if commands.upgrade().is_none() {
+                    return;
+                }
+                // The permits belong to the work, which goes on even if nobody waits for it.
+                let trial = move || {
+                    let _permits = (turn, permit);
+                    validate_fully(&map).map_err(|e| map_problem(&map, &e))
+                };
+                let verdict = tokio::task::spawn_blocking(trial).await;
+                result = verdict.unwrap_or_else(|_| Err("the maps cannot be tried out".into()));
+                if result.is_err() {
+                    break;
+                }
+            }
             if let Some(commands) = commands.upgrade() {
-                let _ = commands.send(Command::Vetted { from, result }).await;
+                let _ = commands.send(Command::Vetted { result }).await;
             }
         });
     }
 
-    fn vetted(&mut self, from: Sender, result: Result<Box<RoomSettings>, String>) {
-        self.vetting = false;
+    fn vetted(&mut self, result: Result<(), String>) {
+        let Some(Request { from, settings: Some(settings), .. }) = self.request.take() else {
+            return;
+        };
         if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) {
             return;
         }
         match result {
-            Ok(settings) => self.room.set_settings_vetted(from.id, *settings),
+            Ok(()) => self.room.set_settings_vetted(from.id, *settings),
             Err(why) => self.room.refuse(from.id, &why),
         }
     }
