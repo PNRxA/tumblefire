@@ -90,7 +90,7 @@ jobs:
           - { platform: linux-x86_64, os: ubuntu-22.04 }
           - { platform: windows-x86_64, os: windows-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env: &build-env
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -168,7 +168,7 @@ jobs:
         include:
           - { platform: macos-universal, os: macos-15-intel } # cross-compiles for arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env: *build-env
     steps: *build
 
@@ -294,7 +294,7 @@ jobs:
         run: |
           codesign --verify --deep --strict --verbose=2 game/Tumblefire.app
           lipo -info game/Tumblefire.app/Contents/{MacOS/Tumblefire,Frameworks/*.dylib}
-      - name: Play offline, then against the server, without a display
+      - name: Play offline, as a host, and against the server, without a display
         # A step that takes too long fails; a job that does is merely cancelled.
         timeout-minutes: 5
         run: |
@@ -310,6 +310,10 @@ jobs:
             grep -q "joined room" "$log" && ! grep -q "without sound" "$log"
           }
           play offline.log --local
+          grep -q "address built in: yes" offline.log
+          # Host for friends as well. Nothing listens at this address, so that no real server is asked.
+          LILYPAD_SERVER=127.0.0.1:9/25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkena \
+            play hosting.log --host-online
           server/tumblefire-server --port 7777 &
           sleep 2
           play online.log --connect=ws://127.0.0.1:7777
