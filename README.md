@@ -83,8 +83,10 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
 
 ## Rules
 
-- **A round** ends when at most one blob is left; that one scores. Leaving the arena counts as
-  leaving life. The first to win **five** rounds wins the match, and the next one starts by itself.
+- **A round** ends when at most one blob is left; that one scores. Falling out of the
+  arena counts as leaving life. Off its side, you have three seconds to make it back, unless you
+  are more than some 8 m beyond the edge. The first to win **five** rounds wins the match, and the
+  next one starts by itself.
 - **Cards**: after each round, everybody but its winner chooses one of three. They last until the
   end of the match.
 - **Sudden death**: after 40 seconds, the arena closes in.

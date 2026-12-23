@@ -457,6 +457,220 @@ fn ring_out_credits_the_last_attacker() {
     assert_eq!(t.count(died), 1);
 }
 
+// ---------------------------------------------------------------- off the side
+
+/// Where the time starts to run in [`arena`], and where falling ends.
+const LINE: f32 = 17.5;
+const BOTTOM: f32 = 10.5;
+/// Longer than anybody may stay out.
+const TOO_LONG: u32 = ticks(MapDef::SIDE_SECONDS) + 1;
+
+/// The arena with these floors instead, each from one x to another.
+fn floors(of: &[(f32, f32)]) -> MapDef {
+    let floor = |&(a, b): &(f32, f32)| StaticDef::block((a + b) / 2.0, 6.0, b - a, 2.0);
+    MapDef { statics: of.iter().map(floor).collect(), ..arena() }
+}
+fn ring_outs(t: &Test) -> usize {
+    t.count(|e| matches!(e, GameEvent::Died { cause: DamageKind::RingOut, .. }))
+}
+/// Gives blob 0 that much more speed, the way an explosion does.
+fn throw(t: &mut Test, vel: Vec2) {
+    let (speed, to) = (vel.length(), vel.normalize_or(Vec2::ZERO));
+    // They lift a little.
+    let k = -0.3 * to.y + (0.09 * to.y * to.y + 0.91).sqrt();
+    let away = to * k + vec2(0.0, 0.3);
+    // It goes off after they have moved.
+    let at = t.pos(0) + t.state(0).vel.get() * tumblefire_core::DT;
+    t.sim.blast(at - away * 0.4, 1.0, 0.0, speed);
+    t.run(1);
+}
+
+/// With nothing but what everybody has: a jump just in time, steering, and the recoil of the gun.
+#[test]
+fn one_can_come_back_from_off_the_side() {
+    let mut t = Test::plain(floors(&[(-15.5, 15.5)]), &[vec2(15.3, STAND)]);
+    throw(&mut t, vec2(14.0, -4.0));
+    let (mut far, mut out) = (0f32, 0);
+    for tick in 0..180 {
+        let mut b = Buttons::FIRE;
+        b.set(Buttons::JUMP, tick == 0);
+        let aim = t.pos(0) + vec2(5.0, 0.0);
+        t.input(0, -1.0, aim, b);
+        t.run(1);
+        assert!(t.sim.blobs()[&0].alive(), "after {tick} ticks at {:?}", t.pos(0));
+        far = far.max(t.pos(0).x);
+        out += (t.pos(0).x > LINE) as u32;
+    }
+    assert!(far > LINE + 1.0 && out > 20, "hardly left: {far}, {out} ticks");
+    assert!(t.pos(0).x < 15.5, "{:?}", t.pos(0));
+}
+
+#[test]
+fn too_far_off_the_side_is_out() {
+    // Without falling meanwhile, as far as possible.
+    let mut t = Test::plain(floors(&[(-15.5, 15.5)]), &[vec2(15.0, -6.0)]);
+    throw(&mut t, vec2(38.0, -4.0));
+    let mut last = t.pos(0);
+    while t.sim.blobs()[&0].alive() {
+        last = t.pos(0);
+        t.run(1);
+    }
+    let end = LINE + MapDef::SIDE_REACH;
+    let died = t.pos(0);
+    assert!(last.x <= end && died.x > end && died.y < BOTTOM, "{last:?} to {died:?}");
+    assert_eq!(ring_outs(&t), 1);
+    assert!(t.sim.tick() < 60, "{} ticks", t.sim.tick());
+}
+
+#[test]
+fn nobody_stays_off_the_side() {
+    let mut t = Test::plain(floors(&[(-15.0, 24.0)]), &[vec2(LINE + 2.0, STAND)]);
+    // Two have passed already.
+    t.run(TOO_LONG - 3);
+    assert!(t.sim.blobs()[&0].alive());
+    t.run(1);
+    assert_eq!(ring_outs(&t), 1);
+}
+
+#[test]
+fn coming_back_starts_the_time_anew() {
+    let mut t = Test::plain(floors(&[(-15.0, 24.0)]), &[vec2(LINE + 0.3, STAND)]);
+    let mut out = 0;
+    for _ in 0..4 {
+        t.run(ticks(2.0));
+        assert!(t.pos(0).x > LINE);
+        for axis in [-1.0, 1.0] {
+            while (t.pos(0).x > LINE) == (axis < 0.0) {
+                t.input(0, axis, vec2(0.0, 0.0), Buttons::empty());
+                t.run(1);
+            }
+            t.input(0, 0.0, vec2(0.0, 0.0), Buttons::empty());
+            t.run(10);
+        }
+        out += ticks(2.0);
+    }
+    assert!(out > 2 * TOO_LONG && ring_outs(&t) == 0);
+    t.run(TOO_LONG);
+    assert_eq!(ring_outs(&t), 1);
+}
+
+/// Wherever it happens, and no lower than ever.
+#[test]
+fn falling_out_is_the_end() {
+    for x in [0.0, LINE + 3.0] {
+        let mut t = Test::plain(floors(&[(-15.0, -10.0)]), &[vec2(x, 5.0)]);
+        let mut last = t.pos(0);
+        while t.sim.blobs()[&0].alive() {
+            last = t.pos(0);
+            t.run(1);
+        }
+        assert!(last.y <= BOTTOM && t.pos(0).y > BOTTOM, "{last:?} to {:?}", t.pos(0));
+        assert!(t.sim.tick() < TOO_LONG && ring_outs(&t) == 1);
+    }
+}
+
+/// Whoever knocked somebody off the side gets the credit, however long it takes. But only they.
+#[test]
+fn time_off_the_side_does_not_wash_off_the_blame() {
+    for (wait, blamed) in [(3.0, Some(0)), (4.5, None)] {
+        let map = floors(&[(-15.0, 24.0)]);
+        let mut t = Test::plain(map, &[vec2(5.0, STAND), vec2(LINE - 0.5, STAND)]);
+        t.sim.damage_blob(1, 5.0, Some(0), DamageKind::Bullet, vec2(1.0, 0.0));
+        t.run(ticks(wait));
+        t.input(1, 1.0, vec2(0.0, 0.0), Buttons::empty());
+        while t.pos(1).x < LINE + 1.0 {
+            t.run(1);
+        }
+        t.input(1, 0.0, vec2(0.0, 0.0), Buttons::empty());
+        t.run(TOO_LONG);
+        let killer = t.events.iter().find_map(|e| match e {
+            GameEvent::Died { id: 1, killer, cause: DamageKind::RingOut, .. } => Some(*killer),
+            _ => None,
+        });
+        assert_eq!(killer, Some(blamed), "after {wait} s");
+    }
+}
+
+#[test]
+fn off_the_side_is_no_hiding_place() {
+    let at = vec2(LINE + 4.0, STAND);
+    // Sudden death,
+    let mut t = Test::plain(floors(&[(-15.0, 24.0)]), &[at]);
+    t.sim.set_closing(0.05);
+    t.run(90);
+    assert!(t.damage(0, DamageKind::SuddenDeath) > 10);
+    // and bullets.
+    let mut t = Test::plain(floors(&[(-15.0, 24.0)]), &[at, vec2(12.0, STAND)]);
+    t.tap(1, at, Buttons::FIRE);
+    t.run(40);
+    assert!(t.damage(0, DamageKind::Bullet) > 10);
+}
+
+/// From how many throws one can come back, how far out, and how long that takes, for tuning:
+/// `cargo test --release -p tumblefire-core --test sim way_back_report -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn way_back_report() {
+    // One way to go about it: when to jump, and where and from when on to fire. Returns how far
+    // over the line that went, and for how long.
+    let attempt = |t: &mut Test, stats: &Stats, how: (u32, u32, Vec2)| {
+        let (mut far, mut out) = (0f32, 0);
+        for tick in 0..240 {
+            let mut b = Buttons::empty();
+            b.set(Buttons::JUMP, tick == how.0 || stats.glide && tick > how.0 + 2);
+            b.set(Buttons::FIRE, tick >= how.1);
+            t.input(0, -1.0, t.sim.blob_pos(0).unwrap() + how.2, b);
+            t.run(1);
+            if !t.sim.blobs()[&0].alive() {
+                return None;
+            }
+            let state = t.state(0);
+            far = far.max(state.pos.get().x - LINE);
+            out += (state.pos.get().x > LINE) as u32;
+            if state.flags.contains(PlayerFlags::GROUNDED) && tick > 5 {
+                return Some((far, out as f32 / TICK_RATE as f32));
+            }
+        }
+        None
+    };
+    let aims = [vec2(0.0, 5.0), vec2(4.0, 4.0), vec2(5.0, 0.0)];
+    let ways = || {
+        let times = (0..=42).step_by(6).flat_map(|j| (0..=36).step_by(6).map(move |f| (j, f)));
+        times.flat_map(move |(j, f)| aims.map(|aim| (j, f, aim)))
+    };
+    let throws = || (0..=3).flat_map(|up| (3..=12).map(move |v| vec2(v as f32, -2.0 * up as f32)));
+    for cards in [&[][..], &["Spring Loaded"], &["Dandelion"]] {
+        let stats = with(cards);
+        for (ends, jumping) in [(12.0, false), (12.0, true), (15.5, false), (15.5, true)] {
+            let (mut inside, mut back, mut far, mut long) = (0, 0, 0f32, 0f32);
+            for vel in throws() {
+                let done = ways().filter_map(|how| {
+                    let from = vec2(ends - 0.2, STAND);
+                    let mut t = Test::new(floors(&[(-ends, ends)]), &[(from, stats.clone())]);
+                    if jumping {
+                        t.tap(0, vec2(0.0, 0.0), Buttons::JUMP);
+                        t.run(25);
+                    }
+                    throw(&mut t, vel * 2.0);
+                    attempt(&mut t, &stats, how)
+                });
+                let done: Vec<(f32, f32)> = done.collect();
+                back += !done.is_empty() as u32;
+                inside += done.iter().any(|d| d.1 == 0.0) as u32;
+                far = done.iter().fold(far, |a, d| a.max(d.0));
+                long = done.iter().fold(long, |a, d| a.max(d.1));
+            }
+            println!(
+                "{cards:?}, floor ends {:.1} m before the line, thrown {}: back from \
+                 {back} of {} throws, from {inside} without crossing it; {far:.1} m, {long:.1} s",
+                LINE - ends,
+                if jumping { "at the top of a jump" } else { "standing" },
+                throws().count()
+            );
+        }
+    }
+}
+
 #[test]
 fn lost_props_are_replaced() {
     let mut map = tumblefire_core::maps::all().remove(0);

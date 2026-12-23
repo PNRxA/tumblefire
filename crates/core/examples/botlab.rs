@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 use tumblefire_core::bots::BotLevel;
+use tumblefire_core::math::vec2;
 use tumblefire_core::protocol::*;
 use tumblefire_core::room::{Room, RoomConfig};
 use tumblefire_core::ticks;
@@ -71,6 +72,9 @@ fn main() {
     let mut spread: BTreeMap<Side, u32> = BTreeMap::new();
     let mut started = 0;
     let mut hill = [0u32; 3];
+    // Who is beyond the side line since when; and how those trips ended.
+    let mut away: BTreeMap<PlayerId, Tick> = BTreeMap::new();
+    let (mut lost, mut returned) = ([0u32; 3], vec![]);
 
     let mut tallies: BTreeMap<BotLevel, Tally> = BTreeMap::new();
     let (mut rounds, mut draws, mut matches, mut sudden, mut fighting) = (0, 0, 0, 0, 0u32);
@@ -92,6 +96,16 @@ fn main() {
         }
         if !playing {
             started = room.sim().tick();
+            away.clear();
+        }
+        let map = &room.sim().map().def;
+        let line = map.half_size.x + map.kill_margin;
+        for p in room.sim().player_states().iter().filter(|p| playing && p.alive()) {
+            if p.pos.get().x.abs() > line {
+                away.entry(p.id).or_insert(room.sim().tick());
+            } else if let Some(since) = away.remove(&p.id) {
+                returned.push((room.sim().tick() - since) as f32 / 60.0);
+            }
         }
         for event in room.last_events().to_vec() {
             let level = |id: PlayerId| room.bot_level(id);
@@ -133,7 +147,14 @@ fn main() {
                 }
                 GameEvent::PulseUsed { id, .. } if playing => on(id, &mut |t| t.pulses += 1),
                 GameEvent::BulletDeflected { by, .. } => on(by, &mut |t| t.deflects += 1),
-                GameEvent::Died { id, killer, cause, .. } if playing => {
+                GameEvent::Died { id, killer, cause, pos, .. } if playing => {
+                    let map = &room.sim().map().def;
+                    let (pos, line) = (pos.get(), map.half_size + vec2(1.0, 1.0) * map.kill_margin);
+                    away.remove(&id);
+                    if cause == DamageKind::RingOut {
+                        let (below, aside) = (pos.y > line.y, pos.x.abs() > line.x);
+                        lost[if !below { 0 } else { 1 + aside as usize }] += 1;
+                    }
                     let credit = if killer.is_some() { "" } else { " (own fault)" };
                     let causes =
                         &mut per_map.entry(room.sim().map().def.name.clone()).or_default().2;
@@ -164,6 +185,15 @@ fn main() {
     let wins: Vec<u32> = spread.values().copied().collect();
     println!("wins per {}: {wins:?}", if teams > 0 { "team" } else { "bot" });
     println!("average fight {:.1} s", fighting as f32 / 60.0 / rounds.max(1) as f32);
+    let [side, below, corner] = lost;
+    println!("ring-outs: {side} at the side, {below} below, {corner} below and beyond the side");
+    returned.sort_by(f32::total_cmp);
+    println!(
+        "trips over the side line: {} came back, half of them within {:.1} s, the last after {:.1} s",
+        returned.len(),
+        returned.get(returned.len() / 2).unwrap_or(&0.0),
+        returned.last().unwrap_or(&0.0)
+    );
     println!(
         "{:.3} ms per tick on average, {:.1} ms at worst",
         elapsed * 1000.0 / total as f64,

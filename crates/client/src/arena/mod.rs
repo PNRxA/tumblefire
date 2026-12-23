@@ -40,6 +40,7 @@ mod reactions;
 mod signs;
 mod slab;
 pub mod stencil;
+mod strays;
 pub mod tags;
 pub mod terrain;
 pub mod theme;
@@ -62,6 +63,7 @@ use ground::Ground;
 use layers::{Flock, Layer, Text};
 use props::Props;
 use std::collections::BTreeMap;
+use strays::Strays;
 use tags::Tags;
 use terrain::Terrain;
 use tumblefire_core::Vec2;
@@ -111,6 +113,7 @@ pub struct Arena {
     particles: Particles,
     stains: Stains,
     tags: Tags,
+    strays: Strays,
     shake: Shake,
     /// Middle of the action at the end of a round, and seconds since.
     finale: Option<(Vector2, f32)>,
@@ -237,6 +240,7 @@ impl Arena {
             particles: Particles::default(),
             stains: Stains::default(),
             tags: Tags::default(),
+            strays: Strays::default(),
             shake: Shake::default(),
             finale: None,
             focus: v2(0.0, 0.0),
@@ -312,6 +316,7 @@ impl Arena {
         let color = |id| self.blobs.get(&id).map_or(Color::WHITE, |b: &Blob| b.look.color);
         self.bullets.update(&frame.bullets, color, dt, &mut self.particles);
         self.tags.update(dt);
+        self.strays.update(view, frame);
         if let Some(pass) = &mut self.pass {
             pass.2 += dt;
         }
@@ -338,6 +343,7 @@ impl Arena {
         self.layers.props.clear();
         self.layers.slabs.clear();
         self.tags.clear();
+        self.strays.clear();
         (self.finale, self.pass) = (None, None);
         let palette = &theme::scenery(map.theme);
         let show = |layer: &Layer, paint: &dyn Fn(&mut Brush)| {
@@ -581,9 +587,18 @@ impl Arena {
                     over,
                     &mut self.text,
                 );
-                tags::paint_offscreen(blob, terrain.half, over);
             }
         }
+        self.strays.paint(
+            view,
+            frame,
+            &self.blobs,
+            seats,
+            terrain.half,
+            self.tags.follow,
+            over,
+            &mut self.text,
+        );
         if let Objective::Bomb { carrier: Some(id), fuse } = frame.objective
             && let Some(blob) = self.blobs.get(&id).filter(|b| b.alive)
         {

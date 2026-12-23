@@ -105,15 +105,18 @@ fn surround(pen: &mut Pen, map: &MapDef, cam: Camera) {
     }
     let frame = Rect2::new(a, b - a);
     pen.round_line(frame.grow(4.0), 6.0, 4.0, rgb(PANEL_HI));
-    // Who gets past this is out.
-    let m = map.kill_margin * cam.zoom;
-    let out = frame.grow(m);
-    let (tl, br) = (out.position, out.position + out.size);
-    let red = rgb(RED).with_alpha(0.35);
-    for (p, q) in
-        [(tl, v2(br.x, tl.y)), (v2(br.x, tl.y), br), (br, v2(tl.x, br.y)), (v2(tl.x, br.y), tl)]
-    {
-        dashes(pen, p, q, 14.0, 2.0, red);
+    // Who gets past the red line is out, and who is past the yellow one has to hurry. The top is
+    // too far away to matter. See `MapDef::is_out`.
+    let (side, low) = (map.half_size.x + map.kill_margin, map.half_size.y + map.kill_margin);
+    let (end, high) = (side + MapDef::SIDE_REACH, -map.half_size.y * 3.0);
+    let mut line = |a: (f32, f32), b: (f32, f32), color: u32| {
+        let (a, b) = (cam.to_screen(vec2(a.0, a.1)), cam.to_screen(vec2(b.0, b.1)));
+        dashes(pen, a, b, 14.0, 2.0, rgb(color).with_alpha(0.45));
+    };
+    for s in [-1.0, 1.0] {
+        line((side * s, high), (side * s, low), YELLOW);
+        line((end * s, high), (end * s, low), RED);
+        line((0.0, low), (end * s, low), RED);
     }
 }
 

@@ -10,7 +10,8 @@ pub struct MapDef {
     pub theme: Theme,
     /// Half extents of the visible arena, centred on the origin (normally 16 x 9).
     pub half_size: Vec2,
-    /// Blobs further than this beyond the arena edge are ringed out.
+    /// Blobs that fall further than this below the arena are ringed out. At the sides, this is
+    /// where their time starts to run: see [`MapDef::astray`] and [`MapDef::is_out`].
     pub kill_margin: f32,
     pub statics: Vec<StaticDef>,
     pub props: Vec<PropDef>,
@@ -464,10 +465,21 @@ impl MapDef {
     pub fn safe_half_size(&self, closing: f32) -> Vec2 {
         self.half_size.lerp(Self::FINAL_HALF_SIZE, closing.clamp(0.0, 1.0))
     }
-    /// Whether a blob here has been knocked out of the arena. Flying out of the top is forgiven
-    /// for a while, since what goes up comes down.
-    pub fn is_out(&self, p: Vec2) -> bool {
+    /// How far beyond the side line one can still turn back, m.
+    pub const SIDE_REACH: f32 = 8.0;
+    /// How long one can stay beyond it in one go, s.
+    pub const SIDE_SECONDS: f32 = 3.0;
+
+    /// Whether a blob here is off the side of the arena. It has [`MapDef::SIDE_SECONDS`] to come
+    /// back over the line.
+    pub fn astray(&self, p: Vec2) -> bool {
         p.x.abs() > self.half_size.x + self.kill_margin
+    }
+    /// Whether a blob here has been knocked out of the arena for good. Falling is what does it;
+    /// at the sides it takes to go [`MapDef::SIDE_REACH`] beyond the line. Flying out of the top
+    /// is forgiven for a while, since what goes up comes down.
+    pub fn is_out(&self, p: Vec2) -> bool {
+        p.x.abs() > self.half_size.x + self.kill_margin + Self::SIDE_REACH
             || p.y > self.half_size.y + self.kill_margin
             || p.y < -self.half_size.y * 3.0
     }

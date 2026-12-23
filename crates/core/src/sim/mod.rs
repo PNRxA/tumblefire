@@ -41,6 +41,8 @@ pub const GRAVITY: f32 = 28.0;
 /// How long a hit counts as the cause of a later ring-out, or a push of a prop as the cause of
 /// what it hits.
 const KILL_CREDIT_TICKS: u32 = crate::ticks(4.0);
+/// How long one may stay off the side of the arena.
+const ASTRAY_TICKS: u32 = crate::ticks(MapDef::SIDE_SECONDS);
 /// Nothing dynamic moves or spins faster than this.
 const MAX_BLOB_SPEED: f32 = 42.0;
 const MAX_PROP_SPEED: f32 = 36.0;
@@ -272,8 +274,18 @@ impl Sim {
     fn ring_out(&mut self, ids: &[PlayerId]) {
         for &id in ids {
             let Some(pos) = self.blobs[&id].body.and(self.blob_pos(id)) else { continue };
-            if self.map.def.is_out(pos) {
-                let killer = self.blobs[&id].recent_attacker(self.tick);
+            let blob = self.blobs.get_mut(&id).expect("id from keys");
+            let killer = blob.recent_attacker(self.tick);
+            if self.map.def.astray(pos) {
+                blob.astray += 1;
+                // Whoever sent it there is not forgotten while it struggles.
+                if let Some(hit) = blob.last_hit.as_mut().filter(|_| killer.is_some()) {
+                    hit.1 += 1;
+                }
+            } else {
+                blob.astray = 0;
+            }
+            if self.map.def.is_out(pos) || blob.astray > ASTRAY_TICKS {
                 self.kill_blob(id, killer, DamageKind::RingOut, -pos);
             }
         }

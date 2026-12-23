@@ -195,6 +195,8 @@ pub struct Bot {
     /// Let go of the glider in order to jump.
     jump_next: bool,
     air_jumps: u8,
+    /// When it went off the side of the arena.
+    astray: Option<Tick>,
 
     aim: f32,
     /// Slowly wandering aiming error, radians.
@@ -232,6 +234,7 @@ impl Bot {
             gliding: false,
             jump_next: false,
             air_jumps: 0,
+            astray: None,
             aim: 0.0,
             error: 0.0,
             trick: None,
@@ -274,6 +277,9 @@ impl Bot {
 
         let mut body = Body::new(&state, stats, self.air_jumps, wall_beside(arena, &state));
         body.water = arena.ambience(pos, stats.radius, 0.0).water;
+        let since = arena.map.def.astray(pos).then(|| self.astray.unwrap_or(arena.tick));
+        self.astray = since;
+        body.astray = since.map_or(0.0, |t| arena.tick.saturating_sub(t) as f32 * DT);
         let threats = threats(arena, me, pos);
         let doomed = self.steer(arena, me, &body, &threats, stats, &skill);
         let t = self.plan_age(arena.tick);
@@ -315,6 +321,7 @@ impl Bot {
         self.progress.1 = 0;
         self.plan = Plan::STAY;
         self.replan_at = 0;
+        self.astray = None;
         self.jump_held = false;
         (self.gliding, self.jump_next) = (false, false);
         self.judged.clear();
@@ -583,7 +590,7 @@ impl Bot {
         let away = (victim.pos.get() - pos).normalize_or(vec2(0.0, -1.0))
             * if stats.pulse_pull { -1.0 } else { 1.0 };
         let lands = victim.pos.get() + away * (stats.pulse_strength * 0.3);
-        let deadly = arena.map.def.is_out(lands) || arena.floor_below(lands, 0.4).is_none();
+        let deadly = arena.map.def.astray(lands) || arena.floor_below(lands, 0.4).is_none();
         let on_hill = brief.hill.is_some_and(|h| h.contains(victim.pos.get()));
         let chance = self.persona.shove * if deadly || on_hill { 1.0 } else { 0.35 };
         let chance = chance * skill.shove;
@@ -841,7 +848,7 @@ mod tests {
     use super::*;
     use crate::cards::CARDS;
     use crate::maps;
-    use crate::protocol::{GameEvent, JumpKind, SpawnKind};
+    use crate::protocol::{GameEvent, JumpKind, MapDef, SpawnKind, StaticDef};
     use crate::sim::Sim;
 
     fn with(cards: &[&str]) -> Stats {
@@ -862,10 +869,11 @@ mod tests {
     /// Holding the button for the glider used to swallow every other jump on the way down.
     #[test]
     fn gliding_bots_still_jump_in_the_air() {
-        let jumps = |card: &str| {
+        let jumps = |card: &str, seed: u64| {
             let map = maps::all().into_iter().find(|m| m.name == "Loose Moorings");
-            let mut sim = Sim::new(map.expect("exists"), 3);
-            let mut bots: Vec<Bot> = (0..4).map(|i| Bot::new(i, BotLevel::Hard)).collect();
+            let mut sim = Sim::new(map.expect("exists"), seed);
+            let mut bots: Vec<Bot> =
+                (0..4).map(|i| Bot::new(seed * 10 + i, BotLevel::Hard)).collect();
             for id in 0..4 {
                 sim.add_blob(id, with(&[card]));
             }
@@ -895,9 +903,41 @@ mod tests {
             }
             jumps
         };
-        let (glider, springs) = (jumps("Dandelion"), jumps("Spring Loaded"));
+        // One match says little: it can be twice as many in the next.
+        let sum = |card: &str| (0..10).map(|seed| jumps(card, seed)).sum::<usize>();
+        let (glider, springs) = (sum("Dandelion"), sum("Spring Loaded"));
         println!("jumps while falling: {glider} with a glider, {springs} without");
         assert!(glider * 3 > springs, "{glider} and {springs}");
+    }
+
+    /// Off the side is not the end, and all of them know.
+    #[test]
+    fn bots_come_back_from_off_the_side() {
+        let def = MapDef {
+            half_size: vec2(16.0, 9.0),
+            kill_margin: 1.5,
+            statics: vec![StaticDef::block(0.0, 6.0, 30.0, 2.0)],
+            spawns: vec![vec2(0.0, 0.0)],
+            ..Default::default()
+        };
+        for level in BotLevel::ALL {
+            let mut back = 0;
+            for seed in 0..20 {
+                let mut sim = Sim::new(def.clone(), seed);
+                let mut bot = Bot::new(seed, level);
+                sim.add_blob(0, Stats::default());
+                let side = if seed % 2 == 0 { 1.0 } else { -1.0 };
+                sim.spawn_blob(0, vec2(side * 20.0, -5.0), 0, SpawnKind::Respawn);
+                for _ in 0..60 * 4 {
+                    let input = think(&sim, &mut bot, 0);
+                    sim.set_input(0, input);
+                    sim.step();
+                }
+                back += sim.blobs()[&0].alive() as u32;
+            }
+            println!("{level:?}: {back} of 20 came back");
+            assert!(back >= 18, "{level:?}: only {back} of 20");
+        }
     }
 
     /// The brawler likes to be close, and used to end up where it would have blown itself up.

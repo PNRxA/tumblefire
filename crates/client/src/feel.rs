@@ -471,6 +471,12 @@ fn cases() -> Vec<Case> {
     company.other = Some(|t| roll(swing(t + 40, 110) * 0.6));
     out.push(company);
 
+    // Over the side line and back, all the time.
+    let mut pier = flat();
+    pier.statics = vec![StaticDef::block(10.0, 7.0, 32.0, 2.0)];
+    pier.spawns = vec![vec2(17.0, 5.4)];
+    out.push(case("off the side", pier, |t| roll(swing(t, 60)).press(Buttons::JUMP, t % 50 < 12)));
+
     let zone = |kind, x: f32, y: f32, w: f32, h: f32| {
         let (pos, half) = (vec2(x, y), vec2(w / 2.0, h / 2.0));
         MapDef { zones: vec![ZoneDef { kind, pos, half }], ..flat() }
@@ -628,6 +634,7 @@ fn own_movement_is_predicted_exactly() {
             "bounce pad",
             "own recoil",
             "pulse dash",
+            "off the side",
             "wind",
             "ceiling",
             "swimming",

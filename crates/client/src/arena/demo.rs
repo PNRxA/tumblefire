@@ -1,7 +1,8 @@
 //! `--fx-demo[=option,...]`: a local match on a map with one of everything, with extra events and
 //! states mixed in. For looking at effects without waiting for them to happen.
 //!
-//! Options: a theme name (`dusk`, `neon`, ... all of `Theme`), `calm` (no extra events) and `closing` (sudden death from the start).
+//! Options: a theme name (`dusk`, `neon`, ... all of `Theme`), `calm` (no extra events), `closing` (sudden death from the start)
+//! and `astray` (most players are off the sides).
 //!
 //! With the name of a real map (`siege-works`, ...) it plays that one, unadorned. `cards` then hands
 //! out some cards at the start of each match, `fresh` the newest ones; `absurd` hands out the piles that fill the arena with
@@ -25,6 +26,7 @@ pub struct Demo {
     tick: u32,
     calm: bool,
     closing: bool,
+    astray: bool,
     /// Who gets which cards when a match starts.
     piles: Vec<(PlayerId, Vec<CardId>)>,
     /// Explosive bullets seen, so that their hits can blow up.
@@ -102,6 +104,7 @@ impl Demo {
             tick: 0,
             calm,
             closing: has("closing"),
+            astray: has("astray"),
             piles,
             bullets: BTreeMap::new(),
         }
@@ -187,6 +190,22 @@ impl Demo {
             }
             for p in &mut s.players {
                 p.status = STATUS[(p.id as u32 + self.tick / 240) as usize % 9];
+            }
+        }
+        if self.astray {
+            // Side, height, how far out, and when they get there; one of them goes up instead.
+            const TRIPS: [(f32, f32, f32, f32); 5] = [
+                (1.0, 1.5, 5.0, 0.0),
+                (-1.0, -3.0, 7.0, 0.5),
+                (1.0, 2.0, 2.6, 0.9),
+                (0.0, -14.0, 0.0, 0.0),
+                (1.0, 6.5, 8.0, 0.3),
+            ];
+            for (p, (side, y, far, at)) in s.players.iter_mut().zip(TRIPS) {
+                let t = (self.tick as f32 * DT + at) % 3.2 / 3.2 * PI;
+                let x = 16.2 + far * t.sin();
+                p.pos = vec2(side * x - (side == 0.0) as u8 as f32 * 4.0, y - t.cos()).into();
+                p.flags -= PlayerFlags::GROUNDED;
             }
         }
         if self.closing {

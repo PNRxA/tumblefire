@@ -85,7 +85,7 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |
 | `--net-debug` | numbers about connection and prediction, on screen and once per second in the log, there with draw calls and triangles |
 | `--no-prediction` | show your blob as the server reports it (also in the settings: *Instant controls*) |
-| `--fx-demo[=<map>][,cards\|fresh\|absurd]` | offline match on a map with one of everything, plus staged effects; or a real map by name, on which `cards`, `fresh` and `absurd` hand out a few, the newest or far too many cards (all options: `arena/demo.rs`) |
+| `--fx-demo[=<map>][,cards\|fresh\|absurd\|astray]` | offline match on a map with one of everything, plus staged effects; or a real map by name, on which `cards`, `fresh` and `absurd` hand out a few, the newest or far too many cards; `astray` keeps most players off the sides (all options: `arena/demo.rs`) |
 | `--shot=/abs/path.png`, `--shot-after=<s>` | save a screenshot (default after 3 s), then quit |
 | `--proof=<sheet>` | everything of one kind side by side: hats, card icons ... (see `ui/proofs.rs`) |
 | `--brand=<directory>` | save the pictures for the icons and the splash; `scripts/brand.sh` does the rest |

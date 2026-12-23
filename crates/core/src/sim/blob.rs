@@ -79,6 +79,8 @@ pub struct Blob {
     pub(super) hazard_until: Tick,
     /// Ticks spent outside of the sudden death zone.
     pub(super) squeezed: u32,
+    /// Ticks spent off the side of the arena in one go.
+    pub(super) astray: u32,
     /// Velocity before the current physics step.
     pub(super) vel: Vec2,
     /// Ignore input (countdown).
@@ -143,6 +145,7 @@ impl Blob {
             lives: 0,
             hazard_until: 0,
             squeezed: 0,
+            astray: 0,
             vel: Vec2::ZERO,
             frozen: false,
             dead_ticks: 0,
@@ -212,6 +215,7 @@ impl Blob {
         self.dead_ticks = 0;
         self.effects = Effects::default();
         self.squeezed = 0;
+        self.astray = 0;
         self.burst_left = 0;
     }
 

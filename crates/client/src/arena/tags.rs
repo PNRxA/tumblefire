@@ -13,7 +13,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use tumblefire_core::protocol::*;
 
 /// The interface shows the players along the top of the screen; keep labels out from under it.
-const HUD_HEIGHT: f32 = 82.0;
+pub const HUD_HEIGHT: f32 = 82.0;
 
 struct Number {
     pos: Vector2,
@@ -37,7 +37,7 @@ pub struct Tags {
     /// How far names are moved up, to clear those of others.
     lifts: BTreeMap<PlayerId, f32>,
     /// How much of the way there they get in the current frame, 0..=1.
-    follow: f32,
+    pub follow: f32,
     /// Where names are in the current frame.
     taken: Vec<Rect2>,
 }
@@ -230,7 +230,7 @@ impl Tags {
             bar.y = pos.y + r + if you { 62.0 } else { 38.0 };
         }
         let w: f32 = if you { 40.0 } else { 33.0 };
-        // Stay readable at the edge of the screen. For those beyond it there is an arrow instead.
+        // Stay readable at the edge of the screen. For those beyond it there is a sticker instead.
         if pos.x.abs() < half.x + r {
             let room = half.x - 12.0 - w.max(text.width(name, if you { 0.5 } else { 0.44 }) * 0.5);
             bar.x = bar.x.clamp(-room, room);
@@ -390,29 +390,4 @@ fn name_tag(
     mark(b, xf.p(v2(4.0 + sign - half.x, 0.0)), sign, look.mark, ink);
     text.plain(name, at + v2(sign * 1.3, 0.0), size, ink);
     half.x
-}
-
-/// Points at blobs that are outside the visible area.
-pub fn paint_offscreen(blob: &Blob, half: Vector2, b: &mut Brush) {
-    let (p, r) = (blob.pos, blob.radius);
-    let edge = v2(
-        p.x.clamp(-half.x + 46.0, half.x - 46.0),
-        p.y.clamp(-half.y + HUD_HEIGHT + 46.0, half.y - 46.0),
-    );
-    let away = v2((p.x.abs() - half.x - r * 0.3).max(0.0), (p.y.abs() - half.y - r * 0.3).max(0.0));
-    if away.length() < 1.0 {
-        return;
-    }
-    let out = (p - edge).try_normalized().unwrap_or(v2(0.0, -1.0));
-    let k = (1.0 - away.length() / 1400.0).clamp(0.45, 1.0);
-    let side = v2(-out.y, out.x);
-    let tip = edge + out * 40.0 * k;
-    let arrow = [tip, edge + out * 8.0 + side * 24.0 * k, edge + out * 8.0 - side * 24.0 * k];
-    b.poly(&inset(&arrow, -4.0), rgb(INK));
-    b.circle(edge, 27.0 * k + 4.0, rgb(INK));
-    b.poly(&arrow, rgb(colors::PAPER_WHITE));
-    b.circle(edge, 27.0 * k, rgb(colors::PAPER_WHITE));
-    b.circle(edge, 21.0 * k, blob.look.color);
-    let ink = colors::lettering_on(blob.look.color);
-    mark(b, edge, 12.0 * k, blob.look.mark, ink);
 }

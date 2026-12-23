@@ -92,6 +92,8 @@ pub struct Body {
     pub wall: Option<f32>,
     /// Share under water.
     pub water: f32,
+    /// Seconds since it went off the side of the arena.
+    pub astray: f32,
 }
 
 impl Body {
@@ -109,6 +111,7 @@ impl Body {
             grounded: state.flags.contains(PlayerFlags::GROUNDED),
             wall,
             water: 0.0,
+            astray: 0.0,
         }
     }
 
@@ -259,7 +262,8 @@ pub fn play_out(
         lockout = if jump { 0.15 } else { lockout - STEP };
         body.step(arena, t, plan.axis_at(age + t), jump, plan.down && age + t < 0.3);
         t += STEP;
-        if arena.map.def.is_out(body.pos) {
+        body.astray = if arena.map.def.astray(body.pos) { body.astray + STEP } else { 0.0 };
+        if arena.map.def.is_out(body.pos) || body.astray > MapDef::SIDE_SECONDS {
             // The later, the more chances to think of something else.
             cost += 150.0 - 40.0 * t;
             doomed = true;

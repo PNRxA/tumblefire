@@ -736,7 +736,12 @@ fn map_settings(desk: &mut Desk, pen: &mut Pen, r: Rect2) {
                 me,
                 cell,
                 "Edge",
-                "How far beyond the arena one can fly and still come back.",
+                &format!(
+                    "Who falls this far below the arena is out. Who is this far off its side \
+                     has {:.0} s to come back, and is out {:.0} m further on.",
+                    MapDef::SIDE_SECONDS,
+                    MapDef::SIDE_REACH
+                ),
                 "",
             );
         }

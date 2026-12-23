@@ -443,7 +443,7 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         name: "The edge",
-        text: "Whoever flies out of the arena is out. In sudden death, it comes closer.",
+        text: "Whoever falls is out. Off the side, there are 3 seconds to get back. Sudden death brings it closer.",
         icon: "ringout",
         on: |_| true,
         scene: || {

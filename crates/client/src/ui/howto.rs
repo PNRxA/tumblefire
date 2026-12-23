@@ -112,7 +112,7 @@ pub fn build(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             ("boot", "Shots push you back. Shoot down to fly, or to stay in the air."),
             ("jump", "Jump again on any wall. Hold down to fall faster and through ledges."),
             ("pulse", "The pulse turns bullets around. Wait for the right moment."),
-            (edge, "Off the edge is out, however healthy you are."),
+            (edge, "Falling out is the end, however healthy you are. Off the side, hurry back."),
             ("clock", "If a round takes too long, the arena closes in."),
             ("cards", "Losing makes you stronger. Do not give up."),
         ];
