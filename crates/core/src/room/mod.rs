@@ -117,6 +117,8 @@ struct Member {
     lives: u8,
     /// How many had joined before them. Ids wrap around, this does not.
     seniority: u32,
+    /// See [`RoomConfig::owned`].
+    owner: bool,
 }
 
 impl Member {
@@ -285,6 +287,7 @@ impl Room {
     /// Whoever may change room settings, see [`Welcome::host`].
     pub fn host(&self) -> Option<PlayerId> {
         let people = self.members.values().filter(|m| m.bot.is_none());
+        let people = people.filter(|m| m.owner || !self.config.owned);
         people.min_by_key(|m| m.seniority).map(|m| m.entry.id)
     }
     /// Whether somebody is one round away from winning the match, or already has.
@@ -398,6 +401,15 @@ impl Room {
 
     /// The general form of [`Room::join`].
     pub fn admit(&mut self, guest: Guest) -> Result<PlayerId, JoinError> {
+        self.admit_as(guest, false)
+    }
+
+    /// [`Room::admit`] for those whose room it is, see [`RoomConfig::owned`].
+    pub fn admit_owner(&mut self, guest: Guest) -> Result<PlayerId, JoinError> {
+        self.admit_as(guest, true)
+    }
+
+    fn admit_as(&mut self, guest: Guest, owner: bool) -> Result<PlayerId, JoinError> {
         let Guest { name, look, token, spectate } = guest;
         let look = look.known();
         if token.is_some_and(|t| self.barred(t)) {
@@ -428,6 +440,7 @@ impl Room {
                 self.add_member(clean_name(&name), look, role)
             }
         };
+        self.members.get_mut(&id).expect("just added").owner = owner;
         // Everyone else hears about it; the newcomer gets the Welcome instead, first of all.
         self.flush_events_except(id);
         let welcome = ServerMsg::Welcome(Box::new(self.welcome_for(id)));
@@ -538,6 +551,7 @@ impl Room {
             picks: 0,
             lives: 0,
             seniority: self.joined,
+            owner: false,
         };
         self.joined = self.joined.wrapping_add(1);
         self.members.insert(id, member);

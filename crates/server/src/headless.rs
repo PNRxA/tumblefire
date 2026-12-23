@@ -4,6 +4,7 @@ use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tumblefire_core::protocol::*;
 
@@ -30,8 +31,8 @@ impl HeadlessClient {
         Self::enter(url, Hello { version, name, look, room, rejoin, spectate }).await
     }
 
-    /// Connects and says exactly this.
-    pub async fn enter(url: &str, hello: Hello) -> anyhow::Result<Self> {
+    /// Connects and says exactly this. `url` may be a request with headers of its own.
+    pub async fn enter(url: impl IntoClientRequest + Unpin, hello: Hello) -> anyhow::Result<Self> {
         let (mut socket, first) = Self::handshake(url, &ClientMsg::Hello(hello)).await?;
         match first {
             ServerMsg::Welcome(welcome) => Ok(Self { socket, welcome: *welcome }),
@@ -53,7 +54,7 @@ impl HeadlessClient {
 
     /// Connects, sends one arbitrary message and returns the first answer.
     pub async fn handshake(
-        url: &str,
+        url: impl IntoClientRequest + Unpin,
         first: &ClientMsg,
     ) -> anyhow::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, ServerMsg)> {
         let (mut socket, _) = connect_async(url).await?;

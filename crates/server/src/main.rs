@@ -1,6 +1,9 @@
+mod online;
+
 use clap::Parser;
+use online::Online;
 use tokio::net::TcpListener;
-use tumblefire_server::{ServerConfig, serve_until};
+use tumblefire_server::{Doorman, Entrance, ServerConfig, serve_on};
 
 /// Tumblefire dedicated server.
 ///
@@ -35,6 +38,19 @@ struct Args {
     /// or anybody can claim to be anyone
     #[arg(long, env = "TUMBLEFIRE_TRUST_PROXY")]
     trust_proxy: bool,
+    /// Address of a lilypad server, to let people join with a code as well. Empty = off
+    #[arg(
+        long,
+        env = "LILYPAD_SERVER",
+        default_value = "",
+        hide_default_value = true,
+        hide_env_values = true
+    )]
+    lilypad_server: String,
+    /// File for the key that belongs to the code, made if there is none. Without it, there is a new
+    /// code after every start
+    #[arg(long, env = "LILYPAD_IDENTITY", default_value = "", hide_default_value = true)]
+    lilypad_identity: String,
 }
 
 #[tokio::main]
@@ -52,10 +68,33 @@ async fn main() -> anyhow::Result<()> {
         max_rooms: args.max_rooms,
         max_connections: args.max_connections,
         max_connections_per_address: args.max_connections_per_address,
-        trust_proxy: args.trust_proxy,
         ..Default::default()
     };
-    serve_until(listener, settings, stop_signal()).await;
+    let entrance = Entrance { trust_proxy: args.trust_proxy, ..Entrance::open(listener) };
+    let mut entrances = vec![entrance];
+    let (address, identity) = (args.lilypad_server.trim(), args.lilypad_identity.trim());
+    let mut online = None;
+    if !address.is_empty() {
+        let identity = (!identity.is_empty()).then(|| identity.into());
+        match Online::start(address, identity, args.max_connections).await {
+            Ok((o, guests)) => {
+                online = Some(o);
+                entrances.push(guests);
+            }
+            Err(e) => tracing::error!("nobody can join with a code: {e:#}"),
+        }
+    }
+    let serve = serve_on(entrances, settings, Doorman::default(), stop_signal());
+    match online {
+        None => serve.await,
+        Some(online) => {
+            tokio::select! {
+                _ = serve => {}
+                never = online.report() => match never {},
+            }
+            online.stop();
+        }
+    }
     Ok(())
 }
 

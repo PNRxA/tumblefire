@@ -26,7 +26,8 @@ docker pull DOCKERHUB_NAMESPACE/tumblefire-server   # replace with the project's
 ```
 
 It is for x86_64 (`linux/amd64`) only. On other machines, build it there. It logs to stdout, runs as
-any user (`--user`), and writes nothing, so it needs no volume and works with `--read-only`.
+any user (`--user`), and writes nothing, so it needs no volume and works with `--read-only`. (There
+is one exception, for [joining with a code](#joining-with-a-code).)
 
 | Flag | Environment | Default | |
 |---|---|---|---|
@@ -38,6 +39,8 @@ any user (`--user`), and writes nothing, so it needs no volume and works with `-
 | `--max-connections` | `TUMBLEFIRE_MAX_CONNECTIONS` | 2000 | |
 | `--max-connections-per-address` | `TUMBLEFIRE_MAX_CONNECTIONS_PER_ADDRESS` | 64 | see [below](#limits) |
 | `--trust-proxy` | `TUMBLEFIRE_TRUST_PROXY` | off | take addresses from `X-Forwarded-For`, see [below](#limits) |
+| `--lilypad-server` | `LILYPAD_SERVER` | off | see [joining with a code](#joining-with-a-code) |
+| `--lilypad-identity` | `LILYPAD_IDENTITY` | none | file that keeps the code the same |
 | | `RUST_LOG` | `tumblefire_server=info` | log filter |
 
 A room outlives its last player by up to 90 seconds, paused, so that people who lost their
@@ -46,6 +49,43 @@ ones.
 
 The flags are only what rooms start with: whoever has been in a room longest is its host and can
 change its settings (mode, teams, bots, maps, whether it is public, ...).
+
+## Joining with a code
+
+Instead of forwarding a port, the server can go online by way of a
+[lilypad server](https://github.com/PNRxA/lilypad). Somebody has to run one, and gives you its
+address, which looks like `lily.example.net:5459/KEY`:
+
+```sh
+./tumblefire-server --lilypad-server lily.example.net:5459/KEY --lilypad-identity lilypad.key
+# or
+docker run -d --restart unless-stopped -p 7777:7777 -e LILYPAD_SERVER=lily.example.net:5459/KEY \
+  -e LILYPAD_IDENTITY=/data/lilypad.key -v tumblefire:/data ghcr.io/pnrxa/tumblefire-server
+```
+
+The log then says `people can join with the code 7K3M-QX9D`. Whoever enters that in the game gets to
+the same rooms as those who connect to the port, which goes on working as before. If the lilypad
+server cannot be reached, the log says so and the server keeps trying; meanwhile, and also if the
+address is wrong, only the code does not work.
+
+`--lilypad-identity` names a file with a secret key. It is made if there is none, and as long as the
+server has it, its code stays the same. Keep a copy, show it to nobody (whoever has it can pose as
+your server), and never use it for two servers at once. Without the option the code is another one
+after every start.
+
+What to know about it:
+
+- The code is for everybody you give it to, and cannot be changed without a new file.
+- People who come with it count as one address per computer for all [limits](#limits), never as
+  local. `X-Forwarded-For` is not believed from them, whatever `--trust-proxy` says.
+- If one of them is removed from a room, nobody new can join *that room* with the code for ten
+  minutes: entering the code again is all it takes to look like somebody else. Those who are in the
+  room can come back to it as usual. The one who was removed can still play in other rooms, and
+  return after those ten minutes.
+- For the same reason, the limits on rooms, wrong room codes and maps start anew for somebody who
+  enters the code again.
+- They connect directly to your server where possible, so they and the server learn each other's IP
+  addresses. The lilypad server sees everybody's, and carries what cannot go directly, encrypted.
 
 ## Running on Unraid
 
@@ -67,15 +107,22 @@ Without the template, fill in the same page by hand:
 - **Add another Path, Port, Variable... > Port**: container port `7777`, host port `7777` or any
   other that is free, TCP
 - the same with **Variable**, for whatever you want to change: a name from the *Environment* column
-  above, such as `TUMBLEFIRE_BOT_FILL`. Leave out the others, as an empty value is not a default.
+  above, such as `TUMBLEFIRE_BOT_FILL`. Leave out the others, as an empty value is not a default
+  (except for the two of Lilypad).
 
-It needs no paths and has no web page.
+It has no web page, and needs a path only for [joining with a code](#joining-with-a-code): container
+path `/data`, host path `/mnt/user/appdata/tumblefire-server`, together with `LILYPAD_SERVER`,
+`LILYPAD_IDENTITY` = `/data/lilypad.key`, and `--user 99:100` under **Extra Parameters** so that it
+may write there. In the template, all that is there but the address. The code is in the log of the
+container.
 
 **To play**, everybody opens **Settings** in the game and types `ws://SERVER-IP:7777` into
 **Server**, with Unraid's address and the host port. `SERVER-IP` alone means the same for port 7777.
 
 **Over the internet**, either
 
+- set the address of a lilypad server, and give people the code from the log. No port has to be
+  forwarded; or
 - forward the TCP port in the router to Unraid. Players enter `ws://<your public address>:7777`; or
 - use a reverse proxy with a certificate, such as SWAG or Nginx Proxy Manager. Point it at
   `http://SERVER-IP:7777` with websockets allowed (see [TLS](#tls)), set `TUMBLEFIRE_TRUST_PROXY` to
@@ -102,10 +149,10 @@ When there are `--max-connections`, those that are still in the middle of connec
 well, first those from the address that has most of them. So only finished connections can fill the
 server, whether or not there is a proxy.
 
-Whoever is removed from a room, by its host or by a vote, cannot come back for ten minutes. As they
-could claim to be somebody new, nobody new can join that room from the same address meanwhile. The
-others who live there are not affected: who is in the room stays, and who loses the connection can
-return to their place as usual, for 90 seconds.
+Whoever is removed from a room, by its host or by a vote, cannot come back for ten minutes, even if
+they left before the vote was over. As they could claim to be somebody new, nobody new can join that
+room from the same address meanwhile. The others who live there are not affected: who is in the room
+stays, and who loses the connection can return to their place as usual, for 90 seconds.
 
 Addresses of the same machine and of private networks are exempt, since they may stand for many
 people. That includes a proxy in front of the server, so tell the server to believe what the proxy
@@ -113,7 +160,7 @@ says about where people come from: `--trust-proxy`. Do that only if everybody ha
 proxy, and if it sets `X-Forwarded-For` (Caddy does; the nginx example below, too).
 
 SIGINT and SIGTERM shut it down cleanly: players are told, then the process exits with 0. There is
-no persistent state.
+no persistent state, except for the file of `--lilypad-identity`.
 
 ## TLS
 

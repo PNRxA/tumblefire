@@ -121,6 +121,11 @@ impl Room {
         std::mem::take(&mut self.removed)
     }
 
+    /// Whom a vote is going on about. They may have left meanwhile.
+    pub fn vote_target(&self) -> Option<PlayerId> {
+        self.vote.as_ref().map(|v| v.target)
+    }
+
     /// Whether the owner of this token was removed not long ago.
     pub(super) fn barred(&self, token: RejoinToken) -> bool {
         self.barred.iter().any(|&(t, until)| t == token && self.clock < until)

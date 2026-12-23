@@ -1,3 +1,4 @@
+use crate::Doorman;
 use crate::limits::Visitors;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -35,8 +36,13 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// The same number may be in the middle of the handshake. Not for local addresses.
     pub max_connections_per_address: usize,
-    /// Believe a proxy that says who somebody is with `X-Forwarded-For`.
+    /// Believe a proxy that says who somebody is with `X-Forwarded-For`. Only for the listener of
+    /// [`crate::serve`] and [`crate::serve_until`]; otherwise it is up to the [`crate::Entrance`].
     pub trust_proxy: bool,
+    /// Somebody's own game, which they have opened to guests: one private room, where everybody
+    /// ends up whatever they ask for. It opens when somebody comes who is not a guest (see
+    /// [`crate::Entrance::guests`]); only such people can be its host, and nobody can remove them.
+    pub house: bool,
     pub timing: Timing,
 }
 
@@ -50,7 +56,22 @@ impl Default for ServerConfig {
             max_connections: 2000,
             max_connections_per_address: 64,
             trust_proxy: false,
+            house: false,
             timing,
+        }
+    }
+}
+
+impl ServerConfig {
+    /// For hosting from inside the game, see [`Self::house`].
+    pub fn for_house() -> Self {
+        Self {
+            max_rooms: 1,
+            max_connections: 256,
+            // Four who share a screen, and their old connections if they have just been lost.
+            max_connections_per_address: 8,
+            house: true,
+            ..Default::default()
         }
     }
 }
@@ -58,8 +79,35 @@ impl Default for ServerConfig {
 /// Why somebody cannot join.
 pub type Refusal = (ErrorCode, &'static str);
 const NO_SUCH_ROOM: Refusal = (ErrorCode::RoomNotFound, "no room with that code");
+const SHUTTING_DOWN: Refusal = (ErrorCode::Closed, "the server is shutting down");
 const NOTHING_TO_WATCH: Refusal = (ErrorCode::RoomNotFound, "there is nothing to watch right now");
 const SERVER_FULL: Refusal = (ErrorCode::ServerFull, "the server is full");
+const DOOR_SHUT: Refusal = (ErrorCode::Closed, "nobody new can join at the moment");
+const NOT_READY: Refusal = (ErrorCode::Closed, "the host is not ready yet, try again in a moment");
+const ROOM_FULL: Refusal = (ErrorCode::RoomFull, "that room is full");
+const BARRED: Refusal =
+    (ErrorCode::Kicked, "somebody at your address was removed from that room not long ago");
+/// For guests, who cannot be told apart.
+const BARRED_ONLINE: Refusal = (
+    ErrorCode::Kicked,
+    "somebody was removed from that room not long ago, so nobody new can join it with a code for a \
+     few minutes",
+);
+
+/// Where somebody comes from.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin {
+    /// Their address, if it is their own; see [`crate::limits::identify`].
+    pub peer: Option<IpAddr>,
+    /// See [`crate::Entrance::guests`].
+    pub guest: bool,
+}
+
+/// What somebody who was removed from a room may not come back as.
+struct Bar {
+    whom: Origin,
+    until: Instant,
+}
 
 /// Who a command comes from. Somebody who reconnects is the same player, but in another session;
 /// what the old connection still has to say does not count any more.
@@ -86,8 +134,8 @@ pub type Farewell = Arc<OnceLock<(ErrorCode, String)>>;
 pub enum Command {
     Join {
         guest: Guest,
-        peer: Option<IpAddr>,
-        reply: oneshot::Sender<Result<Joined, JoinError>>,
+        origin: Origin,
+        reply: oneshot::Sender<Result<Joined, Refusal>>,
     },
     Message {
         from: Sender,
@@ -136,15 +184,17 @@ struct Directory {
 
 pub struct Rooms {
     config: ServerConfig,
+    doorman: Doorman,
     pub visitors: Visitors,
     directory: Arc<Mutex<Directory>>,
     trials: Arc<Semaphore>,
 }
 
 impl Rooms {
-    pub fn new(config: ServerConfig) -> Self {
+    pub fn new(config: ServerConfig, doorman: Doorman) -> Self {
         Self {
             config,
+            doorman,
             visitors: Visitors::default(),
             directory: Default::default(),
             trials: Arc::new(Semaphore::new(TRIALS)),
@@ -156,12 +206,20 @@ impl Rooms {
     }
 
     /// Finds or creates the room a player asked for and seats them in it.
-    pub async fn join(&self, hello: Hello, peer: Option<IpAddr>) -> Result<Seat, Refusal> {
+    pub async fn join(&self, hello: Hello, origin: Origin) -> Result<Seat, Refusal> {
+        let Origin { peer, guest } = origin;
+        let house = self.config.house;
+        // The room will see whether they were there. Those who want another one were not.
+        let returning = hello.rejoin.is_some() && matches!(hello.room, RoomSelector::Code(_));
+        if guest && !house && !returning && !self.doorman.is_open() {
+            return Err(DOOR_SHUT);
+        }
         // Rooms that quick play need not try again.
         let mut tried: Vec<String> = vec![];
         // A room can fill up or close between choosing and joining it, so quick play retries.
         for _ in 0..8 {
             let room = match &hello.room {
+                _ if house => self.house(guest)?,
                 RoomSelector::Quick => match self.best_open_room(&tried, hello.spectate) {
                     Some(room) => room,
                     // Nothing to see.
@@ -196,21 +254,15 @@ impl Rooms {
                 spectate: hello.spectate,
             };
             tried.push(room.code());
-            if room.commands.send(Command::Join { guest, peer, reply }).await.is_err() {
+            if room.commands.send(Command::Join { guest, origin, reply }).await.is_err() {
                 continue;
             }
             match response.await {
                 Ok(Ok(Joined { me, reliable, snapshots, farewell })) => {
                     return Ok(Seat { me, room: room.commands, reliable, snapshots, farewell });
                 }
-                Ok(Err(_)) if hello.room == RoomSelector::Quick => continue,
-                Ok(Err(JoinError::Full)) => return Err((ErrorCode::RoomFull, "that room is full")),
-                Ok(Err(JoinError::Barred)) => {
-                    return Err((
-                        ErrorCode::Kicked,
-                        "somebody at your address was removed from that room not long ago",
-                    ));
-                }
+                Ok(Err(_)) if hello.room == RoomSelector::Quick && !house => continue,
+                Ok(Err(why)) => return Err(why),
                 Err(_) => continue,
             }
         }
@@ -252,10 +304,22 @@ impl Rooms {
         rooms
     }
 
+    /// The one room of a [`ServerConfig::house`]. It is not there before the host is.
+    fn house(&self, guest: bool) -> Result<RoomHandle, Refusal> {
+        let mut directory = self.directory.lock().unwrap();
+        // One that has just closed may still be listed.
+        match directory.rooms.values().find(|r| !r.commands.is_closed()) {
+            Some(room) => Ok(room.clone()),
+            None if directory.closed => Err(SHUTTING_DOWN),
+            None if guest => Err(NOT_READY),
+            None => Ok(self.open(&mut directory, true)),
+        }
+    }
+
     fn create(&self, private: bool, peer: Option<IpAddr>) -> Result<RoomHandle, Refusal> {
         let mut directory = self.directory.lock().unwrap();
         if directory.closed {
-            return Err((ErrorCode::Closed, "the server is shutting down"));
+            return Err(SHUTTING_DOWN);
         }
         if !self.visitors.may_open_room(peer) {
             return Err((ErrorCode::ServerFull, "you have opened too many rooms, wait a minute"));
@@ -263,6 +327,10 @@ impl Rooms {
         if directory.rooms.len() >= self.config.max_rooms && !directory.evict() {
             return Err(SERVER_FULL);
         }
+        Ok(self.open(&mut directory, private))
+    }
+
+    fn open(&self, directory: &mut Directory, private: bool) -> RoomHandle {
         let code = loop {
             let code: String = (0..ROOM_CODE_LEN)
                 .map(|_| CODE_ALPHABET[rand::random_range(0..CODE_ALPHABET.len())] as char)
@@ -274,6 +342,7 @@ impl Rooms {
         let config = RoomConfig {
             code: code.clone(),
             private,
+            owned: self.config.house,
             bot_fill: self.config.bot_fill,
             points_to_win: self.config.points_to_win,
             timing: self.config.timing.clone(),
@@ -289,7 +358,10 @@ impl Rooms {
         let task = RoomTask {
             code: code.clone(),
             room,
+            house: self.config.house,
+            doorman: self.doorman.clone(),
             clients: BTreeMap::new(),
+            departed: BTreeMap::new(),
             sessions: 0,
             barred: vec![],
             request: None,
@@ -308,7 +380,7 @@ impl Rooms {
             let _unlist = unlist;
             task.run(inbox).await;
         });
-        Ok(handle)
+        handle
     }
 
     /// Tells everybody goodbye and refuses newcomers from now on.
@@ -377,7 +449,7 @@ struct Client {
     reliable: mpsc::Sender<Bytes>,
     snapshots: watch::Sender<Bytes>,
     farewell: Farewell,
-    peer: Option<IpAddr>,
+    origin: Origin,
 }
 
 /// Settings that wait until their maps have been tried out.
@@ -391,11 +463,17 @@ struct Request {
 struct RoomTask {
     code: String,
     room: Room,
+    /// See [`ServerConfig::house`].
+    house: bool,
+    doorman: Doorman,
     clients: BTreeMap<PlayerId, Client>,
+    /// Where those have come from who are gone, but may still be voted out. No more than there are
+    /// ids, which are used again.
+    departed: BTreeMap<PlayerId, Origin>,
     /// How many there have been.
     sessions: u64,
-    /// Where people came from who have been removed, and until when they are kept out.
-    barred: Vec<(IpAddr, Instant)>,
+    /// Where people came from who have been removed.
+    barred: Vec<Bar>,
     /// Maps are being tried out for it.
     request: Option<Request>,
     visitors: Visitors,
@@ -404,6 +482,13 @@ struct RoomTask {
     commands: mpsc::WeakSender<Command>,
     listing: Arc<Mutex<Listing>>,
     vacant: Option<Instant>,
+}
+
+fn refusal_for(why: JoinError) -> Refusal {
+    match why {
+        JoinError::Full => ROOM_FULL,
+        JoinError::Barred => BARRED,
+    }
 }
 
 impl RoomTask {
@@ -416,7 +501,9 @@ impl RoomTask {
             tokio::select! {
                 biased;
                 _ = clock.tick() => {
-                    let empty = self.room.player_count() == 0;
+                    // The host may watch their guests, also before there are any.
+                    let watched = self.house && !self.clients.is_empty();
+                    let empty = self.room.player_count() == 0 && !watched;
                     empty_ticks = if empty { empty_ticks + 1 } else { 0 };
                     let long = empty_ticks > EMPTY_ROOM_LINGER.as_secs() as u32 * TICK_RATE;
                     if long && !self.room.haunted() {
@@ -449,12 +536,15 @@ impl RoomTask {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Join { guest, peer, reply } if self.keeps_out(&guest, peer) => {
-                let _ = reply.send(Err(JoinError::Barred));
-            }
-            Command::Join { guest, peer, reply } => {
+            Command::Join { guest, origin, reply } => {
                 let back = guest.token.is_some_and(|token| self.room.knows(token));
-                let result = self.room.admit(guest).map(|id| {
+                let refusal = if back { None } else { self.keeps_out(origin) };
+                let result = match refusal {
+                    Some(why) => Err(why),
+                    None if origin.guest => self.room.admit(guest).map_err(refusal_for),
+                    None => self.room.admit_owner(guest).map_err(refusal_for),
+                };
+                let result = result.map(|id| {
                     let (reliable, reliable_rx) = mpsc::channel(OUTBOX_CAPACITY);
                     let (snapshots, snapshots_rx) = watch::channel(Bytes::new());
                     let farewell = Farewell::default();
@@ -470,8 +560,9 @@ impl RoomTask {
                         reliable,
                         snapshots,
                         farewell: shared,
-                        peer,
+                        origin,
                     };
+                    self.departed.remove(&id);
                     // Replacing a client closes its connection.
                     self.clients.insert(id, client);
                     let humans = self.clients.len();
@@ -488,7 +579,16 @@ impl RoomTask {
             Command::Message { from, .. } | Command::Disconnected { from }
                 if self.clients.get(&from.id).is_none_or(|c| c.session != from.session) => {}
             Command::Message { from, msg: ClientMsg::Leave } => self.remove(from.id, "left"),
-            Command::Message { from, msg: ClientMsg::SetSettings(new) } => self.vet(from, new),
+            Command::Message { from, msg: ClientMsg::SetSettings(mut new) } => {
+                // Or people could be voted out, by guests as well.
+                new.public &= !self.house;
+                self.vet(from, new);
+            }
+            Command::Message { from, msg: ClientMsg::Kick { target } }
+                if self.room.host() == Some(from.id) && self.lives_here(target) =>
+            {
+                self.room.refuse(from.id, "nobody can be removed from their own computer");
+            }
             Command::Message { from, msg } => self.pass_on(from, msg),
             Command::Disconnected { from } => self.remove(from.id, "disconnected"),
             Command::Close => {}
@@ -497,14 +597,35 @@ impl RoomTask {
         self.publish();
     }
 
-    /// Whether they come from where somebody was removed. That may be a whole household, so those
-    /// who prove that they are somebody else, by coming back to their own place, may do so. (The
-    /// room itself does not take back the one who was removed.)
-    fn keeps_out(&mut self, guest: &Guest, peer: Option<IpAddr>) -> bool {
+    /// Whether this is their own [`ServerConfig::house`].
+    fn lives_here(&self, id: PlayerId) -> bool {
+        self.house && self.clients.get(&id).is_some_and(|c| !c.origin.guest)
+    }
+
+    /// Why somebody new from there cannot come in now, if so. This is not for those who prove that
+    /// they are somebody else than the one who was removed, by coming back to their own place: an
+    /// address may be that of a whole household. (The room itself does not take back the one who
+    /// was removed.)
+    fn keeps_out(&mut self, origin: Origin) -> Option<Refusal> {
         let now = Instant::now();
-        self.barred.retain(|(_, until)| now < *until);
-        peer.is_some_and(|peer| self.barred.iter().any(|(ip, _)| *ip == peer))
-            && !guest.token.is_some_and(|token| self.room.knows(token))
+        self.barred.retain(|b| now < b.until);
+        // Leaving during the vote, and coming back as somebody new, is no way to escape it.
+        let suspect = self.room.vote_target().and_then(|id| self.departed.get(&id));
+        let mut whom = self.barred.iter().map(|b| &b.whom).chain(suspect);
+        let same = |whom: &Origin| whom.peer.is_some() && whom.peer == origin.peer;
+        if whom.clone().any(same) {
+            return Some(BARRED);
+        }
+        if origin.guest && !self.doorman.is_open() {
+            return Some(DOOR_SHUT);
+        }
+        if origin.guest && self.house {
+            // Nor when the host has lost the connection for a moment, or their place might be
+            // taken. The door is what keeps people out here.
+            return self.room.host().is_none().then_some(NOT_READY);
+        }
+        // All it takes a guest to get another address is to enter the code again.
+        whom.any(|whom| origin.guest && whom.guest).then_some(BARRED_ONLINE)
     }
 
     fn pass_on(&mut self, from: Sender, msg: ClientMsg) {
@@ -520,18 +641,29 @@ impl RoomTask {
         }
     }
 
-    /// Disconnects those whom the room has removed.
+    /// Disconnects those whom the room has removed, and keeps them out.
     fn expel(&mut self) {
         for (id, why) in self.room.take_removed() {
-            let Some(client) = self.clients.remove(&id) else { continue };
-            tracing::info!(room = %self.code, id, name = %client.name, "removed: {why}");
-            let _ = client.farewell.set((ErrorCode::Kicked, why));
-            if let Some(peer) = client.peer {
+            let origin = if let Some(client) = self.clients.remove(&id) {
+                tracing::info!(room = %self.code, id, name = %client.name, "removed: {why}");
+                let _ = client.farewell.set((ErrorCode::Kicked, why));
+                client.origin
+            } else if let Some(origin) = self.departed.remove(&id) {
+                tracing::info!(room = %self.code, id, "removed after they had left: {why}");
+                origin
+            } else {
+                continue;
+            };
+            if origin.peer.is_some() {
                 if self.barred.len() >= MAX_BARRED {
                     self.barred.remove(0);
                 }
                 let time = Duration::from_secs_f32(self.room.config().timing.ban);
-                self.barred.push((peer, Instant::now() + time));
+                self.barred.push(Bar { whom: origin, until: Instant::now() + time });
+            }
+            if self.house && origin.guest {
+                self.doorman.set_open(false);
+                tracing::info!(room = %self.code, "nobody new can join until the host allows it");
             }
         }
     }
@@ -557,7 +689,7 @@ impl RoomTask {
             }
             return self.room.refuse(from.id, "still trying out the previous maps");
         }
-        let peer = self.clients.get(&from.id).and_then(|c| c.peer);
+        let peer = self.clients.get(&from.id).and_then(|c| c.origin.peer);
         if !self.visitors.may_bring_maps(peer, maps.len()) {
             return self.room.refuse(from.id, "too many new maps, wait a minute");
         }
@@ -617,6 +749,7 @@ impl RoomTask {
     fn remove(&mut self, id: PlayerId, why: &str) {
         if let Some(client) = self.clients.remove(&id) {
             self.room.leave(id);
+            self.departed.insert(id, client.origin);
             let (name, humans) = (client.name, self.clients.len());
             tracing::info!(room = %self.code, id, %name, humans, "{why}");
         }

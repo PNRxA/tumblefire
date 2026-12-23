@@ -5,16 +5,31 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["cli"]
+# What only the program needs, and not the game, which uses the library to host.
+cli = ["dep:clap", "dep:lilypad", "dep:tracing-subscriber"]
+
+[[bin]]
+name = "tumblefire-server"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 tumblefire-core.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
-clap.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+lilypad = { workspace = true, optional = true }
 anyhow.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
+lilypad.workspace = true
+lilypad-server.workspace = true
+# For the key of a lilypad server.
+iroh-base = { version = "1.7", default-features = false, features = ["key"] }

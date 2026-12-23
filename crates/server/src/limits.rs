@@ -85,9 +85,9 @@ pub struct Place {
 
 impl Door {
     /// `None` if there is no place left. `ip` is the other end of the socket, which may be a
-    /// proxy: whom it speaks for is not known yet, and nobody has to tell the truth about it.
-    pub fn arrive(&self, ip: IpAddr, config: &ServerConfig) -> Option<Place> {
-        let somebody = identify(ip).filter(|_| !config.trust_proxy);
+    /// `proxy`: whom it speaks for is not known yet, and nobody has to tell the truth about it.
+    pub fn arrive(&self, ip: IpAddr, proxy: bool, config: &ServerConfig) -> Option<Place> {
+        let somebody = identify(ip).filter(|_| !proxy);
         let from = identify(ip).unwrap_or(ip.to_canonical());
         let mut sockets = self.0.lock().unwrap();
         if somebody.is_some() {
@@ -283,11 +283,10 @@ mod tests {
     const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9));
     const LAN: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(172, 17, 0, 1));
 
-    fn config(max_connections: usize, per_address: usize, trust_proxy: bool) -> ServerConfig {
+    fn config(max_connections: usize, per_address: usize) -> ServerConfig {
         ServerConfig {
             max_connections,
             max_connections_per_address: per_address,
-            trust_proxy,
             ..Default::default()
         }
     }
@@ -299,16 +298,16 @@ mod tests {
 
     #[test]
     fn silent_sockets_of_one_address_are_few() {
-        let (door, config) = (Door::default(), config(100, 5, false));
+        let (door, config) = (Door::default(), config(100, 5));
         let mut silent: Vec<Place> =
-            (0..100).map(|_| door.arrive(HOME, &config).unwrap()).collect();
+            (0..100).map(|_| door.arrive(HOME, false, &config).unwrap()).collect();
         assert_eq!(door.0.lock().unwrap().open, 5);
         // The newest, so that somebody else in the same house gets a turn as well.
         let left: Vec<usize> = (0..100).filter(|&i| stays(&mut silent[i])).collect();
         assert_eq!(left, [95, 96, 97, 98, 99]);
         assert!(!silent[0].settle() && silent[99].settle());
         // Whoever is inside is no longer one of them, and stays.
-        let _more: Vec<_> = (0..20).map(|_| door.arrive(HOME, &config).unwrap()).collect();
+        let _more: Vec<_> = (0..20).map(|_| door.arrive(HOME, false, &config).unwrap()).collect();
         assert_eq!(door.0.lock().unwrap().open, 6);
         assert!(silent[99].inside);
         drop(silent);
@@ -320,12 +319,13 @@ mod tests {
         // Everybody comes from there, so there is no limit but the one for all. The same goes for
         // addresses of the local network.
         for (ip, trust) in [(HOME, true), (LAN, true), (LAN, false)] {
-            let (door, config) = (Door::default(), config(100, 5, trust));
-            let mut all: Vec<Place> = (0..100).map(|_| door.arrive(ip, &config).unwrap()).collect();
+            let (door, config) = (Door::default(), config(100, 5));
+            let mut all: Vec<Place> =
+                (0..100).map(|_| door.arrive(ip, trust, &config).unwrap()).collect();
             assert!(all.iter_mut().all(stays), "{ip} {trust}");
             // One more: the oldest of the silent ones makes way.
             assert!(all[1].settle());
-            let _another = door.arrive(ip, &config).unwrap();
+            let _another = door.arrive(ip, trust, &config).unwrap();
             assert!(!stays(&mut all[0]) && all[1].inside && stays(&mut all[2]));
             assert_eq!(door.0.lock().unwrap().open, 100);
         }
@@ -333,17 +333,19 @@ mod tests {
 
     #[test]
     fn the_crowd_makes_way() {
-        let (door, config) = (Door::default(), config(6, 4, false));
-        let mut friend = door.arrive(LAN, &config).unwrap();
-        let mut crowd: Vec<Place> = (0..4).map(|_| door.arrive(HOME, &config).unwrap()).collect();
-        let mut others: Vec<Place> = (0..2).map(|_| door.arrive(LAN, &config).unwrap()).collect();
+        let (door, config) = (Door::default(), config(6, 4));
+        let mut friend = door.arrive(LAN, false, &config).unwrap();
+        let mut crowd: Vec<Place> =
+            (0..4).map(|_| door.arrive(HOME, false, &config).unwrap()).collect();
+        let mut others: Vec<Place> =
+            (0..2).map(|_| door.arrive(LAN, false, &config).unwrap()).collect();
         assert!(stays(&mut friend) && !stays(&mut crowd[0]));
         // When all have finished the handshake, it is full.
         assert!(friend.settle());
         assert!(others.iter_mut().chain(&mut crowd[1..]).all(Place::settle));
-        assert!(door.arrive(LAN, &config).is_none());
+        assert!(door.arrive(LAN, false, &config).is_none());
         drop(friend);
-        assert!(door.arrive(LAN, &config).is_some());
+        assert!(door.arrive(LAN, false, &config).is_some());
     }
 
     #[tokio::test(start_paused = true)]
