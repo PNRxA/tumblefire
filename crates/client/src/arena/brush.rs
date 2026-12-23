@@ -53,6 +53,16 @@ pub fn hash(seed: u32) -> f32 {
     ((x ^ (x >> 15)) >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// Every `step` from `from` on, as long as it is less than `to`. Use this rather than adding up
+/// in a loop, which never ends once the numbers are too large for a step to make a difference.
+pub fn steps(from: f32, to: f32, step: f32) -> impl Iterator<Item = f32> {
+    // More than along the longest thing on the largest map, and little enough to draw.
+    const MOST: f32 = 2000.0;
+    // Nothing for what is not a number.
+    let n = ((to - from) / step).ceil().clamp(0.0, MOST) as u32;
+    (0..n).map(move |i| from + step * i as f32)
+}
+
 /// Affine transform.
 #[derive(Clone, Copy, Debug)]
 pub struct Xf {
@@ -580,6 +590,18 @@ mod tests {
         assert!((area(&clip(&square(10.0), &reversed)).abs() - 200.0).abs() < 0.1);
         let far: Vec<_> = square(10.0).iter().map(|&p| p + v2(50.0, 0.0)).collect();
         assert!(clip(&square(10.0), &far).is_empty());
+    }
+
+    #[test]
+    fn steps_come_to_an_end() {
+        let all = |from, to, step| steps(from, to, step).collect::<Vec<_>>();
+        assert_eq!(all(-1.0, 1.0, 0.5), [-1.0, -0.5, 0.0, 0.5]);
+        assert_eq!(all(0.0, 1.1, 0.5), [0.0, 0.5, 1.0]);
+        assert!(all(1.0, 1.0, 0.5).is_empty() && all(2.0, 1.0, 0.5).is_empty());
+        for far in [1e9, 1e30, f32::MAX, f32::INFINITY] {
+            assert!(all(-far, far, 0.5).len() <= 2000, "{far}");
+        }
+        assert!(all(f32::NAN, 1.0, 0.5).is_empty() && all(0.0, f32::NAN, 0.5).is_empty());
     }
 
     #[test]

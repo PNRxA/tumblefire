@@ -286,14 +286,12 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 let across = if ball { v2(1.0, 0.0) } else { side };
                 let lean = if ball { v2(0.0, 1.0) } else { u };
                 let reach = if ball { half.x } else { short };
-                let mut x = -reach - 24.0;
-                while x < reach + 24.0 {
+                for x in steps(-reach - 24.0, reach + 24.0, 19.0) {
                     let q = mid + across * x;
                     let l = lean * long.min(40.0);
                     let stripe =
                         [q - l, q - l + across * 9.0, q + l + across * 33.0, q + l + across * 24.0];
                     b.poly(&clip(&stripe, &band), rgb(INK));
-                    x += 19.0;
                 }
                 // flame badge
                 let s = (short * 0.62).clamp(8.0, 17.0);
@@ -381,8 +379,7 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                 ];
                 let end = clip(&end, &inner);
                 b.poly(&end, light);
-                let mut x = from - 2.0 * short;
-                while x < to {
+                for x in steps(from - 2.0 * short, to, 20.0) {
                     let q = mid + u * s * x;
                     let l = u * s * 2.0 * short;
                     let stripe = [
@@ -392,7 +389,6 @@ fn paint(def: &PropDef, line: Color, stage: u8, seed: u32) -> Brush {
                         q + l + side * short,
                     ];
                     b.poly(&clip(&stripe, &end), rgb(INK));
-                    x += 20.0;
                 }
             }
         }

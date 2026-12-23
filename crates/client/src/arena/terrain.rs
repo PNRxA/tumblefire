@@ -120,8 +120,7 @@ impl Terrain {
     fn find_pits(&self) -> Vec<(f32, f32)> {
         const STEP: f32 = 12.0;
         let mut pits: Vec<(f32, f32)> = vec![];
-        let mut x = -self.half.x + STEP / 2.0;
-        while x < self.half.x {
+        for x in steps(-self.half.x + STEP / 2.0, self.half.x, STEP) {
             let covered = (0..8).any(|k| {
                 let p = v2(x, self.half.y - 6.0 - k as f32 * 24.0);
                 self.pieces.iter().any(|s| s.still() && s.distance(p).0 < 4.0)
@@ -136,7 +135,6 @@ impl Terrain {
                     _ => pits.push((x - STEP / 2.0, x + STEP / 2.0)),
                 }
             }
-            x += STEP;
         }
         pits.retain(|p| p.1 - p.0 > 40.0);
         pits
@@ -805,6 +803,21 @@ mod tests {
         let t = Terrain::new(&map());
         assert_eq!(t.pits.len(), 2);
         assert!((t.pits[0].1 + 720.0).abs() < 13.0 && (t.pits[1].0 - 720.0).abs() < 13.0);
+    }
+
+    /// The largest pieces that `ServerMsg::is_sane` lets pass; there may be almost 200 of them.
+    #[test]
+    fn huge_pieces_are_not_too_much_work() {
+        let themes: Vec<Theme> = (0..=u8::MAX).filter_map(|i| decode(&[i]).ok()).collect();
+        assert!(themes.len() > 10);
+        for theme in themes {
+            let piece = StaticDef::block(0.0, 0.0, 128.0, 128.0);
+            for piece in [piece.clone().brick(60.0, 5.0), piece] {
+                let map = MapDef { theme, statics: vec![piece], ..map() };
+                let points = Terrain::new(&map).pieces[0].mesh.points.len();
+                assert!(points < 100_000, "{points} for {theme:?}");
+            }
+        }
     }
 
     #[test]

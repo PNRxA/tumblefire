@@ -25,14 +25,15 @@ fn dashes(b: &mut Brush, corners: &[Vector2], dash: f32, shift: f32, width: f32,
     for (i, &from) in corners.iter().enumerate() {
         let to = corners[(i + 1) % corners.len()];
         let (len, way) = (from.distance_to(to), (to - from).normalized_or_zero());
-        while at < len {
-            let (s, e) = (at.max(0.0), (at + dash).min(len));
+        let mut n = 0;
+        for x in steps(at, len, period) {
+            let (s, e) = (x.max(0.0), (x + dash).min(len));
             if e - s > 1.0 {
                 b.line(from + way * s, from + way * e, width, color);
             }
-            at += period;
+            n += 1;
         }
-        at -= len;
+        at += n as f32 * period - len;
     }
 }
 
@@ -87,8 +88,7 @@ pub fn paint_hill(
         // Warning tape across it.
         let step = 74.0;
         let shift = (t * 60.0).rem_euclid(step);
-        let mut x = -half.x - 2.0 * half.y + shift;
-        while x < half.x {
+        for x in steps(-half.x - 2.0 * half.y + shift, half.x, step) {
             let stripe = [
                 at + v2(x, half.y),
                 at + v2(x + step * 0.5, half.y),
@@ -99,7 +99,6 @@ pub fn paint_hill(
             if inside.len() > 2 {
                 back.poly(&inside, fade(rgb(colors::YELLOW), 0.34 + 0.12 * beat));
             }
-            x += step;
         }
     }
     glow.glow(at + v2(0.0, half.y), half.x * 1.25, fade(shown, 0.2 + 0.12 * beat));
@@ -351,3 +350,38 @@ pub fn paint_speech(
     }
 }
 pub const SPEECH_LIFE: f32 = 3.2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All corners of the dashes along a square.
+    fn dashed(half: f32, shift: f32) -> Vec<Vector2> {
+        let mut b = Brush::default();
+        dashes(&mut b, &rect_points(v2(0.0, 0.0), v2(half, half)), 30.0, shift, 2.0, Color::WHITE);
+        b.points
+    }
+
+    #[test]
+    fn dashes_go_all_the_way_around() {
+        for shift in [0.0, 20.0, 1234.5] {
+            let points = dashed(200.0, shift);
+            for side in [v2(0.0, -200.0), v2(200.0, 0.0), v2(0.0, 200.0), v2(-200.0, 0.0)] {
+                // Never more than a gap from one to the next.
+                for k in -8..=8 {
+                    let at = side + v2(-side.y, side.x) * (k as f32 / 8.0);
+                    let near = points.iter().map(|p| p.distance_to(at)).fold(f32::MAX, f32::min);
+                    assert!(near < 27.0, "{near} at {at} for {shift}");
+                }
+            }
+        }
+    }
+
+    /// There is no such hill, but there would be no end to it either.
+    #[test]
+    fn outlines_come_to_an_end() {
+        for half in [1e7, 1e30, f32::MAX, f32::INFINITY, f32::NAN] {
+            assert!(dashed(half, 5.0).len() < 1_000_000, "{half}");
+        }
+    }
+}

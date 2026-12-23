@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "Godot may unload the library under it: use net::stay::spawn" },
+]

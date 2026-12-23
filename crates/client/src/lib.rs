@@ -18,6 +18,9 @@
 //! * [`settings`] / [`args`] - what the player configured / command line options.
 //! * [`files`] - keeping statistics and settings safe on the disk.
 
+// Nothing is unloaded under the threads of tests.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod app;
 mod arena;
 mod args;

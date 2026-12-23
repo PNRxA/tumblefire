@@ -256,13 +256,18 @@ pub fn girder(b: &mut Brush, raw: &[Vector2], inner: &[Vector2], rot: f32) {
     }
 }
 
+/// How many pieces to divide a side into. On something larger than any wall they get larger, too,
+/// as their number grows with the square of its size.
+fn across(n: f32) -> i32 {
+    n.round().clamp(1.0, 64.0) as i32
+}
+
 /// Bars of chocolate, with a bit of their foil left.
 pub fn chocolate(b: &mut Brush, inner: &[Vector2], rot: f32, seed: u32) {
     let (mid, half) = bounds(inner);
     let down = down(inner, rot);
     b.poly(inner, rgb(0x3b1f16));
-    let (nx, ny) =
-        ((half.x / 15.0).round().max(1.0) as i32, (half.y / 13.0).round().max(1.0) as i32);
+    let (nx, ny) = (across(half.x / 15.0), across(half.y / 13.0));
     let (w, h) = (half.x / nx as f32, half.y / ny as f32);
     for j in 0..ny {
         for i in 0..nx {
@@ -315,9 +320,9 @@ pub fn bricks(b: &mut Brush, inner: &[Vector2], rot: f32, clay: Color, seed: u32
     let (mid, half) = bounds(inner);
     let down = down(inner, rot);
     b.poly(inner, rgb(0x3a3634));
-    let rows = (half.y * 2.0 / 19.0).round().max(1.0) as i32;
+    let rows = across(half.y * 2.0 / 19.0);
     let h = half.y / rows as f32;
-    let columns = (half.x * 2.0 / 40.0).round().max(1.0) as i32;
+    let columns = across(half.x * 2.0 / 40.0);
     let w = half.x / columns as f32;
     for row in 0..rows {
         let shift = if row % 2 == 0 { 0.0 } else { w };
