@@ -17,6 +17,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Clients send input continuously and pings otherwise, so silence means a dead link.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the other end has to hang up as well. Less than there is when shutting down.
+const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Messages taken in meanwhile. More than a normal client sends in that time.
+const LAST_MESSAGES: usize = 1000;
 /// What exceeds this counts as flooding. Normal clients send about 60 per second, and all of them at
 /// once after a stall, which can take almost as long as [`IDLE_TIMEOUT`].
 const MESSAGES: Bucket = Bucket::new(400.0, 1200.0);
@@ -110,6 +114,7 @@ pub async fn run(
     let (from, room) = (seat.me, seat.room.clone());
     let result = play(&mut socket, seat).await;
     let _ = room.send(Command::Disconnected { from }).await;
+    hang_up(&mut socket).await;
     result
 }
 
@@ -156,7 +161,8 @@ async fn greet(first: &[u8], origin: Origin, rooms: &Rooms) -> Result<Seat, (Err
     rooms.join(hello, origin).await.map_err(|(code, message)| (code, message.into()))
 }
 
-/// Relays between socket and room until either side is done.
+/// Relays between socket and room until either side is done. If it is ours, the other has been told
+/// why.
 async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
     let mut all_messages = MESSAGES;
     let (mut other_messages, mut settings) = (OTHER_MESSAGES, SETTINGS);
@@ -169,9 +175,8 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                 Some(bytes) => send(socket, bytes).await?,
                 None => {
                     if let Some((code, message)) = seat.farewell.get() {
-                        return reject(socket, *code, message).await;
+                        return explain(socket, *code, message).await;
                     }
-                    let _ = timeout(SEND_TIMEOUT, socket.stream.close(None)).await;
                     return Ok(());
                 }
             },
@@ -180,18 +185,18 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                 send(socket, bytes).await?;
             }
             _ = sleep_until(heard + IDLE_TIMEOUT) => {
-                reject(socket, ErrorCode::Kicked, "no sign of life").await?;
+                explain(socket, ErrorCode::Kicked, "no sign of life").await?;
                 bail!("idle");
             }
             incoming = next_binary(socket) => {
                 let Some(bytes) = incoming? else { return Ok(()) };
                 heard = Instant::now();
                 let Ok(msg) = decode(&bytes) else {
-                    reject(socket, ErrorCode::BadMessage, "undecodable message").await?;
+                    explain(socket, ErrorCode::BadMessage, "undecodable message").await?;
                     bail!("undecodable message");
                 };
                 if !all_messages.take(heard) {
-                    reject(socket, ErrorCode::Kicked, "too many messages").await?;
+                    explain(socket, ErrorCode::Kicked, "too many messages").await?;
                     bail!("flooding");
                 }
                 if let ClientMsg::SetSettings(_) = msg {
@@ -202,7 +207,7 @@ async fn play(socket: &mut Socket, mut seat: Seat) -> anyhow::Result<()> {
                         continue;
                     }
                 } else if bytes.len() > MAX_CLIENT_MSG_BYTES {
-                    reject(socket, ErrorCode::BadMessage, "oversized message").await?;
+                    explain(socket, ErrorCode::BadMessage, "oversized message").await?;
                     bail!("oversized message");
                 }
                 let limited = !matches!(
@@ -240,9 +245,26 @@ async fn send(socket: &mut Socket, bytes: Bytes) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn reject(socket: &mut Socket, code: ErrorCode, message: &str) -> anyhow::Result<()> {
+async fn explain(socket: &mut Socket, code: ErrorCode, message: &str) -> anyhow::Result<()> {
     let error = ServerMsg::Error { code, message: message.into() };
-    send(socket, encode(&error).into()).await?;
-    let _ = timeout(SEND_TIMEOUT, socket.stream.close(None)).await;
+    send(socket, encode(&error).into()).await
+}
+
+async fn reject(socket: &mut Socket, code: ErrorCode, message: &str) -> anyhow::Result<()> {
+    explain(socket, code, message).await?;
+    hang_up(socket).await;
     Ok(())
+}
+
+/// Closes the connection, and takes in what the other end has sent until it knows. Otherwise the
+/// system would reset the connection, and our last words could be lost on their way. Through a
+/// tunnel such as Lilypad's they often are.
+async fn hang_up(socket: &mut Socket) {
+    let both = async {
+        let _ = socket.stream.close(None).await;
+        for _ in 0..LAST_MESSAGES {
+            let Some(Ok(_)) = socket.stream.next().await else { break };
+        }
+    };
+    let _ = timeout(HANG_UP_TIMEOUT, both).await;
 }

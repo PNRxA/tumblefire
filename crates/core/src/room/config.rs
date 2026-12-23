@@ -97,6 +97,9 @@ pub struct RoomConfig {
     /// Join code; chosen by whoever manages rooms.
     pub code: String,
     pub private: bool,
+    /// Only those who came in with [`super::Room::admit_owner`] can be the host. While none of
+    /// them is there, nobody is.
+    pub owned: bool,
     /// Capped at [`MAX_PLAYERS`].
     pub max_players: usize,
     /// Round wins that win the match; at least 1.
@@ -133,6 +136,7 @@ impl Default for RoomConfig {
         Self {
             code: "LOCL".into(),
             private: false,
+            owned: false,
             max_players: MAX_PLAYERS,
             points_to_win: 5,
             bot_fill: 3,

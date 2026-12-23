@@ -28,7 +28,7 @@ anyhow.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 lilypad.workspace = true
 lilypad-server.workspace = true
 # For the key of a lilypad server.
