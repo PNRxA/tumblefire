@@ -1,3 +1,4 @@
+use crate::Doorman;
 use crate::limits::Visitors;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -35,8 +36,13 @@ pub struct ServerConfig {
     pub max_connections: usize,
     /// The same number may be in the middle of the handshake. Not for local addresses.
     pub max_connections_per_address: usize,
-    /// Believe a proxy that says who somebody is with `X-Forwarded-For`.
+    /// Believe a proxy that says who somebody is with `X-Forwarded-For`. Only for the listener of
+    /// [`crate::serve`] and [`crate::serve_until`]; otherwise it is up to the [`crate::Entrance`].
     pub trust_proxy: bool,
+    /// Somebody's own game, which they have opened to guests: one private room, where everybody
+    /// ends up whatever they ask for. It opens when somebody comes who is not a guest (see
+    /// [`crate::Entrance::guests`]); only such people can be its host, and nobody can remove them.
+    pub house: bool,
     pub timing: Timing,
 }
 
@@ -50,7 +56,22 @@ impl Default for ServerConfig {
             max_connections: 2000,
             max_connections_per_address: 64,
             trust_proxy: false,
+            house: false,
             timing,
+        }
+    }
+}
+
+impl ServerConfig {
+    /// For hosting from inside the game, see [`Self::house`].
+    pub fn for_house() -> Self {
+        Self {
+            max_rooms: 1,
+            max_connections: 256,
+            // Four who share a screen, and their old connections if they have just been lost.
+            max_connections_per_address: 8,
+            house: true,
+            ..Default::default()
         }
     }
 }
@@ -60,6 +81,16 @@ pub type Refusal = (ErrorCode, &'static str);
 const NO_SUCH_ROOM: Refusal = (ErrorCode::RoomNotFound, "no room with that code");
 const NOTHING_TO_WATCH: Refusal = (ErrorCode::RoomNotFound, "there is nothing to watch right now");
 const SERVER_FULL: Refusal = (ErrorCode::ServerFull, "the server is full");
+const DOOR_SHUT: Refusal = (ErrorCode::Closed, "Nobody new can join at the moment.");
+
+/// Where somebody comes from.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin {
+    /// Their address, if it is their own; see [`crate::limits::identify`].
+    pub peer: Option<IpAddr>,
+    /// See [`crate::Entrance::guests`].
+    pub guest: bool,
+}
 
 /// Who a command comes from. Somebody who reconnects is the same player, but in another session;
 /// what the old connection still has to say does not count any more.
@@ -136,15 +167,17 @@ struct Directory {
 
 pub struct Rooms {
     config: ServerConfig,
+    doorman: Doorman,
     pub visitors: Visitors,
     directory: Arc<Mutex<Directory>>,
     trials: Arc<Semaphore>,
 }
 
 impl Rooms {
-    pub fn new(config: ServerConfig) -> Self {
+    pub fn new(config: ServerConfig, doorman: Doorman) -> Self {
         Self {
             config,
+            doorman,
             visitors: Visitors::default(),
             directory: Default::default(),
             trials: Arc::new(Semaphore::new(TRIALS)),
@@ -156,7 +189,11 @@ impl Rooms {
     }
 
     /// Finds or creates the room a player asked for and seats them in it.
-    pub async fn join(&self, hello: Hello, peer: Option<IpAddr>) -> Result<Seat, Refusal> {
+    pub async fn join(&self, hello: Hello, origin: Origin) -> Result<Seat, Refusal> {
+        let Origin { peer, guest } = origin;
+        if guest && hello.rejoin.is_none() && !self.doorman.is_open() {
+            return Err(DOOR_SHUT);
+        }
         // Rooms that quick play need not try again.
         let mut tried: Vec<String> = vec![];
         // A room can fill up or close between choosing and joining it, so quick play retries.

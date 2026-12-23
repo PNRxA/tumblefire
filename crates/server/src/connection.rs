@@ -1,5 +1,5 @@
 use crate::limits::{Bucket, Place, identify};
-use crate::rooms::{Command, Rooms, Seat};
+use crate::rooms::{Command, Origin, Rooms, Seat};
 use anyhow::{Context, bail};
 use futures_util::{SinkExt, StreamExt};
 use std::net::IpAddr;
@@ -52,9 +52,17 @@ impl Callback for Forwarded<'_> {
     }
 }
 
+/// Who is at the other end, as far as the entrance knows.
+#[derive(Clone, Copy)]
+pub struct Arrival {
+    pub ip: IpAddr,
+    pub trust_proxy: bool,
+    pub guest: bool,
+}
+
 pub async fn run(
     stream: TcpStream,
-    address: IpAddr,
+    arrival: Arrival,
     rooms: &Rooms,
     mut place: Place,
 ) -> anyhow::Result<()> {
@@ -63,10 +71,9 @@ pub async fn run(
         .max_message_size(Some(MAX_SETTINGS_BYTES))
         .max_frame_size(Some(MAX_SETTINGS_BYTES))
         .max_write_buffer_size(MAX_UNSENT);
-    let mut forwarded = Some(address);
+    let mut forwarded = Some(arrival.ip);
     let mut ignored = None;
-    let trust = rooms.config().trust_proxy;
-    let callback = Forwarded(if trust { &mut forwarded } else { &mut ignored });
+    let callback = Forwarded(if arrival.trust_proxy { &mut forwarded } else { &mut ignored });
     let accept = tokio_tungstenite::accept_hdr_async_with_config(stream, callback, Some(config));
     let stream = tokio::select! {
         biased;
@@ -91,7 +98,8 @@ pub async fn run(
     };
 
     let Some(first) = browse(&mut socket, rooms).await? else { return Ok(()) };
-    let seat = match greet(&first, peer, rooms).await {
+    let origin = Origin { peer, guest: arrival.guest };
+    let seat = match greet(&first, origin, rooms).await {
         Ok(seat) => seat,
         Err((code, message)) => {
             reject(&mut socket, code, &message).await?;
@@ -134,11 +142,7 @@ fn versions(theirs: u16) -> String {
     format!("server speaks protocol {PROTOCOL_VERSION}, client {theirs}")
 }
 
-async fn greet(
-    first: &[u8],
-    peer: Option<IpAddr>,
-    rooms: &Rooms,
-) -> Result<Seat, (ErrorCode, String)> {
+async fn greet(first: &[u8], origin: Origin, rooms: &Rooms) -> Result<Seat, (ErrorCode, String)> {
     match peek_hello_version(first) {
         Some(PROTOCOL_VERSION) => {}
         Some(theirs) => {
@@ -149,7 +153,7 @@ async fn greet(
     let Ok(ClientMsg::Hello(hello)) = decode(first) else {
         return Err((ErrorCode::BadMessage, "malformed Hello".into()));
     };
-    rooms.join(hello, peer).await.map_err(|(code, message)| (code, message.into()))
+    rooms.join(hello, origin).await.map_err(|(code, message)| (code, message.into()))
 }
 
 /// Relays between socket and room until either side is done.
