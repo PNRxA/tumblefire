@@ -67,7 +67,8 @@ own machine from where Lilypad carries the connection across. So on both sides `
 ordinary server, and prediction, couches, custom maps and reconnecting need nothing special.
 
 - A `Target` says how to get there by its `Via`: an address, home, or a code. The port behind a code
-  changes, so tickets for coming back are filed by the code. `Online::way` turns a `Via` into an
+  changes, and so may the code, so tickets for coming back are filed by the key that the host has
+  proven to own (`Online::host`, `Flow::arrived`). `Online::way` turns a `Via` into an
   address as soon as there is one; until then, `GameRoot` waits with the page "Connecting".
 - Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
   If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,

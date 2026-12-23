@@ -89,7 +89,8 @@ What to know about it:
   enters the code again.
 - They connect directly to your server where possible, so they and the server learn each other's IP
   addresses, including those in the local network. The lilypad server sees everybody's, and carries
-  what cannot go directly, encrypted.
+  what cannot go directly. That is encrypted, but whoever runs the lilypad server could in principle
+  still read or change the game, as it is what brings both sides together.
 
 ## Running on Unraid
 

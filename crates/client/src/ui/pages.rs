@@ -550,10 +550,17 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     sketch(ctx, &root, rect(field + 146.0, 910.0, 1.0, 1.0), move |pen| {
         // Connections stay as they were made.
         let hint = match c.shared.borrow().online.role {
-            Role::None => "hides your IP address, slower",
-            _ => "from the next game on",
+            Role::None => ["hides your IP address, but is slower,", "and leaves your router alone"],
+            _ => ["", "from the next game on"],
         };
-        pen.text(hint, V2::ZERO, body(23.0, rgb(INK)).left());
+        let style = body(21.0, rgb(INK)).left();
+        match hint {
+            ["", one] => pen.text(one, V2::ZERO, style),
+            [above, below] => {
+                pen.text(above, v2(0.0, -11.0), style);
+                pen.text(below, v2(0.0, 12.0), style);
+            }
+        }
     });
 
     let x = 1000.0;

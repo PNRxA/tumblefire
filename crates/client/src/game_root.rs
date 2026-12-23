@@ -700,6 +700,9 @@ impl GameRoot {
         let here = self.couch.count() as u8;
         let config = target.room(special, self.rules.as_ref(), here, seed);
         self.room = Some(LocalRoom::new(config));
+        // Before anybody shows their ticket there.
+        let host = self.flow.via().and_then(|via| self.online.host(via));
+        self.flow.arrived(host);
         let first = self.couch.first();
         let Some(net) = self.backend(first, &target) else { return self.disconnected("") };
         let mut session = Session::new(first, net, self.args.autoplay);

@@ -457,6 +457,14 @@ impl Online {
         self.look();
     }
 
+    /// Whose game a code leads to: a public key that they have proven to own. The same for all
+    /// codes of one game. Known as soon as there is a way there.
+    pub fn host(&self, via: &Via) -> Option<String> {
+        let Via::Code(code) = via else { return None };
+        let friend = self.friend.as_ref().filter(|f| f.code == *code)?;
+        Some(friend.joining.as_ref().ok()?.host_id()?.to_string())
+    }
+
     /// Where that is at the moment.
     pub fn way(&self, via: &Via) -> Way {
         let friend = |code: &String| self.friend.as_ref().filter(|f| f.code == *code);
@@ -1130,12 +1138,34 @@ mod tests {
         });
         assert_eq!(late.way(&via), Way::Wrong(words(&Error::CodeNotFound)));
         // Others come with the new one, and friends have stayed.
+        let old = via;
         let via = Via::Code(new);
         let newcomers = on_the_way(&codes, &via);
         seated(&newcomers, &via, "Bo", &mut host);
         theirs.update(FRAME);
         friend.poll();
         assert_eq!((friend.error(), &friend.closed), (None, &None));
+
+        // Friends who lose their connection need the new code, but it is the same game and seat.
+        let (key, w) = (theirs.host(&old), friend.welcome().unwrap());
+        assert!(key.is_some());
+        let (id, token) = (w.you, w.rejoin);
+        drop((friend, theirs));
+        let back = on_the_way(&codes, &via);
+        assert_eq!(back.host(&via), key);
+        assert_eq!(back.host(&old), None);
+        let mut friend = Seat::again(&back, &via, "Ada", RoomSelector::Quick, Some(token));
+        until("a welcome back", || {
+            host.poll();
+            friend.poll();
+            assert_eq!(friend.error(), None);
+            friend.welcome().is_some()
+        });
+        assert_eq!(friend.welcome().unwrap().you, id);
+        // Nobody else's game has that key.
+        let (_other, _host, elsewhere) = hosted(&codes, false);
+        let theirs = on_the_way(&codes, &elsewhere);
+        assert!(theirs.host(&elsewhere).is_some_and(|k| Some(k) != key));
     }
 
     /// As with one that is older than the library.

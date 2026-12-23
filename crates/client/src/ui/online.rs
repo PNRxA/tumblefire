@@ -34,6 +34,9 @@ pub fn privacy(s: &Shared, hosts: bool) -> &'static str {
     }
 }
 
+/// What nobody can rule out, whatever is switched on.
+pub const TRUST: &str = "Whoever runs the Lilypad server could read or change the game.";
+
 /// `direct, 23 ms`
 pub fn line_text(line: Line) -> String {
     format!("{}, {} ms", route_text(line.route), line.ping)
@@ -201,7 +204,8 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 620.0);
         }
         let style = body(26.0, rgb(PAPER)).left();
-        pen.text_fit(privacy(&s, false), v2(4.0, 0.0), 620.0, style);
+        pen.text_fit(privacy(&s, false), v2(4.0, -13.0), 620.0, style);
+        pen.text_fit(TRUST, v2(4.0, 19.0), 620.0, body(23.0, rgb(PAPER_EDGE)).left());
     });
     relay_switch(ctx, &root, rect(side + 23.0, 722.0, 104.0, 44.0));
 

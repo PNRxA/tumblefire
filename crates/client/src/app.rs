@@ -20,17 +20,6 @@ pub enum Via {
     Code(String),
 }
 
-impl Via {
-    /// Under what to remember things about this server.
-    fn place(&self) -> String {
-        match self {
-            Self::Address(url) => url.clone(),
-            Self::Home => "home".into(),
-            Self::Code(code) => format!("lilypad:{code}"),
-        }
-    }
-}
-
 /// Somewhere to play.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -168,6 +157,8 @@ pub struct Flow {
     target: Option<Target>,
     /// What the player originally asked for; `target` becomes the room that came of it.
     asked: Option<RoomSelector>,
+    /// Whose game that is, if it is a friend's: see [`Flow::arrived`].
+    host: Option<String>,
     /// Why the connection failed.
     pub reason: String,
     /// Code of the room we were in.
@@ -219,6 +210,13 @@ impl Flow {
         Some(target)
     }
 
+    /// There is a way to the server. For a friend's game, `host` is what proves that it is theirs.
+    /// It stays the same if they get another code, and nobody else can have it. Call this whenever
+    /// a connection is about to be made, and before [`Flow::rejoin`].
+    pub fn arrived(&mut self, host: Option<String>) {
+        self.host = host;
+    }
+
     /// `Welcome` arrived for somebody.
     pub fn joined(&mut self, slot: usize, code: &str, rejoin: RejoinToken) {
         self.stage = Stage::Playing;
@@ -228,8 +226,10 @@ impl Flow {
         self.fatal = false;
         self.code = Some(code.into());
         // From now on "the same game" means this room, not another quick match.
-        if let Some(Target::Server { via, room }) = &mut self.target {
-            self.tickets.insert(slot, (via.place(), rejoin));
+        if let Some(place) = self.place() {
+            self.tickets.insert(slot, (place, rejoin));
+        }
+        if let Some(Target::Server { room, .. }) = &mut self.target {
             let was = std::mem::replace(room, RoomSelector::Code(code.into()));
             self.asked.get_or_insert(was);
         }
@@ -271,8 +271,13 @@ impl Flow {
             _ => None,
         }
     }
+    /// Under what to remember things about this server. Nowhere if it is not known whose it is.
     fn place(&self) -> Option<String> {
-        self.via().map(Via::place)
+        Some(match self.via()? {
+            Via::Address(url) => url.clone(),
+            Via::Home => "home".into(),
+            Via::Code(_) => format!("lilypad:{}", self.host.as_ref()?),
+        })
     }
 
     /// The game has been running fine for a while: the next hiccup deserves a reconnect again.
@@ -289,10 +294,11 @@ impl Flow {
             self.remedy = self.again();
         }
     }
-    /// Nobody has that code. If it was right before, the game is over.
+    /// Nobody has that code. If it was right before, the game is over, or has another one.
     pub fn wrong_code(&mut self, why: &str) {
-        self.cut_off(why);
-        if let (None, Some(Via::Code(code))) = (&self.asked, self.via()) {
+        let before = "That code does not work any more. If the game goes on, ask for the new one.";
+        self.cut_off(if self.asked.is_some() { before } else { why });
+        if let Some(Via::Code(code)) = self.via() {
             self.remedy = Remedy::EnterCode(code.clone());
         }
     }
@@ -773,13 +779,16 @@ mod tests {
         for heard in [None, Some((ErrorCode::Closed, "")), Some((ErrorCode::Kicked, "the room"))] {
             let mut f = Flow::default();
             f.start(friends());
+            f.arrived(Some("ada".into()));
             f.joined(0, "ABCD", TOKEN);
+            assert_eq!(f.rejoin(0), Some(TOKEN));
             if let Some((code, words)) = heard {
                 f.error(code, words);
             }
             f.removed("The host removed you from the game.");
             assert_eq!((f.closed(""), f.stage(), &f.remedy), (None, Stage::Lost, &Remedy::Banned));
             f.start(friends());
+            f.arrived(Some("ada".into()));
             assert_eq!(f.rejoin(0), None);
         }
         // It can also turn out while we are on our way back.
@@ -801,14 +810,23 @@ mod tests {
     #[test]
     fn tokens_do_not_cross_over() {
         let code = |c: &str| by(Via::Code(c.into()));
-        let all = [quick(), by(Via::Home), code("7K3M-QX9D"), code("AAAA-BBBB")];
-        for (i, mine) in all.iter().enumerate() {
+        // The last two have had the same code, one after the other.
+        let all = [
+            (quick(), None),
+            (by(Via::Home), None),
+            (code("7K3M-QX9D"), Some("ada")),
+            (code("AAAA-BBBB"), Some("bo")),
+            (code("AAAA-BBBB"), Some("cy")),
+        ];
+        for (i, (mine, host)) in all.iter().enumerate() {
             let mut f = Flow::default();
             f.start(mine.clone());
+            f.arrived(host.map(Into::into));
             f.joined(0, "ABCD", TOKEN);
             f.keep_muted(BTreeMap::from([(4, "Pip".to_string())]));
-            for (j, other) in all.iter().enumerate() {
+            for (j, (other, host)) in all.iter().enumerate() {
                 f.start(other.clone());
+                f.arrived(host.map(Into::into));
                 assert_eq!(f.rejoin(0), (i == j).then_some(TOKEN), "{mine:?} and {other:?}");
                 f.code = Some("ABCD".into());
                 assert_eq!(f.muted().is_empty(), i != j, "{mine:?} and {other:?}");
@@ -816,10 +834,46 @@ mod tests {
         }
     }
 
+    /// The seat and all the rest belong to the host and not to the code.
+    #[test]
+    fn a_new_code_leads_to_the_same_seat() {
+        let code = |c: &str| by(Via::Code(c.into()));
+        let mut f = Flow::default();
+        f.start(code("7K3M-QX9D"));
+        f.arrived(Some("ada".into()));
+        f.joined(0, "ABCD", TOKEN);
+        f.keep_muted(BTreeMap::from([(4, "Pip".to_string())]));
+        // Lost, and the old code is not good any more, which is where the new one can be typed.
+        assert!(f.closed("lost").is_some());
+        f.wrong_code("There is no game with that code.");
+        assert_eq!(f.closed(""), None);
+        assert_eq!(f.remedy, Remedy::EnterCode("7K3M-QX9D".into()));
+        assert!(f.reason.contains("ask for the new one"), "{}", f.reason);
+        f.start(code("AAAA-BBBB"));
+        // Not before it is clear who that is.
+        assert_eq!(f.rejoin(0), None);
+        f.arrived(Some("ada".into()));
+        assert_eq!(f.rejoin(0), Some(TOKEN));
+        f.joined(0, "ABCD", TOKEN);
+        assert_eq!(f.muted().len(), 1);
+
+        // If it never is, there is nothing to remember either.
+        let mut f = Flow::default();
+        f.start(code("7K3M-QX9D"));
+        f.joined(0, "ABCD", TOKEN);
+        assert_eq!(f.rejoin(0), None);
+        assert!(f.tickets.is_empty());
+        // Nor is it for whom the code never worked.
+        f.start(code("7K3M-QX9D"));
+        f.wrong_code("There is no game with that code.");
+        assert_eq!(f.reason, "There is no game with that code.");
+    }
+
     #[test]
     fn a_friends_game_that_is_over_is_not_tried_again() {
         let mut f = Flow::default();
         f.start(by(Via::Code("7K3M-QX9D".into())));
+        f.arrived(Some("ada".into()));
         f.joined(0, "ABCD", TOKEN);
         // A hiccup: once, by itself, the same way.
         let again = f.closed("the connection to the server was lost");
@@ -835,6 +889,7 @@ mod tests {
         assert_eq!(f.reason, "The host has closed the game or lost their connection.");
         // By hand, that is: with a token, in case it is back.
         assert!(f.retry().is_some());
+        f.arrived(Some("ada".into()));
         assert_eq!(f.rejoin(0), Some(TOKEN));
     }
 

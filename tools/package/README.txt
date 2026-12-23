@@ -30,7 +30,10 @@ PLAY
   Offline vs Bots needs nothing else.
   Online with friends: Host Online starts a game on your computer and shows a
   code. The others choose Join with Code and type it. You can see each other's
-  IP address then, unless you switch on "Relay only" in the settings.
+  IP address then, unless you switch on "Relay only" in the settings, which
+  also keeps the game from asking your router for an open port. Whoever runs
+  the Lilypad server behind the codes could in principle read or change the
+  game.
   Online on a server: enter its address under Settings, then Quick Play,
   New Room (share the code it shows) or Room Code.
 

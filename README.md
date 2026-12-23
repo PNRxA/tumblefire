@@ -116,11 +116,21 @@ in: those who are there can stay, and return if they lose the connection. The ga
 you are in it, and the next one has a new code. Everybody needs the same version.
 
 You can also remove somebody there. That closes the door, as they still have the code: **New Code**
-makes that one useless and opens the door again.
+makes that one useless and opens the door again. Whoever is there stays, and whoever loses the
+connection after that gets back to their seat with the new one.
 
-Computers connect directly where they can, so **you and your guests can see each other's IP
-address**. *Relay only* in the settings hides yours, at the cost of speed. Where there is no direct
-way, the game is relayed anyway, encrypted, and says so next to the ping.
+Who can see what:
+
+- Computers connect directly where they can, so **you and your guests can see each other's internet
+  (IP) address**. *Relay only* in the settings hides yours, at the cost of speed. Where there is no
+  direct way, the game is relayed anyway, and says so next to the ping.
+- All of it is encrypted on its way. Still, whoever runs the lilypad server helps the computers find
+  each other, and **could in principle read or change the game**. So play with a server you trust.
+- To connect directly, the game asks your router for an open port, whether you host or join (UPnP,
+  NAT-PMP or PCP; many routers have this switched off, and it is not a must). It is a single UDP
+  port that leads to nothing but the game, and only while a game with a code is running: it is given
+  back at the end, or, after a crash, by the router within two hours. *Relay only* leaves the router
+  alone.
 
 This needs a [lilypad server](https://github.com/PNRxA/lilypad), which knows the codes. If both
 buttons are grey, the build has none; [here](docs/development.md#games-between-friends) is how to
