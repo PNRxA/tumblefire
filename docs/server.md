@@ -69,7 +69,9 @@ server cannot be reached, the log says so and the server keeps trying; meanwhile
 address is wrong, only the code does not work.
 
 The lilypad server had better be 0.1.1 or newer. It works with 0.1.0 as well, but there somebody who
-tries out codes in great numbers can keep everybody else from joining meanwhile.
+tries out codes in great numbers can keep everybody else from joining meanwhile. If people also host
+games of their own with it, take 0.1.5 or newer: whoever hides their IP address while hosting gets no
+code from an older one.
 
 `--lilypad-identity` names a file with a secret key. It is made if there is none, and as long as the
 server has it, its code stays the same. Keep a copy, and show it to nobody: whoever has it can pose as
@@ -92,9 +94,11 @@ What to know about it:
   enters the code again.
 - They connect directly to your server where possible, so they and the server learn each other's IP
   addresses, including those in the local network. Whoever switches on *Hide my IP address (slower)*
-  when joining keeps theirs from the server. The lilypad server sees everybody's, and carries
-  what cannot go directly. That is encrypted, but whoever runs the lilypad server could in principle
-  still read or change the game, as it is what brings both sides together.
+  when joining keeps theirs from the server, and may still see the server's. That is the only way
+  here: the server has no option to hide everybody, as a host in the game has. The lilypad server sees
+  everybody's address in any case, and carries what cannot go directly. That is encrypted, but whoever
+  runs the lilypad server could in principle still read or change the game, as it is what brings both
+  sides together.
 
 ## Running on Unraid
 

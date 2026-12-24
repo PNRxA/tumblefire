@@ -26,4 +26,6 @@ libc = "0.2"
 
 [dev-dependencies]
 lilypad-server.workspace = true
+# The last one that cannot hide anybody, for trying what the game makes of that. Stays as it is.
+lilypad-server-old = { package = "lilypad-server", git = "https://github.com/PNRxA/lilypad", rev = "02026463c5ed78f29816375dc44aa4128f14a864" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

@@ -83,7 +83,7 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--host-online` | straight into a game that friends can join by code, with the rules of an offline game; the code is in the log if the run is scripted |
 | `--join-code=7K3M-QX9D` | straight into a friend's game |
 | `--relay-only` | as if *Hide my IP address* were switched on, both for hosting and for joining |
-| `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `removed` (somebody was, by the host), `refused` (there is no new code), `renewing`, `retrying`, `failed`, `direct` or `relayed` |
+| `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `removed` (somebody was, by the host), `refused` (there is no new code), `renewing`, `retrying`, `cannothide` (the lilypad server is too old for a host who hides), `failed`, `direct` or `relayed` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |
 | `--lag=80,20[,120]` | with `--connect`: pretend that messages take 80 ms each way, give or take 20 (and that everything stalls for 120 now and then) |
@@ -120,7 +120,8 @@ godot --path godot -- --host-online --autoplay --quit-after=120   # says "the co
 godot --path godot -- --join-code=7K3M-QX9D
 ```
 
-`cargo test -p tumblefire-client online::` does the same without a picture, and starts all it needs.
+`cargo test -p tumblefire-client online::` does the same without a picture, and starts all it needs,
+also a lilypad server from before 0.1.5, which cannot hide anybody.
 
 ## Looks
 

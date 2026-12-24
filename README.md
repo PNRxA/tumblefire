@@ -113,7 +113,8 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
 `7K3M-QX9D`. Friends choose **Join with Code** and type it; lower case, spaces and dashes do not
 matter. The code is on the pause menu, too, where you see who has come, and can stop letting people
 in: those who are there can stay, and return if they lose the connection. The game lasts as long as
-you are in it, and the next one has a new code. Everybody needs the same version.
+you are in it, and the next one has a new code. Everybody needs the same version; if yours does not
+fit, the game says who has to update.
 
 You can also remove somebody there. That closes the door, as they still have the code: **New Code**
 makes that one useless and opens the door again. Whoever is there stays, and whoever loses the
@@ -124,10 +125,14 @@ Who can see what:
 - Computers connect directly where they can, so **you and your guests can see each other's internet
   (IP) address**, including those in the local network. This is so even if there is no direct way and
   the game is relayed, which it says next to the ping.
-- *Hide my IP address (slower)* keeps **yours** from the others: all that you send takes a detour
-  through the lilypad server. There is one switch where you host and one where you join, each for
-  itself, and a game stays as it began. It does nothing for the addresses of the others: **a host who
-  hides still gets those of all guests who do not.**
+- With *Hide my IP address (slower)*, everything takes a detour through the lilypad server. There is
+  one switch where you host and one where you join, each for itself, and a game stays as it began:
+  - **If the host hides, everybody is hidden**: neither the host nor the guests see anybody's address,
+    whatever the guests have chosen. Friends need a game that knows about this; an older one is not let
+    in, and says that it has to be updated. (A host whose own game is that old hides only themselves.)
+  - **A guest who hides** keeps their own address from the host, and may still see the host's.
+  - A host with a modified game could still choose to see the addresses of guests who do not hide
+    themselves, so **the only sure way for a guest is their own switch**.
 - **Whoever runs the lilypad server sees everybody's address**, and who plays with whom, hidden or
   not.
 - All of it is encrypted on its way. Still, the lilypad server is what brings the computers together,
@@ -135,12 +140,16 @@ Who can see what:
 - To connect directly, the game asks your router for an open port, whether you host or join (UPnP,
   NAT-PMP or PCP; many routers have this switched off, and it is not a must). It is a single UDP
   port that leads to nothing but the game, and only while a game with a code is running: it is given
-  back at the end, or, after a crash, by the router within two hours. While you hide your address,
-  the router is left alone.
+  back at the end, or, after a crash, by the router within two hours. While you hide your address, or
+  the host hides everybody's, your router is left alone.
 
 This needs a [lilypad server](https://github.com/PNRxA/lilypad), which knows the codes. If both
 buttons are grey, the build has none; [here](docs/development.md#games-between-friends) is how to
 set it. Everything else works without it.
+
+A host can only hide with a lilypad server from 0.1.5 on. With an older one there is no code then, and
+the page where it would be says why: either the server is updated, or the host switches hiding off
+there. That never happens by itself.
 
 ### On a server
 

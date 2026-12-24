@@ -7,12 +7,13 @@
 //! moment when the program ends.
 
 use super::home::Home;
-use crate::app::Via;
+use crate::app::{OTHER_VERSION, Via};
 use crate::settings::Settings;
 use lilypad::{
     Code, Config, Error, HostOptions, HostStatus, Hosting, JoinOptions, JoinStatus, Joining,
     Lilypad, PeerId, ServerAddr,
 };
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -100,7 +101,23 @@ fn short(text: &str) -> String {
 
 /// Its own sentence. Some of them quote what others say.
 fn words(e: &Error) -> String {
-    short(&e.to_string())
+    match e {
+        Error::VersionMismatch { host } => version_words(host).into(),
+        e => short(&e.to_string()),
+    }
+}
+/// Who has to update, if the host's game has that version, and ours another one.
+fn version_words(host: &str) -> &'static str {
+    let theirs = match host.parse::<u16>() {
+        Ok(version) => Some(version.cmp(&PROTOCOL_VERSION)),
+        // What a lilypad server says for a host who hides everybody, to games that cannot.
+        Err(_) => host.starts_with("newer").then_some(Ordering::Greater),
+    };
+    match theirs {
+        Some(Ordering::Greater) => "Your friend's game is newer than yours. Update yours to join.",
+        Some(Ordering::Less) => "Your friend's game is older than yours. They have to update it.",
+        _ => OTHER_VERSION,
+    }
 }
 
 // ---------------------------------------------------------------- how things are
@@ -114,6 +131,9 @@ pub enum Status {
     Online,
     /// Not at the moment, for this reason; it will be tried again.
     Retrying(String),
+    /// The host hides everybody's address, which the lilypad server is too old for. So nobody can
+    /// join until it is updated, or the host stops hiding: see [`Online::stop_hiding`].
+    CannotHide,
     /// Given up.
     Failed(String),
 }
@@ -153,6 +173,8 @@ pub struct View {
     /// Whether the other players are kept from seeing our address in this game, whatever is switched
     /// on for the next one.
     pub hidden: bool,
+    /// The host hides everybody's, ours included.
+    pub everyone: bool,
     /// Whether newcomers are let in.
     pub open: bool,
     /// Somebody was removed, and still has the code.
@@ -167,8 +189,8 @@ pub struct View {
 
 impl View {
     /// `offline` (nothing is set up), `ready`, `starting`, `online0` to `online15` with so many
-    /// guests, `closed`, `removed`, `refused`, `renewing`, `retrying`, `failed`, `direct` or
-    /// `relayed`.
+    /// guests, `closed`, `removed`, `refused`, `renewing`, `retrying`, `cannothide`, `failed`,
+    /// `direct` or `relayed`.
     pub fn pretend(state: &str) -> Option<Self> {
         let mut v = Self { available: true, open: true, ..Default::default() };
         let guest = |i: usize| match i % 3 {
@@ -202,12 +224,13 @@ impl View {
                 v.status = Status::Retrying(words(&Error::ServerUnreachable));
                 v.guests = vec![guest(0)];
             }
+            "cannothide" => (v.status, v.hidden, v.everyone) = (Status::CannotHide, true, true),
             "failed" => v.status = Status::Failed(words(&Error::ServerNotTrusted)),
             _ if v.status == Status::Online => {}
             _ => return None,
         }
         v.role = Role::Host;
-        let none = ["starting", "renewing", "failed"].contains(&state);
+        let none = ["starting", "renewing", "cannothide", "failed"].contains(&state);
         v.code = (!none).then(|| "7K3M-QX9D".into());
         Some(v)
     }
@@ -251,6 +274,14 @@ struct Friend {
 }
 
 impl Friend {
+    /// See [`View::everyone`]. A host with an older game hides only themselves, and does not count.
+    fn everyone(&self) -> bool {
+        self.joining.as_ref().is_ok_and(|j| j.relay_only() == Some(true))
+    }
+    /// Whether this connection will do for somebody who wants to hide, or not.
+    fn suits(&self, hide: bool) -> bool {
+        self.hide == hide || hide && self.everyone()
+    }
     fn way(&self) -> Way {
         match &self.joining {
             Err(why) => Way::Shut(why.clone()),
@@ -272,7 +303,8 @@ impl Friend {
 /// A game that runs here.
 struct Party {
     home: Home,
-    /// Guests are not to see our address. That stays as it is for the whole game.
+    /// Nobody is to see anybody's address. That stays as it is for the whole game, unless the host
+    /// decides otherwise because it cannot be done.
     hide: bool,
     /// Once it has a room.
     hosting: Option<Result<Hosting, String>>,
@@ -412,8 +444,8 @@ impl Online {
         Ok(self.lily.as_ref().expect("just made"))
     }
 
-    /// Starts a server here, which [`Via::Home`] leads to from now on. Whether guests are to see our
-    /// address is decided now, for the whole game. We may well see theirs: that is up to them.
+    /// Starts a server here, which [`Via::Home`] leads to from now on. Whether to hide everybody's
+    /// address, ours and those of the guests, is decided now, for the whole game.
     pub fn open(&mut self, settings: &Settings) -> Result<(), String> {
         self.end_party();
         let peers = self.lily()?.peers();
@@ -453,6 +485,22 @@ impl Online {
         self.look();
     }
 
+    /// The host would rather be seen than have no guests, as the lilypad server cannot hide anybody.
+    /// Nothing but their own decision may lead here. Returns whether that was so.
+    pub fn stop_hiding(&mut self) -> bool {
+        // It may have been updated a moment ago.
+        self.look();
+        let Some(party) = self.party.as_mut().filter(|_| self.view.status == Status::CannotHide)
+        else {
+            return false;
+        };
+        (party.hide, party.refused) = (false, None);
+        party.idle.clear();
+        party.hosting = None;
+        self.announce();
+        true
+    }
+
     /// Whether to let newcomers in. Whoever is here already stays, and may return.
     pub fn set_open(&mut self, open: bool) {
         if let Some(party) = &mut self.party {
@@ -482,7 +530,7 @@ impl Online {
         let Some(Via::Code(code)) = via else { return self.leave_friend() };
         // Going there again by itself never means joining anew: if the connection has ended since,
         // the reason is still to be told.
-        if let Some(friend) = self.friend.as_mut().filter(|f| f.code == *code && f.hide == hide)
+        if let Some(friend) = self.friend.as_mut().filter(|f| f.code == *code && f.suits(hide))
             && (again || matches!(friend.way(), Way::Wait | Way::Open(_)))
         {
             friend.hold = if again { SETTLE } else { 0.0 };
@@ -501,6 +549,13 @@ impl Online {
         let Via::Code(code) = via else { return None };
         let friend = self.friend.as_ref().filter(|f| f.code == *code)?;
         Some(friend.joining.as_ref().ok()?.host_id()?.to_string())
+    }
+
+    /// Whether the host of that game hides everybody's address, and with it ours. Known as soon as
+    /// there is a way there.
+    pub fn hides_everyone(&self, via: &Via) -> bool {
+        let Via::Code(code) = via else { return false };
+        self.friend.as_ref().is_some_and(|f| f.code == *code && f.everyone())
     }
 
     /// Where that is at the moment.
@@ -591,7 +646,8 @@ impl Online {
         let mut view = View { available: self.server.is_some(), ..Default::default() };
         if let Some(party) = &self.party {
             view.role = Role::Host;
-            (view.hidden, view.open) = (party.hide, party.home.doorman.is_open());
+            (view.hidden, view.everyone) = (party.hide, party.hide);
+            view.open = party.home.doorman.is_open();
             (view.removed, view.refused) = (party.removed, party.refused.clone());
             match &party.hosting {
                 None => {}
@@ -604,6 +660,11 @@ impl Online {
                         }
                         HostStatus::Starting => Status::Starting,
                         HostStatus::Online => Status::Online,
+                        HostStatus::Retrying(Error::ServerCannotHide) => {
+                            // If there was one before, it leads nowhere now.
+                            view.code = None;
+                            Status::CannotHide
+                        }
                         HostStatus::Retrying(e) => Status::Retrying(words(&e)),
                         HostStatus::Failed(e) => Status::Failed(words(&e)),
                     };
@@ -612,7 +673,8 @@ impl Online {
                 }
             }
         } else if let Some(friend) = &self.friend {
-            (view.role, view.hidden) = (Role::Guest, friend.hide);
+            (view.role, view.everyone) = (Role::Guest, friend.everyone());
+            view.hidden = friend.hide || view.everyone;
             if let Ok(JoinStatus::Connected { route, ping, .. }) =
                 friend.joining.as_ref().map(Joining::status)
             {
@@ -639,7 +701,7 @@ impl Online {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Flow, Target};
+    use crate::app::{Flow, Kept, Target};
     use crate::net::remote::Remote;
     use crate::net::{Backend, NetEvent};
     use std::net::{Ipv4Addr, UdpSocket};
@@ -650,22 +712,33 @@ mod tests {
     /// Keeps the codes, on this machine.
     struct Codes {
         _runtime: tokio::runtime::Runtime,
-        _server: lilypad_server::Server,
+        _server: Box<dyn std::any::Any>,
         address: ServerAddr,
     }
 
-    impl Codes {
-        fn start() -> Self {
+    /// The two versions of it have the same names for things.
+    macro_rules! start {
+        ($version:ident) => {{
             let runtime = tokio::runtime::Runtime::new().unwrap();
             // It needs the same number for TCP and UDP, so somebody may be faster.
             let start = || {
                 let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
                 let key = "05".repeat(32).parse().unwrap();
-                runtime
-                    .block_on(lilypad_server::Server::start(lilypad_server::Config::new(free, key)))
+                runtime.block_on($version::Server::start($version::Config::new(free, key)))
             };
             let server = (0..20).find_map(|_| start().ok()).expect("no free port");
-            Self { address: server.address("127.0.0.1"), _server: server, _runtime: runtime }
+            let address = server.address("127.0.0.1").to_string().parse().unwrap();
+            Self { address, _server: Box::new(server), _runtime: runtime }
+        }};
+    }
+
+    impl Codes {
+        fn start() -> Self {
+            start!(lilypad_server)
+        }
+        /// One that knows nothing of hosts who hide everybody.
+        fn old() -> Self {
+            start!(lilypad_server_old)
         }
         fn online(&self) -> Online {
             Online::with(Some(self.address.clone()))
@@ -813,7 +886,7 @@ mod tests {
         assert_eq!((long.chars().count(), long.ends_with('…')), (MAX_WORDS, true));
         let all = "sentence".repeat(20);
         assert_eq!(short(&all), all);
-        let theirs = Error::VersionMismatch { host: "9".repeat(5000) };
+        let theirs = Error::Local("9".repeat(5000));
         assert!(words(&theirs).chars().count() <= MAX_WORDS);
         assert_eq!(words(&Error::CodeNotFound), Error::CodeNotFound.to_string());
     }
@@ -971,7 +1044,8 @@ mod tests {
             assert_eq!(stays_relayed(&codes, &mut guest), hide_hosting);
             mine.look();
             assert_eq!(mine.view().guests[0].route, guest.view().line.unwrap().route);
-            assert!(!guest.view().hidden);
+            // Not by a choice of theirs.
+            assert_eq!(guest.view().hidden, hide_hosting);
         }
     }
 
@@ -1046,6 +1120,151 @@ mod tests {
             let via = Via::Code(online.view().code.clone().unwrap());
             let mut guest = on_the_way(&codes, &via);
             assert!(stays_relayed(&codes, &mut guest) && online.view().hidden);
+        }
+    }
+
+    /// A guest who has not asked for it is hidden as well if the host hides, and nothing of that is
+    /// left when they go elsewhere.
+    #[test]
+    fn a_host_who_hides_hides_everybody() {
+        let codes = Codes::start();
+        let (mut online, mut host, _) = hosted(&codes, true);
+        assert!(online.view().hidden && online.view().everyone);
+        let settings = Settings::default();
+        let (mut theirs, mut flow) = (codes.online(), Flow::default());
+        flow.start(code_of(&online));
+        flow.choose(&settings);
+        assert!(!flow.hides());
+        theirs.head_for(flow.via(), flow.hides(), false);
+        // Nobody can know that yet.
+        assert!(!theirs.view().everyone && !theirs.hides_everyone(flow.via().unwrap()));
+        set_out(&mut theirs, &flow);
+        let via = flow.via().unwrap().clone();
+        assert!(theirs.hides_everyone(&via));
+        flow.arrived(theirs.host(&via), theirs.hides_everyone(&via));
+        let guest = seated(&theirs, &via, "Ada", &mut host);
+        flow.joined(0, "ABCD", guest.welcome().unwrap().rejoin);
+        assert!(stays_relayed(&codes, &mut theirs));
+        assert!(theirs.view().hidden && theirs.view().everyone);
+        // On a way back they hide by themselves. The connection that they have is good for that.
+        assert!(flow.closed("lost").is_some() && flow.hides());
+        let before = theirs.way(&via);
+        assert!(matches!(before, Way::Open(_)));
+        theirs.head_for(flow.via(), flow.hides(), false);
+        assert_eq!(theirs.way(&via), before);
+        flow.joined(0, "ABCD", guest.welcome().unwrap().rejoin);
+        online.look();
+        assert_eq!(online.view().guests[0].route, Route::Relayed);
+
+        // The code changes. The page for the new one says that they are hidden, so they are, even
+        // if it is the code of a host who hides nobody.
+        flow.wrong_code("There is no game with that code.");
+        assert_eq!((flow.closed(""), flow.kept()), (None, Some(Kept::Everyone)));
+        theirs.leave();
+        let (open, mut other, _) = hosted(&codes, false);
+        flow.start(code_of(&open));
+        flow.choose(&settings);
+        set_out(&mut theirs, &flow);
+        let via = flow.via().unwrap().clone();
+        assert!(theirs.view().hidden && !theirs.view().everyone && !theirs.hides_everyone(&via));
+        flow.arrived(theirs.host(&via), theirs.hides_everyone(&via));
+        seated(&theirs, &via, "Ada", &mut other);
+        assert!(stays_relayed(&codes, &mut theirs));
+        // From the menu, it is up to them again, and they have never chosen anything else.
+        theirs.leave();
+        flow.leave();
+        flow.start(code_of(&open));
+        flow.choose(&settings);
+        set_out(&mut theirs, &flow);
+        assert!(!stays_relayed(&codes, &mut theirs) && !theirs.view().hidden);
+    }
+
+    /// Better nobody comes than somebody who is seen. Unless the host says so.
+    #[test]
+    fn a_server_that_cannot_hide_gives_no_code() {
+        let codes = Codes::old();
+        let mut online = codes.online();
+        online.open(&Settings { hide_hosting: true, ..Default::default() }).unwrap();
+        let mut host = Seat::sit(&online, &Via::Home, "Host", NEW);
+        until("the host's welcome", || {
+            host.poll();
+            online.update(FRAME);
+            host.welcome().is_some()
+        });
+        assert!(!online.stop_hiding(), "it is not clear yet that this has to be");
+        online.announce();
+        until("the reason", || {
+            online.update(FRAME);
+            assert_eq!(online.view().code, None);
+            online.view().status != Status::Starting
+        });
+        // Nothing changes by itself, nor if somebody asks for a code again.
+        online.announce();
+        online.new_code();
+        for _ in 0..500 {
+            online.update(FRAME);
+            host.poll();
+            let v = online.view();
+            assert_eq!((&v.status, &v.code), (&Status::CannotHide, &None));
+            assert!(v.hidden && v.everyone);
+            std::thread::sleep(Duration::from_secs_f64(FRAME));
+        }
+
+        assert!(online.stop_hiding());
+        assert!(!online.view().hidden);
+        until("a code", || {
+            online.update(FRAME);
+            host.poll();
+            online.view().status == Status::Online && online.view().code.is_some()
+        });
+        // It is the same game, and it is open.
+        let via = Via::Code(online.view().code.clone().unwrap());
+        let theirs = on_the_way(&codes, &via);
+        assert!(!theirs.hides_everyone(&via));
+        let guest = seated(&theirs, &via, "Ada", &mut host);
+        assert_eq!(guest.welcome().unwrap().room.code, host.welcome().unwrap().room.code);
+        assert!(!online.view().hidden && !online.view().everyone);
+    }
+
+    /// Where hiding works, there is no way to stop it by mistake.
+    #[test]
+    fn a_game_that_can_hide_goes_on_hiding() {
+        let codes = Codes::start();
+        let (mut online, _host, _) = hosted(&codes, true);
+        let code = online.view().code.clone();
+        // As if that had been seen a moment ago.
+        online.view.status = Status::CannotHide;
+        assert!(!online.stop_hiding());
+        assert_eq!((&online.view().status, &online.view().code), (&Status::Online, &code));
+        assert!(online.view().hidden && online.party.as_ref().unwrap().hide);
+    }
+
+    #[test]
+    fn whoever_does_not_play_is_told_why_they_are_out() {
+        let codes = Codes::start();
+        let mut online = codes.online();
+        online.lily().unwrap().set_patience(60, 1);
+        let (_online, _host, via) = hosted_by(online, &Settings::default());
+        let mut idle = on_the_way(&codes, &via);
+        until("the end", || {
+            idle.update(FRAME);
+            !matches!(idle.way(&via), Way::Open(_))
+        });
+        assert_eq!(idle.way(&via), Way::Shut(words(&Error::NotUsed)));
+    }
+
+    /// Of two games that do not go together, one is older.
+    #[test]
+    fn people_are_told_who_has_to_update() {
+        let host = |v: &str| words(&Error::VersionMismatch { host: v.into() });
+        let next = (PROTOCOL_VERSION + 1).to_string();
+        for newer in [next.as_str(), "newer, please update yours"] {
+            assert!(host(newer).contains("Update yours"), "{}", host(newer));
+        }
+        let older = host(&(PROTOCOL_VERSION - 1).to_string());
+        assert!(older.contains("They have to update"), "{older}");
+        for unknown in ["", "1.2", &PROTOCOL_VERSION.to_string(), &"9".repeat(5000)] {
+            assert_eq!(host(unknown), OTHER_VERSION);
         }
     }
 
@@ -1516,8 +1735,18 @@ mod tests {
     #[test]
     fn every_pretended_state_exists() {
         for state in [
-            "offline", "ready", "starting", "retrying", "failed", "closed", "removed", "refused",
-            "renewing", "direct",
+            "offline",
+            "ready",
+            "starting",
+            "retrying",
+            "failed",
+            "closed",
+            "removed",
+            "refused",
+            "renewing",
+            "cannothide",
+            "direct",
+            "relayed",
         ] {
             assert!(View::pretend(state).is_some(), "{state}");
         }

@@ -152,6 +152,21 @@ impl Plans {
     }
 }
 
+/// What there is nothing to choose about any more: see [`Flow::kept`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// As we chose for this game: whether our address is hidden.
+    Mine(bool),
+    /// The host hides everybody's, ours included.
+    Everyone,
+}
+
+impl Kept {
+    pub fn hides(self) -> bool {
+        self != Self::Mine(false)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Flow {
     stage: Stage,
@@ -177,6 +192,8 @@ pub struct Flow {
     muted: Option<(String, String, BTreeMap<PlayerId, String>)>,
     /// Whether the friends in this game are not to see our address: see [`Flow::choose`].
     hides: bool,
+    /// Their host hides everybody's address, so [`Flow::hides`] is on, which need not be our choice.
+    host_hides: bool,
     /// That was for a game we have been in, so it stays like that on every way back.
     been_in: bool,
     /// Whether the current attempt is an automatic one.
@@ -206,7 +223,8 @@ impl Flow {
         self.leave();
         self.stage = Stage::Connecting;
         self.target = Some(target);
-        (self.hides, self.been_in) = (kept.unwrap_or_default(), kept.is_some());
+        (self.hides, self.been_in) = (kept.is_some_and(Kept::hides), kept.is_some());
+        self.host_hides = kept == Some(Kept::Everyone);
     }
 
     /// Whether to keep our address from the friends whose game we have just set out for, if that is
@@ -221,19 +239,21 @@ impl Flow {
         self.hides
     }
     /// The same if we are about to type the new code of a game that we have been in: then there is
-    /// nothing to choose. Whoever goes back to the menu first is free to.
-    pub fn kept(&self) -> Option<bool> {
+    /// nothing to choose. Whoever goes back to the menu first is free to. What this says holds for
+    /// whatever code is typed there, as it could be that of another game.
+    pub fn kept(&self) -> Option<Kept> {
         let typing = matches!(self.remedy, Remedy::EnterCode(_));
         let friend = matches!(self.via(), Some(Via::Code(_)));
-        (typing && friend && self.been_in).then_some(self.hides)
+        let kept = if self.host_hides { Kept::Everyone } else { Kept::Mine(self.hides) };
+        (typing && friend && self.been_in).then_some(kept)
     }
 
     /// The player wants to try the same thing again. Returns where to connect.
     pub fn retry(&mut self) -> Option<Target> {
         let (target, asked) = (self.target.clone()?, self.asked.take());
-        let chosen = (self.hides, self.been_in);
+        let chosen = (self.hides, self.host_hides, self.been_in);
         self.start(target.clone());
-        (self.hides, self.been_in) = chosen;
+        (self.hides, self.host_hides, self.been_in) = chosen;
         self.dropped = asked.is_some();
         self.asked = asked;
         Some(target)
@@ -241,9 +261,12 @@ impl Flow {
 
     /// There is a way to the server. For a friend's game, `host` is what proves that it is theirs.
     /// It stays the same if they get another code, and nobody else can have it. Call this whenever
-    /// a connection is about to be made, and before [`Flow::rejoin`].
-    pub fn arrived(&mut self, host: Option<String>) {
-        self.host = host;
+    /// a connection is about to be made, and before [`Flow::rejoin`]. `hides`: that host hides
+    /// everybody's address.
+    pub fn arrived(&mut self, host: Option<String>, hides: bool) {
+        (self.host, self.host_hides) = (host, hides);
+        // Also on every way back, or they could tell us something else then, and see us after all.
+        self.hides |= hides;
     }
 
     /// `Welcome` arrived for somebody.
@@ -417,9 +440,7 @@ impl Flow {
     /// rooms, so they are not mentioned, and trying again has to find another one if need be.
     fn error_there(&mut self, code: ErrorCode, message: &str) {
         self.reason = match code {
-            ErrorCode::VersionMismatch => {
-                "Your friend's game has a different version. Both of you need the same one.".into()
-            }
+            ErrorCode::VersionMismatch => OTHER_VERSION.into(),
             ErrorCode::RoomFull | ErrorCode::ServerFull => "That game is full.".into(),
             ErrorCode::RoomNotFound if self.asked.is_some() || message.is_empty() => {
                 "That game is over.".into()
@@ -489,6 +510,10 @@ impl Flow {
         }
     }
 }
+
+/// If nobody has told us which of the two is older.
+pub const OTHER_VERSION: &str =
+    "Your friend's game has a different version. Whoever has the older one has to update it.";
 
 /// Something a server said, for showing to people.
 pub fn sentence(s: &str) -> String {
@@ -708,7 +733,7 @@ mod tests {
         ] {
             let mut f = Flow::default();
             f.start(there());
-            f.arrived(Some("ada".into()));
+            f.arrived(Some("ada".into()), false);
             f.joined(0, "ABCD", TOKEN);
             // By itself, back to the same room; and by hand, as long as nobody says that it is gone.
             for again in [f.closed("lost"), f.closed("lost").or_else(|| f.retry())] {
@@ -720,7 +745,7 @@ mod tests {
             assert_eq!((f.closed(""), &f.remedy), (None, &Remedy::Retry));
             assert_eq!(f.retry(), Some(there()), "{error:?}");
             // The server knows best whether that is still good for anything.
-            f.arrived(Some("ada".into()));
+            f.arrived(Some("ada".into()), false);
             assert_eq!(f.rejoin(0), Some(TOKEN));
             f.joined(0, "BCDF", RejoinToken(6));
             assert_eq!(f.stage(), Stage::Playing);
@@ -859,7 +884,7 @@ mod tests {
         for heard in [None, Some((ErrorCode::Closed, "")), Some((ErrorCode::Kicked, "the room"))] {
             let mut f = Flow::default();
             f.start(friends());
-            f.arrived(Some("ada".into()));
+            f.arrived(Some("ada".into()), false);
             f.joined(0, "ABCD", TOKEN);
             assert_eq!(f.rejoin(0), Some(TOKEN));
             if let Some((code, words)) = heard {
@@ -868,7 +893,7 @@ mod tests {
             f.removed("The host removed you from the game.");
             assert_eq!((f.closed(""), f.stage(), &f.remedy), (None, Stage::Lost, &Remedy::Banned));
             f.start(friends());
-            f.arrived(Some("ada".into()));
+            f.arrived(Some("ada".into()), false);
             assert_eq!(f.rejoin(0), None);
         }
         // It can also turn out while we are on our way back.
@@ -901,12 +926,12 @@ mod tests {
         for (i, (mine, host)) in all.iter().enumerate() {
             let mut f = Flow::default();
             f.start(mine.clone());
-            f.arrived(host.map(Into::into));
+            f.arrived(host.map(Into::into), false);
             f.joined(0, "ABCD", TOKEN);
             f.keep_muted(BTreeMap::from([(4, "Pip".to_string())]));
             for (j, (other, host)) in all.iter().enumerate() {
                 f.start(other.clone());
-                f.arrived(host.map(Into::into));
+                f.arrived(host.map(Into::into), false);
                 assert_eq!(f.rejoin(0), (i == j).then_some(TOKEN), "{mine:?} and {other:?}");
                 f.code = Some("ABCD".into());
                 assert_eq!(f.muted().is_empty(), i != j, "{mine:?} and {other:?}");
@@ -920,7 +945,7 @@ mod tests {
         let code = |c: &str| by(Via::Code(c.into()));
         let mut f = Flow::default();
         f.start(code("7K3M-QX9D"));
-        f.arrived(Some("ada".into()));
+        f.arrived(Some("ada".into()), false);
         f.joined(0, "ABCD", TOKEN);
         f.keep_muted(BTreeMap::from([(4, "Pip".to_string())]));
         // Lost, and the old code is not good any more, which is where the new one can be typed.
@@ -932,7 +957,7 @@ mod tests {
         f.start(code("AAAA-BBBB"));
         // Not before it is clear who that is.
         assert_eq!(f.rejoin(0), None);
-        f.arrived(Some("ada".into()));
+        f.arrived(Some("ada".into()), false);
         assert_eq!(f.rejoin(0), Some(TOKEN));
         f.joined(0, "ABCD", TOKEN);
         assert_eq!(f.muted().len(), 1);
@@ -973,7 +998,7 @@ mod tests {
             // With the new code, of which the first one has a mistake in it.
             for typed in ["AAAA-BBBB", "AAAA-CCCC"] {
                 f.wrong_code("There is no game with that code.");
-                assert_eq!((f.closed(""), f.kept()), (None, Some(hide)));
+                assert_eq!((f.closed(""), f.kept()), (None, Some(Kept::Mine(hide))));
                 f.start(code(typed));
                 f.choose(&wants(!hide));
                 assert_eq!((f.hides(), f.kept()), (hide, None));
@@ -1005,11 +1030,56 @@ mod tests {
         }
     }
 
+    /// The host hides everybody. That is never taken for our own choice, and not forgotten while the
+    /// page says so, whatever code is typed there.
+    #[test]
+    fn a_host_who_hides_everybody_decides_for_this_game_only() {
+        let code = |c: &str| by(Via::Code(c.into()));
+        let everyone = Some(Kept::Everyone);
+        for own in [false, true] {
+            let settings = Settings { hide_joining: own, ..Default::default() };
+            let mut f = Flow::default();
+            f.start(code("7K3M-QX9D"));
+            f.choose(&settings);
+            f.arrived(Some("ada".into()), true);
+            f.joined(0, "ABCD", TOKEN);
+            // On the way back they could say something else, which is too late for us to hide.
+            assert!(f.closed("lost").is_some() && f.hides());
+            f.arrived(Some("ada".into()), false);
+            f.closed("lost");
+            assert!(f.retry().is_some() && f.hides());
+            f.arrived(Some("ada".into()), true);
+            f.closed("lost");
+            // The code turns out to be wrong before we hear from them again.
+            assert!(f.retry().is_some());
+            for typed in ["AAAA-BBBB", "AAAA-CCCC"] {
+                f.wrong_code("There is no game with that code.");
+                assert_eq!((f.closed(""), f.kept()), (None, everyone));
+                f.start(code(typed));
+                f.choose(&settings);
+                assert!(f.hides());
+            }
+            // That one was for another game. We were told that we are hidden, and so we are.
+            f.arrived(Some("bo".into()), false);
+            f.joined(0, "ABCD", TOKEN);
+            assert!(f.hides());
+            f.wrong_code("There is no game with that code.");
+            f.closed("");
+            assert_eq!(f.kept(), Some(Kept::Mine(true)));
+            // By way of the menu, it is up to us again.
+            f.leave();
+            assert_eq!(f.kept(), None);
+            f.start(code("AAAA-BBBB"));
+            f.choose(&settings);
+            assert_eq!(f.hides(), own);
+        }
+    }
+
     #[test]
     fn a_friends_game_that_is_over_is_not_tried_again() {
         let mut f = Flow::default();
         f.start(by(Via::Code("7K3M-QX9D".into())));
-        f.arrived(Some("ada".into()));
+        f.arrived(Some("ada".into()), false);
         f.joined(0, "ABCD", TOKEN);
         // A hiccup: once, by itself, the same way.
         let again = f.closed("the connection to the server was lost");
@@ -1025,7 +1095,7 @@ mod tests {
         assert_eq!(f.reason, "The host has closed the game or lost their connection.");
         // By hand, that is: with a token, in case it is back.
         assert!(f.retry().is_some());
-        f.arrived(Some("ada".into()));
+        f.arrived(Some("ada".into()), false);
         assert_eq!(f.rejoin(0), Some(TOKEN));
     }
 

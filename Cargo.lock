@@ -1865,6 +1865,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lilypad"
+version = "0.1.5"
+source = "git+https://github.com/PNRxA/lilypad?rev=c61c6a784b52e1d5a5f39a6f9d58db87bb4e3362#c61c6a784b52e1d5a5f39a6f9d58db87bb4e3362"
+dependencies = [
+ "data-encoding",
+ "iroh",
+ "iroh-relay",
+ "libc",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lilypad-server"
 version = "0.1.3"
 source = "git+https://github.com/PNRxA/lilypad?rev=02026463c5ed78f29816375dc44aa4128f14a864#02026463c5ed78f29816375dc44aa4128f14a864"
@@ -1879,7 +1898,35 @@ dependencies = [
  "hyper-util",
  "iroh",
  "iroh-relay",
- "lilypad",
+ "lilypad 0.1.3",
+ "noq",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "lilypad-server"
+version = "0.1.5"
+source = "git+https://github.com/PNRxA/lilypad?rev=c61c6a784b52e1d5a5f39a6f9d58db87bb4e3362#c61c6a784b52e1d5a5f39a6f9d58db87bb4e3362"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "bytes",
+ "clap",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "iroh",
+ "iroh-relay",
+ "lilypad 0.1.5",
  "noq",
  "rcgen",
  "rustls",
@@ -4052,8 +4099,9 @@ version = "0.1.0"
 dependencies = [
  "godot",
  "libc",
- "lilypad",
- "lilypad-server",
+ "lilypad 0.1.5",
+ "lilypad-server 0.1.3",
+ "lilypad-server 0.1.5",
  "rcgen",
  "rustls",
  "tokio",
@@ -4084,8 +4132,8 @@ dependencies = [
  "clap",
  "futures-util",
  "iroh-base",
- "lilypad",
- "lilypad-server",
+ "lilypad 0.1.5",
+ "lilypad-server 0.1.5",
  "rand",
  "tokio",
  "tokio-tungstenite",

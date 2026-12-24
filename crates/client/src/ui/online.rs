@@ -7,7 +7,7 @@ use super::icons::glyph;
 use super::kit::*;
 use super::pages::{PageNode, page, window, window_with};
 use super::{Action, Ctx, Page, Shared};
-use crate::app::{Remedy, Via};
+use crate::app::{Kept, Remedy, Via};
 use crate::net::online::{CODE_LEN, Line, Role, Route, Status, View, code, tidy};
 use godot::builtin::Side;
 use godot::classes::{Button, Control, DisplayServer, InputEvent, LineEdit};
@@ -25,11 +25,13 @@ const SURE: f32 = 3.0;
 /// How long a button says that it has copied something.
 const COPIED: f32 = 1.6;
 
-/// The two choices about our address, each on the page where the game begins that it is for.
+/// The two choices about our address, each on the page where the game begins that it is for. And
+/// what has become of the first one in the game that runs here, if that cannot be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hide {
     Hosting,
     Joining,
+    Running,
 }
 
 pub const HIDE: &str = "Hide my IP address (slower)";
@@ -40,41 +42,55 @@ impl Hide {
         match self {
             Self::Hosting => (s.settings.hide_hosting, None),
             Self::Joining => match s.kept {
-                Some(hide) => {
+                Some(Kept::Everyone) => (true, Some("This host hides everyone's IP address.")),
+                Some(Kept::Mine(hide)) => {
                     (hide, Some("That is how you joined the game. Go BACK to choose again."))
                 }
                 None => (s.settings.hide_joining, None),
             },
+            Self::Running => (s.online.hidden, None),
         }
     }
-    fn toggle(self, s: &mut Shared) {
+    /// What a press on the switch leads to.
+    fn toggle(self, s: &mut Shared) -> Option<Action> {
         if self.state(s).1.is_some() {
-            return;
+            return None;
         }
         let choice = match self {
             Self::Hosting => &mut s.settings.hide_hosting,
             Self::Joining => &mut s.settings.hide_joining,
+            Self::Running => return s.online.hidden.then_some(Action::StopHiding),
         };
         *choice = !*choice;
+        Some(Action::SettingsChanged)
     }
-    /// What everybody should know before they do this.
-    pub fn privacy(self, s: &Shared) -> &'static str {
+    /// What everybody should know before they do this: about our address, and about theirs.
+    pub fn privacy(self, s: &Shared) -> [&'static str; 2] {
         privacy(self, self.state(s).0)
     }
 }
 
-/// Who sees whose address, in a game that begins or began like that.
-fn privacy(what: Hide, hidden: bool) -> &'static str {
+/// Who sees whose address, in a game that begins or began like that. A host who hides does it for
+/// everybody, or only for themselves if their game is an old one; a guest, only for themselves. We
+/// do not know what the others do.
+fn privacy(what: Hide, hidden: bool) -> [&'static str; 2] {
+    let theirs = "You may see theirs, unless they hide it.";
     match (what, hidden) {
-        (Hide::Hosting, false) => "You and your guests can see each other's IP address.",
-        (Hide::Joining, false) => "You and the host can see each other's IP address.",
-        (Hide::Hosting, true) => "Your guests cannot see your IP address.",
-        (Hide::Joining, true) => "The host cannot see your IP address.",
+        (Hide::Joining, false) => {
+            ["The host can see your IP address, unless they hide everyone's.", theirs]
+        }
+        (Hide::Joining, true) => ["The host cannot see your IP address.", theirs],
+        (_, false) => ["Your guests can see your IP address.", theirs],
+        (_, true) => {
+            ["Your guests cannot see your IP address.", "Your friends' addresses are hidden too."]
+        }
     }
 }
 
-/// For a host who hides. It is up to the guests, and nothing here can change that.
-pub const THEIRS: &str = "You still get the address of every guest who does not hide theirs.";
+/// Why nobody can join, and what the host can do about it.
+const CANNOT_HIDE: &str = "The Lilypad server is too old to hide IP addresses, so nobody can join. \
+                           Have it updated, and the code appears by itself. Or switch off hiding \
+                           below: guests can see your address then.";
 
 /// What nobody can rule out, whatever is switched on.
 pub const TRUST: &str = "Whoever runs the Lilypad server sees everybody's IP address, and \
@@ -128,8 +144,10 @@ impl Shared {
 pub fn hide_switch(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, what: Hide) -> Gd<Button> {
     let c = ctx.clone();
     let b = bare_button(ctx, parent, r, ("ui_hover", "ui_click"), move || {
-        what.toggle(&mut c.shared.borrow_mut());
-        c.act(Action::SettingsChanged);
+        let action = what.toggle(&mut c.shared.borrow_mut());
+        if let Some(action) = action {
+            c.act(action);
+        }
     });
     let (c, mut me, mut shown) = (ctx.clone(), b.clone(), 0.0);
     drawn(ctx, &b, move |pen| {
@@ -395,20 +413,20 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     );
 
     let c = ctx.clone();
-    sketch(ctx, &root, rect(left, 744.0, 1.0, 1.0), move |pen| {
+    sketch(ctx, &root, rect(left, 736.0, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
         if !s.online.available {
             return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 500.0);
         }
-        let style = body(26.0, rgb(PAPER)).left();
-        pen.text_fit(Hide::Joining.privacy(&s), v2(4.0, 0.0), 500.0, style);
+        let [ours, theirs] = Hide::Joining.privacy(&s);
+        pen.text_fit(ours, v2(4.0, 0.0), 500.0, body(26.0, rgb(PAPER)).left());
         let quiet = body(22.0, rgb(PAPER_EDGE)).left();
-        let mut y = 42.0;
-        if let (_, Some(why)) = Hide::Joining.state(&s) {
-            pen.text_fit(why, v2(4.0, y), 900.0, body(22.0, rgb(YELLOW)).left());
-            y += 26.0;
-        }
-        pen.text_fit(TRUST, v2(4.0, y), 900.0, quiet);
+        let (more, style) = match Hide::Joining.state(&s) {
+            (_, Some(why)) => (why, body(22.0, rgb(YELLOW)).left()),
+            _ => (theirs, quiet),
+        };
+        pen.text_fit(more, v2(4.0, 31.0), 500.0, style);
+        pen.text_fit(TRUST, v2(4.0, 68.0), 900.0, quiet);
     });
     hide_switch(ctx, &root, rect(side + 150.0 - 388.0, 720.0, 388.0, 48.0), Hide::Joining);
 
@@ -507,6 +525,7 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let s = c.shared.borrow();
         let text = match (failed(&s), &s.online.code) {
             (true, _) => "TRY AGAIN",
+            _ if s.online.status == Status::CannotHide => "NO CODE YET",
             (_, None) => "ONE MOMENT",
             _ if time() - copied.get() < COPIED => "COPIED!",
             _ => "COPY THE CODE",
@@ -526,8 +545,27 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         if let Some(why) = &s.online.refused {
             return pen.complaint(why, V2::ZERO, w);
         }
+        if s.online.status == Status::CannotHide {
+            // The switch is here.
+            return;
+        }
         let hint = "New code: the old one stops working. Friends who are here can stay.";
         pen.text_fit(hint, v2(6.0, 0.0), w - 12.0, body(24.0, rgb(PAPER_EDGE)).left());
+    });
+
+    // The way out if nobody can be hidden. The host has to go there: it is not what is chosen at
+    // first, or somebody would show their address by pressing a button too often.
+    let stop = hide_switch(ctx, &root, rect(x, 611.0, w, 46.0), Hide::Running);
+    let (c, mut stop, instead) = (ctx.clone(), stop, copy.clone());
+    stop.set_visible(false);
+    sketch(ctx, &root, rect(0.0, 0.0, 1.0, 1.0), move |_| {
+        let useful = c.shared.borrow().online.status == Status::CannotHide;
+        if stop.is_visible() != useful {
+            if stop.has_focus() {
+                instead.clone().grab_focus();
+            }
+            stop.set_visible(useful);
+        }
     });
 
     // The door
@@ -539,6 +577,9 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         let ink = rgb(INK);
         pen.text("LET PEOPLE IN", v2(26.0, 48.0), stencil(34.0, ink).left());
         let (title, hint) = match (s.online.open, s.online.removed) {
+            (true, _) if s.online.status == Status::CannotHide => {
+                ("The door is open.", "But without a code, nobody finds it.")
+            }
             (true, false) => ("The door is open.", "Whoever has the code can come in."),
             (true, true) => {
                 ("The door is open.", "Whoever you removed still has the code. A new one helps.")
@@ -579,8 +620,12 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     sketch(ctx, &root, rect(x, 834.0, 1.0, 1.0), move |pen| {
         let hidden = c.shared.borrow().online.hidden;
         let style = body(24.0, rgb(PAPER)).left();
-        pen.text_fit(privacy(Hide::Hosting, hidden), v2(6.0, 0.0), w - 12.0, style);
-        let more = if hidden { THEIRS } else { "That stays like this until the game ends." };
+        let [ours, theirs] = privacy(Hide::Running, hidden);
+        let (first, more) = match hidden {
+            true => (ours.into(), theirs),
+            false => (format!("{ours} {theirs}"), "That stays like this until the game ends."),
+        };
+        pen.text_fit(&first, v2(6.0, 0.0), w - 12.0, style);
         pen.text_fit(more, v2(6.0, 26.0), w - 12.0, body(22.0, rgb(PAPER_EDGE)).left());
     });
 
@@ -654,7 +699,7 @@ fn removals(ctx: &Ctx, root: &Gd<Control>, at: V2, otherwise: &Gd<Button>) {
 /// The code, or why there is none.
 fn bill(pen: &mut Pen, s: &Shared, size: V2) {
     let v = &s.online;
-    let bad = matches!(v.status, Status::Failed(_));
+    let bad = matches!(v.status, Status::Failed(_) | Status::CannotHide);
     pen.poster(size, rgb(if bad { BAD_ON_PAPER } else { BLUE }));
     let ink = rgb(INK);
     let room = size.x - 60.0;
@@ -690,6 +735,10 @@ fn bill(pen: &mut Pen, s: &Shared, size: V2) {
             pen.paragraph(why, v2(0.0, 0.0), room, words);
             pen.paragraph(meanwhile(&v.guests), v2(0.0, 100.0), room, words);
         }
+        Status::CannotHide => {
+            pen.text("NO CODE", v2(0.0, -96.0), display(66.0, rgb(BAD_ON_PAPER)));
+            pen.paragraph(CANNOT_HIDE, v2(0.0, 30.0), room, words);
+        }
         Status::Failed(why) => {
             pen.text("NOT ONLINE", v2(0.0, -96.0), display(66.0, rgb(BAD_ON_PAPER)));
             pen.paragraph(why, v2(0.0, 4.0), room, words);
@@ -719,7 +768,10 @@ fn guests(pen: &mut Pen, s: &Shared, size: V2) {
     let (people, lines) = (others(s), &s.online.guests);
     let quiet = body(24.0, rgb(PAPER_EDGE));
     if people.is_empty() && lines.is_empty() {
-        let hint = "Send friends the code. They start the game, choose JOIN WITH CODE and type it.";
+        let hint = match s.online.status {
+            Status::CannotHide => "Nobody can join without a code.",
+            _ => "Send friends the code. They start the game, choose JOIN WITH CODE and type it.",
+        };
         pen.notice(size / 2.0, v2(500.0, 330.0), "people", "Nobody yet", hint, rgb(ORANGE));
         return;
     }
@@ -823,7 +875,11 @@ pub fn ending(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 /// How a guest is connected.
 fn how(v: &View) -> String {
     let Some(line) = v.line else { return String::new() };
-    let hidden = if v.hidden { ", address hidden from the host" } else { "" };
+    let hidden = match (v.everyone, v.hidden) {
+        (true, _) => ", the host hides everyone's address",
+        (_, true) => ", address hidden from the host",
+        _ => "",
+    };
     format!("{}{hidden}", line_text(line))
 }
 
@@ -837,12 +893,16 @@ pub fn invite(pen: &mut Pen, s: &Shared, size: V2) -> bool {
         Role::Host => {
             let title = match (&v.status, &v.code) {
                 (Status::Failed(_), _) => "NOT ONLINE".into(),
+                (Status::CannotHide, _) => "NO CODE".into(),
                 (_, Some(code)) => code.clone(),
                 (Status::Retrying(_), _) => "NO CODE YET".into(),
                 _ => "GOING ONLINE...".into(),
             };
             let door = if v.open { "door open" } else { "door closed" };
-            (title, format!("Code, guests ({}), {door}", others(s).len()))
+            match v.status {
+                Status::CannotHide => (title, "Nobody can join: see why".into()),
+                _ => (title, format!("Code, guests ({}), {door}", others(s).len())),
+            }
         }
     };
     pen.text_fit(&title, v2(x, 40.0), size.x - 30.0, display(43.0, rgb(YELLOW)));
@@ -871,6 +931,9 @@ pub fn ticket(s: &Shared) -> Option<(String, String)> {
             match &v.status {
                 Status::Starting => ("ONLINE...".into(), "Going online".into()),
                 Status::Failed(_) => ("OFFLINE".into(), "Not online: see the pause menu".into()),
+                Status::CannotHide => {
+                    ("NO CODE".into(), "Nobody can join: see the pause menu".into())
+                }
                 Status::Retrying(_) => ("ONLINE...".into(), "Trying to get back online".into()),
                 Status::Online if hud.watching() => ("HOST".into(), door.into()),
                 Status::Online => (v.code.clone().unwrap_or_default(), door.into()),
@@ -896,39 +959,66 @@ mod tests {
     #[test]
     fn people_are_told_who_sees_what() {
         let mut s = Shared::new(Settings::default());
-        for what in [Hide::Hosting, Hide::Joining] {
-            assert!(what.privacy(&s).contains("each other's IP address"));
-        }
+        let told = |what: Hide, s: &Shared| what.privacy(s).join(" ");
+        let unhidden = |s: &Shared| told(Hide::Hosting, s).contains("guests can see your");
+        assert!(unhidden(&s));
+        // We do not know yet what the host does.
+        assert!(told(Hide::Joining, &s).contains("can see your IP address, unless they hide"));
         // Each switch is about its own page.
         Hide::Joining.toggle(&mut s);
         assert_eq!((s.settings.hide_hosting, s.settings.hide_joining), (false, true));
-        assert!(Hide::Joining.privacy(&s).contains("host cannot see your IP address"));
-        assert!(Hide::Hosting.privacy(&s).contains("each other's IP address"));
+        assert!(told(Hide::Joining, &s).contains("host cannot see your IP address"));
+        assert!(unhidden(&s));
         Hide::Hosting.toggle(&mut s);
         Hide::Joining.toggle(&mut s);
         assert_eq!((s.settings.hide_hosting, s.settings.hide_joining), (true, false));
-        assert!(Hide::Hosting.privacy(&s).contains("guests cannot see your IP address"));
-        assert!(Hide::Joining.privacy(&s).contains("each other's IP address"));
-        // Nobody is promised more than their own.
-        for hidden in [true, false] {
-            assert!(!privacy(Hide::Hosting, hidden).contains("their IP"));
+        assert!(told(Hide::Hosting, &s).contains("guests cannot see your IP address"));
+        assert!(told(Hide::Hosting, &s).contains("Your friends' addresses are hidden too."));
+        // Only a host hides others.
+        for (what, hidden) in
+            [(Hide::Hosting, false), (Hide::Joining, false), (Hide::Joining, true)]
+        {
+            let [_, theirs] = privacy(what, hidden);
+            assert!(theirs.contains("may see theirs, unless"), "{what:?} {hidden}");
         }
+        assert!(TRUST.contains("sees everybody's IP address"));
     }
 
-    /// Typing the new code of a game: the page shows what counts for that, and nothing moves.
+    /// Typing the new code of a game: the page shows what counts for that, and nothing moves. The
+    /// player's own choice stays what it was.
     #[test]
     fn the_switch_does_not_lie_on_the_way_back() {
         let mut s = Shared::new(Settings::default());
-        for kept in [true, false] {
+        for (kept, on) in
+            [(Kept::Mine(true), true), (Kept::Mine(false), false), (Kept::Everyone, true)]
+        {
             s.kept = Some(kept);
-            s.settings.hide_joining = !kept;
-            let (on, why) = Hide::Joining.state(&s);
-            assert!(on == kept && why.is_some());
-            Hide::Joining.toggle(&mut s);
-            assert_eq!((Hide::Joining.state(&s).0, s.settings.hide_joining), (kept, !kept));
+            s.settings.hide_joining = !on;
+            let (shown, why) = Hide::Joining.state(&s);
+            assert!(shown == on && why.is_some());
+            let everyone = why == Some("This host hides everyone's IP address.");
+            assert_eq!(everyone, kept == Kept::Everyone);
+            assert!(Hide::Joining.toggle(&mut s).is_none());
+            assert_eq!((Hide::Joining.state(&s).0, s.settings.hide_joining), (on, !on));
             // Hosting is another matter.
             assert_eq!(Hide::Hosting.state(&s).1, None);
         }
+        s.kept = None;
+        assert_eq!(Hide::Joining.state(&s), (false, None));
+    }
+
+    /// The switch in the running game goes by that game, and only one way.
+    #[test]
+    fn a_host_can_only_stop_hiding() {
+        let mut s = Shared::new(Settings { hide_hosting: true, ..Default::default() });
+        s.online.hidden = true;
+        assert_eq!(Hide::Running.state(&s), (true, None));
+        assert!(matches!(Hide::Running.toggle(&mut s), Some(Action::StopHiding)));
+        // That is for the game to do, if it still has to be.
+        assert!(s.online.hidden && s.settings.hide_hosting);
+        s.online.hidden = false;
+        assert_eq!(Hide::Running.state(&s), (false, None));
+        assert!(Hide::Running.toggle(&mut s).is_none());
     }
 
     /// Whatever has been switched since.
@@ -939,6 +1029,9 @@ mod tests {
         assert_eq!(how(&v), "relayed, 20 ms");
         v.hidden = true;
         assert!(how(&v).contains("hidden from the host"));
+        // As a consequence of what the host wants, which says more.
+        v.everyone = true;
+        assert!(how(&v).contains("the host hides everyone's address"));
         v.line = None;
         assert_eq!(how(&v), "");
     }

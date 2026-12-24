@@ -1245,18 +1245,10 @@ fn footer(site: &Site, root: &Gd<Control>) {
     let c = ctx.clone();
     let note = sketch(ctx, root, rect(320.0, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
-        let hidden = s.settings.hide_hosting;
-        let style = body(24.0, rgb(PAPER)).left();
-        pen.text_fit(
-            Hide::Hosting.privacy(&s),
-            v2(0.0, if hidden { 6.0 } else { 14.0 }),
-            460.0,
-            style,
-        );
+        let [ours, theirs] = Hide::Hosting.privacy(&s);
+        pen.text_fit(ours, v2(0.0, 6.0), 460.0, body(24.0, rgb(PAPER)).left());
         let quiet = body(20.0, rgb(PAPER_EDGE)).left();
-        if hidden {
-            pen.text_fit(online::THEIRS, v2(0.0, 33.0), 460.0, quiet);
-        }
+        pen.text_fit(theirs, v2(0.0, 33.0), 460.0, quiet);
         pen.text_fit(online::TRUST, v2(0.0, 58.0), 870.0, quiet);
     });
     site.when(&note, home);

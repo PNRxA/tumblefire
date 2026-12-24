@@ -74,8 +74,14 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   where that begins. They are read once: a hosted game keeps the choice in `Online` for all its codes,
   a joined one in the `Flow` for every way back (`Flow::choose`, `Flow::kept`). What is shown during a
   game comes from the `View`, never from the settings. Where a choice is already made, the switch is
-  locked and says why (`Hide::state` in `ui/online.rs`). It only keeps our own address back: a host
-  still receives those of guests who do not hide.
+  locked and says why (`Hide::state` in `ui/online.rs`).
+- A host who hides does it for everybody: Lilypad makes the guests hide, too, or does not let them in.
+  A guest hears of it on the way there (`Online::hides_everyone`). It is never taken for their own
+  choice, but holds for every way back, and for whatever code they type after that one has stopped
+  working (`Kept::Everyone`), as that page says that they are hidden. A host with a modified game could
+  still choose to see the address of a guest who does not hide, so the only sure way for a guest is
+  their own switch. If the lilypad server is too old for this, there is no code
+  (`Status::CannotHide`), and only the host can decide to be seen instead (`Online::stop_hiding`).
 - Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
   If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,
   the game says so and returns to the menu.

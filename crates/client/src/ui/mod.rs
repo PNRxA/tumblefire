@@ -50,7 +50,7 @@ mod theme;
 pub mod wall;
 mod wardrobe;
 
-use crate::app::{Remedy, Stage, Via};
+use crate::app::{Kept, Remedy, Stage, Via};
 use crate::controls::{Deed, Kind};
 use crate::couch::{Device, Status};
 use crate::net::range::Order;
@@ -162,6 +162,8 @@ pub enum Action {
     Door(bool),
     /// Another code for it, as somebody has the present one who should not.
     NewCode,
+    /// Stop hiding everybody's address in it, as the lilypad server is too old for that.
+    StopHiding,
     /// Decide on the rules.
     Setup(Purpose),
     /// Play by the rules in `Shared::form`.
@@ -229,7 +231,7 @@ pub struct Shared {
     /// Playing with friends by code: whether that can be done, and how it is going.
     pub online: crate::net::online::View,
     /// See [`crate::app::Flow::kept`].
-    pub kept: Option<bool>,
+    pub kept: Option<Kept>,
     /// What there is so far of the code of a friend.
     pub typed: String,
     /// Round trip in ms; `None` offline.

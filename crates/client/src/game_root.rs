@@ -705,8 +705,10 @@ impl GameRoot {
         let config = target.room(special, self.rules.as_ref(), here, seed);
         self.room = Some(LocalRoom::new(config));
         // Before anybody shows their ticket there.
-        let host = self.flow.via().and_then(|via| self.online.host(via));
-        self.flow.arrived(host);
+        let via = self.flow.via();
+        let host = via.and_then(|via| self.online.host(via));
+        let hides = via.is_some_and(|via| self.online.hides_everyone(via));
+        self.flow.arrived(host, hides);
         let first = self.couch.first();
         let Some(net) = self.backend(first, &target) else { return self.disconnected("") };
         let mut session = Session::new(first, net, self.args.autoplay);
@@ -1253,6 +1255,12 @@ impl GameRoot {
             Action::Announce => self.online.announce(),
             Action::Door(open) => self.online.set_open(open),
             Action::NewCode => self.online.new_code(),
+            Action::StopHiding => {
+                if self.online.stop_hiding() {
+                    self.ui().ctx.shared.borrow_mut().settings.hide_hosting = false;
+                    self.save_in = Some(1.0);
+                }
+            }
             Action::Setup(purpose) => self.open_lobby(purpose),
             Action::Start => self.start_as_decided(),
             Action::Send(slot, msg) => self.tell(slot, msg),
