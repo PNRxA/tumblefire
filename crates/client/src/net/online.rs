@@ -8,6 +8,7 @@
 
 use super::home::Home;
 use crate::app::Via;
+use crate::settings::Settings;
 use lilypad::{
     Code, Config, Error, HostOptions, HostStatus, Hosting, JoinOptions, JoinStatus, Joining,
     Lilypad, PeerId, ServerAddr,
@@ -149,6 +150,9 @@ pub struct View {
     /// Of the game that runs here, once there is one. A secret of sorts.
     pub code: Option<String>,
     pub status: Status,
+    /// Whether the other players are kept from seeing our address in this game, whatever is switched
+    /// on for the next one.
+    pub hidden: bool,
     /// Whether newcomers are let in.
     pub open: bool,
     /// Somebody was removed, and still has the code.
@@ -237,6 +241,8 @@ pub enum News {
 /// A friend's game.
 struct Friend {
     code: String,
+    /// Not directly, so that they do not see our address.
+    hide: bool,
     joining: Result<Joining, String>,
     /// Seconds for which it has been connecting.
     age: f64,
@@ -266,6 +272,8 @@ impl Friend {
 /// A game that runs here.
 struct Party {
     home: Home,
+    /// Guests are not to see our address. That stays as it is for the whole game.
+    hide: bool,
     /// Once it has a room.
     hosting: Option<Result<Hosting, String>>,
     /// Since then, or since there was to be another code, in seconds.
@@ -404,8 +412,9 @@ impl Online {
         Ok(self.lily.as_ref().expect("just made"))
     }
 
-    /// Starts a server here, which [`Via::Home`] leads to from now on.
-    pub fn open(&mut self) -> Result<(), String> {
+    /// Starts a server here, which [`Via::Home`] leads to from now on. Whether guests are to see our
+    /// address is decided now, for the whole game. We may well see theirs: that is up to them.
+    pub fn open(&mut self, settings: &Settings) -> Result<(), String> {
         self.end_party();
         let peers = self.lily()?.peers();
         // Not where they seem to come from, which is this machine.
@@ -414,6 +423,7 @@ impl Online {
             .map_err(|e| short(&format!("The game could not be started on this computer: {e}")))?;
         self.party = Some(Party {
             home,
+            hide: settings.hide_hosting,
             hosting: None,
             age: 0.0,
             open: true,
@@ -427,14 +437,15 @@ impl Online {
     }
 
     /// The room is there: lets friends find it. Again, if that has failed.
-    pub fn announce(&mut self, relay_only: bool) {
+    pub fn announce(&mut self) {
         let Some(party) = &self.party else { return };
         let given_up = matches!(self.view.status, Status::Failed(_));
         if party.hosting.is_some() && !given_up {
             return;
         }
         let guests = party.home.guests();
-        let options = HostOptions { max_guests: MAX_GUESTS, relay_only, identity: None };
+        let options =
+            HostOptions { max_guests: MAX_GUESTS, relay_only: party.hide, identity: None };
         let hosting = self.lily().map(|lily| lily.host(guests, options));
         if let Some(party) = &mut self.party {
             (party.hosting, party.age) = (Some(hosting), 0.0);
@@ -463,24 +474,24 @@ impl Online {
     }
 
     /// We are about to go there: ends what that does not need. `again`: the connection to that
-    /// same place was lost a moment ago.
-    pub fn head_for(&mut self, via: Option<&Via>, relay_only: bool, again: bool) {
+    /// same place was lost a moment ago. `hide`: the host is not to see our address.
+    pub fn head_for(&mut self, via: Option<&Via>, hide: bool, again: bool) {
         if via != Some(&Via::Home) {
             self.end_party();
         }
         let Some(Via::Code(code)) = via else { return self.leave_friend() };
         // Going there again by itself never means joining anew: if the connection has ended since,
         // the reason is still to be told.
-        if let Some(friend) = self.friend.as_mut().filter(|f| f.code == *code)
+        if let Some(friend) = self.friend.as_mut().filter(|f| f.code == *code && f.hide == hide)
             && (again || matches!(friend.way(), Way::Wait | Way::Open(_)))
         {
             friend.hold = if again { SETTLE } else { 0.0 };
             return;
         }
         self.leave_friend();
-        let options = JoinOptions { relay_only };
+        let options = JoinOptions { relay_only: hide };
         let joining = self.lily().and_then(|l| l.join(code, options).map_err(|e| words(&e)));
-        self.friend = Some(Friend { code: code.clone(), joining, age: 0.0, hold: 0.0 });
+        self.friend = Some(Friend { code: code.clone(), hide, joining, age: 0.0, hold: 0.0 });
         self.look();
     }
 
@@ -580,7 +591,7 @@ impl Online {
         let mut view = View { available: self.server.is_some(), ..Default::default() };
         if let Some(party) = &self.party {
             view.role = Role::Host;
-            view.open = party.home.doorman.is_open();
+            (view.hidden, view.open) = (party.hide, party.home.doorman.is_open());
             (view.removed, view.refused) = (party.removed, party.refused.clone());
             match &party.hosting {
                 None => {}
@@ -601,7 +612,7 @@ impl Online {
                 }
             }
         } else if let Some(friend) = &self.friend {
-            view.role = Role::Guest;
+            (view.role, view.hidden) = (Role::Guest, friend.hide);
             if let Ok(JoinStatus::Connected { route, ping, .. }) =
                 friend.joining.as_ref().map(Joining::status)
             {
@@ -628,6 +639,7 @@ impl Online {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{Flow, Target};
     use crate::net::remote::Remote;
     use crate::net::{Backend, NetEvent};
     use std::net::{Ipv4Addr, UdpSocket};
@@ -727,9 +739,11 @@ mod tests {
     const NEW: RoomSelector = RoomSelector::Create { private: true };
 
     /// A game with its host in it, and its code.
-    fn hosted(codes: &Codes, relay_only: bool) -> (Online, Seat, Via) {
-        let mut online = codes.online();
-        online.open().unwrap();
+    fn hosted(codes: &Codes, hide: bool) -> (Online, Seat, Via) {
+        hosted_by(codes.online(), &Settings { hide_hosting: hide, ..Default::default() })
+    }
+    fn hosted_by(mut online: Online, settings: &Settings) -> (Online, Seat, Via) {
+        online.open(settings).unwrap();
         assert_eq!((online.view().role, &online.view().status), (Role::Host, &Status::Starting));
         let mut host = Seat::sit(&online, &Via::Home, "Host", NEW);
         until("the host's welcome", || {
@@ -737,7 +751,7 @@ mod tests {
             online.update(FRAME);
             host.welcome().is_some()
         });
-        online.announce(relay_only);
+        online.announce();
         until("a code", || {
             online.update(FRAME);
             host.poll();
@@ -808,7 +822,7 @@ mod tests {
     fn without_a_server_it_says_so() {
         let mut online = Online::default();
         assert!(!online.view().available);
-        assert!(online.open().unwrap_err().contains("not set up"));
+        assert!(online.open(&Settings::default()).unwrap_err().contains("not set up"));
         let via = Via::Code("7K3M-QX9D".into());
         online.head_for(Some(&via), false, false);
         assert!(matches!(online.way(&via), Way::Shut(why) if why.contains("not set up")));
@@ -900,6 +914,138 @@ mod tests {
             let way = theirs.way(&via);
             assert_eq!(way, Way::Wrong(words(&Error::CodeNotFound)));
             theirs.shut_down();
+        }
+    }
+
+    /// Goes where that is about, as the game does it.
+    fn set_out(theirs: &mut Online, flow: &Flow) {
+        theirs.head_for(flow.via(), flow.hides(), flow.reconnecting);
+        let via = flow.via().unwrap();
+        until("the way there", || {
+            theirs.update(FRAME);
+            reached(theirs, via)
+        });
+    }
+    /// Whether the way to that game is a detour, and is going to stay one. All connections begin
+    /// like that, so somebody comes after us who hides nothing, and we wait for them to do better.
+    fn stays_relayed(codes: &Codes, theirs: &mut Online) -> bool {
+        let (_host, _seat, via) = hosted(codes, false);
+        let mut other = on_the_way(codes, &via);
+        until("a direct connection", || {
+            other.update(FRAME);
+            other.view().line.is_some_and(|l| l.route == Route::Direct)
+        });
+        // They have found each other. So would we have.
+        theirs.look();
+        theirs.view().line.unwrap().route == Route::Relayed
+    }
+    fn code_of(online: &Online) -> Target {
+        let via = Via::Code(online.view().code.clone().unwrap());
+        Target::Server { via, room: RoomSelector::Quick }
+    }
+
+    /// Who hides when they join a game shows their address when they host one, and the other way
+    /// round.
+    #[test]
+    fn hosting_and_joining_are_two_choices() {
+        let codes = Codes::start();
+        for (hide_joining, hide_hosting) in [(true, false), (false, true)] {
+            let settings = Settings { hide_joining, hide_hosting, ..Default::default() };
+            let (mut friends, mut host, _) = hosted(&codes, false);
+            let mut mine = codes.online();
+            let mut flow = Flow::default();
+            flow.start(code_of(&friends));
+            flow.choose(&settings);
+            set_out(&mut mine, &flow);
+            seated(&mine, flow.via().unwrap(), "Ada", &mut host);
+            assert_eq!(stays_relayed(&codes, &mut mine), hide_joining);
+            friends.look();
+            assert_eq!(friends.view().guests[0].route, mine.view().line.unwrap().route);
+            // The game goes by how it began.
+            assert_eq!((mine.view().hidden, friends.view().hidden), (hide_joining, false));
+
+            mine.leave();
+            let (mut mine, _seat, via) = hosted_by(mine, &settings);
+            assert_eq!(mine.view().hidden, hide_hosting);
+            let mut guest = on_the_way(&codes, &via);
+            assert_eq!(stays_relayed(&codes, &mut guest), hide_hosting);
+            mine.look();
+            assert_eq!(mine.view().guests[0].route, guest.view().line.unwrap().route);
+            assert!(!guest.view().hidden);
+        }
+    }
+
+    /// The switch is moved while the game is running, and then the connection breaks.
+    #[test]
+    fn a_hidden_guest_stays_hidden_on_the_way_back() {
+        let codes = Codes::start();
+        let (mut online, mut host, _) = hosted(&codes, false);
+        let mut settings = Settings { hide_joining: true, ..Default::default() };
+        let (mut theirs, mut flow) = (codes.online(), Flow::default());
+        flow.start(code_of(&online));
+        flow.choose(&settings);
+        set_out(&mut theirs, &flow);
+        let guest = seated(&theirs, flow.via().unwrap(), "Ada", &mut host);
+        flow.joined(0, "ABCD", guest.welcome().unwrap().rejoin);
+        settings.hide_joining = false;
+
+        // By itself.
+        theirs.friend = None;
+        assert!(flow.closed("lost").is_some() && flow.reconnecting);
+        set_out(&mut theirs, &flow);
+        assert!(stays_relayed(&codes, &mut theirs) && theirs.view().hidden);
+        // By hand.
+        assert!(flow.closed("lost").is_none());
+        theirs.leave();
+        assert!(flow.retry().is_some() && !flow.reconnecting);
+        set_out(&mut theirs, &flow);
+        assert!(stays_relayed(&codes, &mut theirs) && theirs.view().hidden);
+        flow.joined(0, "ABCD", guest.welcome().unwrap().rejoin);
+        // With the new code.
+        online.new_code();
+        until("another code", || {
+            online.update(FRAME);
+            online.view().status == Status::Online && online.view().code.is_some()
+        });
+        flow.wrong_code("There is no game with that code.");
+        assert!(flow.closed("").is_none());
+        theirs.leave();
+        flow.start(code_of(&online));
+        flow.choose(&settings);
+        set_out(&mut theirs, &flow);
+        assert!(stays_relayed(&codes, &mut theirs) && theirs.view().hidden);
+        // The next game is another matter.
+        theirs.leave();
+        flow.leave();
+        flow.start(code_of(&online));
+        flow.choose(&settings);
+        set_out(&mut theirs, &flow);
+        assert!(!stays_relayed(&codes, &mut theirs) && !theirs.view().hidden);
+    }
+
+    #[test]
+    fn a_hidden_host_stays_hidden() {
+        let codes = Codes::start();
+        let (mut online, mut host, _) = hosted(&codes, true);
+        for again in [false, true] {
+            if again {
+                // Given up, and then somebody presses TRY AGAIN.
+                online.party.as_mut().unwrap().hosting = Some(Err("no luck".into()));
+                online.look();
+                assert!(matches!(online.view().status, Status::Failed(_)));
+                assert!(online.view().hidden);
+                online.announce();
+            } else {
+                online.new_code();
+            }
+            until("another code", || {
+                online.update(FRAME);
+                host.poll();
+                online.view().status == Status::Online && online.view().code.is_some()
+            });
+            let via = Via::Code(online.view().code.clone().unwrap());
+            let mut guest = on_the_way(&codes, &via);
+            assert!(stays_relayed(&codes, &mut guest) && online.view().hidden);
         }
     }
 
@@ -1338,7 +1484,7 @@ mod tests {
     fn a_game_that_breaks_down_is_noticed() {
         let codes = Codes::start();
         let mut online = codes.online();
-        online.open().unwrap();
+        online.open(&Settings::default()).unwrap();
         let mut home = Home::brittle();
         home.stop();
         online.party.as_mut().unwrap().home = home;
@@ -1346,7 +1492,7 @@ mod tests {
         assert_eq!(online.way(&Via::Home), Way::Shut(STOPPED.into()));
         assert_eq!(online.view().role, Role::None);
         // And the next one works.
-        online.open().unwrap();
+        online.open(&Settings::default()).unwrap();
         assert!(matches!(online.way(&Via::Home), Way::Open(_)));
         let start = Instant::now();
         online.shut_down();

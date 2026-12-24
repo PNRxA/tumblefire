@@ -8,7 +8,8 @@ use super::kit::*;
 use super::pages::{PageNode, page, window, window_with};
 use super::{Action, Ctx, Page, Shared};
 use crate::app::{Remedy, Via};
-use crate::net::online::{CODE_LEN, Line, Role, Route, Status, code, tidy};
+use crate::net::online::{CODE_LEN, Line, Role, Route, Status, View, code, tidy};
+use godot::builtin::Side;
 use godot::classes::{Button, Control, DisplayServer, InputEvent, LineEdit};
 use godot::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -24,15 +25,56 @@ const SURE: f32 = 3.0;
 /// How long a button says that it has copied something.
 const COPIED: f32 = 1.6;
 
-/// What everybody should know before they do this.
-pub fn privacy(s: &Shared, hosts: bool) -> &'static str {
-    match (s.settings.relay_only, hosts) {
-        (false, true) => "You and your guests can see each other's IP address.",
-        (false, false) => "You and the host can see each other's IP address.",
-        (true, true) => "Relay only is on: your guests cannot see your IP address.",
-        (true, false) => "Relay only is on: the host cannot see your IP address.",
+/// The two choices about our address, each on the page where the game begins that it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hide {
+    Hosting,
+    Joining,
+}
+
+pub const HIDE: &str = "Hide my IP address (slower)";
+
+impl Hide {
+    /// Whether the switch is on, and, if it cannot be moved at the moment, why.
+    fn state(self, s: &Shared) -> (bool, Option<&'static str>) {
+        match self {
+            Self::Hosting => (s.settings.hide_hosting, None),
+            Self::Joining => match s.kept {
+                Some(hide) => {
+                    (hide, Some("That is how you joined the game. Go BACK to choose again."))
+                }
+                None => (s.settings.hide_joining, None),
+            },
+        }
+    }
+    fn toggle(self, s: &mut Shared) {
+        if self.state(s).1.is_some() {
+            return;
+        }
+        let choice = match self {
+            Self::Hosting => &mut s.settings.hide_hosting,
+            Self::Joining => &mut s.settings.hide_joining,
+        };
+        *choice = !*choice;
+    }
+    /// What everybody should know before they do this.
+    pub fn privacy(self, s: &Shared) -> &'static str {
+        privacy(self, self.state(s).0)
     }
 }
+
+/// Who sees whose address, in a game that begins or began like that.
+fn privacy(what: Hide, hidden: bool) -> &'static str {
+    match (what, hidden) {
+        (Hide::Hosting, false) => "You and your guests can see each other's IP address.",
+        (Hide::Joining, false) => "You and the host can see each other's IP address.",
+        (Hide::Hosting, true) => "Your guests cannot see your IP address.",
+        (Hide::Joining, true) => "The host cannot see your IP address.",
+    }
+}
+
+/// For a host who hides. It is up to the guests, and nothing here can change that.
+pub const THEIRS: &str = "You still get the address of every guest who does not hide theirs.";
 
 /// What nobody can rule out, whatever is switched on.
 pub const TRUST: &str = "Whoever runs the Lilypad server sees everybody's IP address, and \
@@ -82,26 +124,30 @@ impl Shared {
     }
 }
 
-/// A switch that shows how the setting is, wherever it was changed.
-pub fn relay_switch(ctx: &Ctx, parent: &Gd<Control>, r: Rect2) -> Gd<Button> {
+/// The switch for that, with its words in front of it. Both can be pressed.
+pub fn hide_switch(ctx: &Ctx, parent: &Gd<Control>, r: Rect2, what: Hide) -> Gd<Button> {
     let c = ctx.clone();
     let b = bare_button(ctx, parent, r, ("ui_hover", "ui_click"), move || {
-        let mut s = c.shared.borrow_mut();
-        s.settings.relay_only = !s.settings.relay_only;
-        drop(s);
+        what.toggle(&mut c.shared.borrow_mut());
         c.act(Action::SettingsChanged);
     });
-    let (c, me, mut shown) = (ctx.clone(), b.clone(), 0.0);
+    let (c, mut me, mut shown) = (ctx.clone(), b.clone(), 0.0);
     drawn(ctx, &b, move |pen| {
-        let on = c.shared.borrow().settings.relay_only;
+        let (on, locked) = what.state(&c.shared.borrow());
         ease_to(&mut shown, on as u8 as f32, 18.0);
-        let all = Rect2::new(V2::ZERO, me.get_size());
+        let size = me.get_size();
+        let r = rect(size.x - 98.0, (size.y - 40.0) / 2.0, 94.0, 40.0);
         if focused(&me) {
-            pen.focus_ring(all.grow(4.0));
-        } else if me.is_hovered() {
-            pen.fill(all.grow(6.0), rgb(YELLOW));
+            pen.focus_ring(Rect2::new(V2::ZERO, size));
+        } else if me.is_hovered() && locked.is_none() {
+            pen.fill(r.grow(6.0), rgb(YELLOW));
         }
-        pen.switch(all, shown, false);
+        let words = body(27.0, rgb(if locked.is_some() { PAPER_EDGE } else { PAPER })).left();
+        pen.text_fit(HIDE, v2(8.0, size.y / 2.0), r.position.x - 24.0, words);
+        pen.switch(r, shown, locked.is_some());
+        if me.is_disabled() != locked.is_some() {
+            me.set_disabled(locked.is_some());
+        }
     });
     b
 }
@@ -277,8 +323,15 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
     let mut me = field.clone();
     field.signals().gui_input().connect(move |event: Gd<InputEvent>| {
-        // The dash comes back whenever it is deleted, so it must not be in the way.
         let pressed = |action: &str| event.is_action_pressed_ex(action).allow_echo(true).done();
+        // By itself, it would keep the arrow keys, and the rest of the page is below.
+        if pressed("ui_down")
+            && let Some(mut next) = me.find_valid_focus_neighbor(Side::BOTTOM)
+        {
+            me.accept_event();
+            return next.grab_focus();
+        }
+        // The dash comes back whenever it is deleted, so it must not be in the way.
         let (at, text) = (me.get_caret_column(), me.get_text().to_string());
         let dash = HALF as i32;
         if me.has_selection() || text.as_bytes().get(HALF) != Some(&b'-') {
@@ -344,18 +397,20 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     let c = ctx.clone();
     sketch(ctx, &root, rect(left, 744.0, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
-        pen.text("Relay only", v2(798.0, 0.0), body(26.0, rgb(PAPER)).right());
         if !s.online.available {
-            return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 620.0);
+            return pen.complaint(&format!("{NOT_SET_UP}."), V2::ZERO, 500.0);
         }
         let style = body(26.0, rgb(PAPER)).left();
-        pen.text_fit(privacy(&s, false), v2(4.0, -17.0), 620.0, style);
+        pen.text_fit(Hide::Joining.privacy(&s), v2(4.0, 0.0), 500.0, style);
         let quiet = body(22.0, rgb(PAPER_EDGE)).left();
-        for (line, y) in pen.wrap(TRUST, 620.0, quiet).iter().zip([11.0, 34.0]) {
-            pen.text(line, v2(4.0, y), quiet);
+        let mut y = 42.0;
+        if let (_, Some(why)) = Hide::Joining.state(&s) {
+            pen.text_fit(why, v2(4.0, y), 900.0, body(22.0, rgb(YELLOW)).left());
+            y += 26.0;
         }
+        pen.text_fit(TRUST, v2(4.0, y), 900.0, quiet);
     });
-    relay_switch(ctx, &root, rect(side + 23.0, 722.0, 104.0, 44.0));
+    hide_switch(ctx, &root, rect(side + 150.0 - 388.0, 720.0, 388.0, 48.0), Hide::Joining);
 
     let go = |watch: bool| {
         let (c, field) = (ctx.clone(), field.clone());
@@ -368,7 +423,7 @@ pub fn friend(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     };
     let enter = go(false);
     field.signals().text_submitted().connect(move |_: GString| enter());
-    let y = 806.0;
+    let y = 836.0;
     let back = ctx.clone();
     let buttons = [
         button(ctx, &root, rect(490.0, y, 260.0, 90.0), "BACK", GREY, move || {
@@ -476,7 +531,7 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     });
 
     // The door
-    let slip = rect(x, 664.0, w, 158.0);
+    let slip = rect(x, 664.0, w, 146.0);
     let c = ctx.clone();
     sketch(ctx, &root, slip, move |pen| {
         let s = c.shared.borrow();
@@ -519,8 +574,18 @@ pub fn host(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         pen.switch(all, shown, false);
     });
 
+    // As it was when the game began: the switch is for the next one.
     let c = ctx.clone();
-    let r = rect(x, 854.0, w, 84.0);
+    sketch(ctx, &root, rect(x, 834.0, 1.0, 1.0), move |pen| {
+        let hidden = c.shared.borrow().online.hidden;
+        let style = body(24.0, rgb(PAPER)).left();
+        pen.text_fit(privacy(Hide::Hosting, hidden), v2(6.0, 0.0), w - 12.0, style);
+        let more = if hidden { THEIRS } else { "That stays like this until the game ends." };
+        pen.text_fit(more, v2(6.0, 26.0), w - 12.0, body(22.0, rgb(PAPER_EDGE)).left());
+    });
+
+    let c = ctx.clone();
+    let r = rect(x, 880.0, w, 62.0);
     button(ctx, &root, r, "PLAY", ORANGE, move || c.act(Action::Resume));
 
     // Who has come
@@ -755,16 +820,20 @@ pub fn ending(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
 
 // ---------------------------------------------------------------- in passing
 
+/// How a guest is connected.
+fn how(v: &View) -> String {
+    let Some(line) = v.line else { return String::new() };
+    let hidden = if v.hidden { ", address hidden from the host" } else { "" };
+    format!("{}{hidden}", line_text(line))
+}
+
 /// What the big button of the pause page says about the way in. `None`: it is an ordinary room.
 pub fn invite(pen: &mut Pen, s: &Shared, size: V2) -> bool {
     let v = &s.online;
     let x = size.x / 2.0;
     let (title, hint) = match v.role {
         Role::None => return false,
-        Role::Guest => {
-            let how = v.line.map(line_text).unwrap_or_default();
-            ("A FRIEND'S GAME".into(), how)
-        }
+        Role::Guest => ("A FRIEND'S GAME".into(), how(v)),
         Role::Host => {
             let title = match (&v.status, &v.code) {
                 (Status::Failed(_), _) => "NOT ONLINE".into(),
@@ -827,12 +896,51 @@ mod tests {
     #[test]
     fn people_are_told_who_sees_what() {
         let mut s = Shared::new(Settings::default());
-        for hosts in [true, false] {
-            s.settings.relay_only = false;
-            assert!(privacy(&s, hosts).contains("each other's IP address"));
-            s.settings.relay_only = true;
-            assert!(privacy(&s, hosts).contains("cannot see your IP address"));
+        for what in [Hide::Hosting, Hide::Joining] {
+            assert!(what.privacy(&s).contains("each other's IP address"));
         }
+        // Each switch is about its own page.
+        Hide::Joining.toggle(&mut s);
+        assert_eq!((s.settings.hide_hosting, s.settings.hide_joining), (false, true));
+        assert!(Hide::Joining.privacy(&s).contains("host cannot see your IP address"));
+        assert!(Hide::Hosting.privacy(&s).contains("each other's IP address"));
+        Hide::Hosting.toggle(&mut s);
+        Hide::Joining.toggle(&mut s);
+        assert_eq!((s.settings.hide_hosting, s.settings.hide_joining), (true, false));
+        assert!(Hide::Hosting.privacy(&s).contains("guests cannot see your IP address"));
+        assert!(Hide::Joining.privacy(&s).contains("each other's IP address"));
+        // Nobody is promised more than their own.
+        for hidden in [true, false] {
+            assert!(!privacy(Hide::Hosting, hidden).contains("their IP"));
+        }
+    }
+
+    /// Typing the new code of a game: the page shows what counts for that, and nothing moves.
+    #[test]
+    fn the_switch_does_not_lie_on_the_way_back() {
+        let mut s = Shared::new(Settings::default());
+        for kept in [true, false] {
+            s.kept = Some(kept);
+            s.settings.hide_joining = !kept;
+            let (on, why) = Hide::Joining.state(&s);
+            assert!(on == kept && why.is_some());
+            Hide::Joining.toggle(&mut s);
+            assert_eq!((Hide::Joining.state(&s).0, s.settings.hide_joining), (kept, !kept));
+            // Hosting is another matter.
+            assert_eq!(Hide::Hosting.state(&s).1, None);
+        }
+    }
+
+    /// Whatever has been switched since.
+    #[test]
+    fn a_guest_reads_how_the_game_was_joined() {
+        let line = Some(Line { route: Route::Relayed, ping: 20 });
+        let mut v = View { role: Role::Guest, line, ..Default::default() };
+        assert_eq!(how(&v), "relayed, 20 ms");
+        v.hidden = true;
+        assert!(how(&v).contains("hidden from the host"));
+        v.line = None;
+        assert_eq!(how(&v), "");
     }
 
     /// Types and deletes in a field, as Godot would: `|` is the caret.

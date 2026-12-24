@@ -228,6 +228,8 @@ pub struct Shared {
     pub via: Option<Via>,
     /// Playing with friends by code: whether that can be done, and how it is going.
     pub online: crate::net::online::View,
+    /// See [`crate::app::Flow::kept`].
+    pub kept: Option<bool>,
     /// What there is so far of the code of a friend.
     pub typed: String,
     /// Round trip in ms; `None` offline.
@@ -285,6 +287,7 @@ impl Shared {
             server: String::new(),
             via: None,
             online: Default::default(),
+            kept: None,
             typed: String::new(),
             ping: None,
             offline: true,

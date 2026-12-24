@@ -20,7 +20,8 @@ pub struct Args {
     pub host_online: bool,
     /// `--join-code=7K3M-QX9D`: skip the menu and join such a game.
     pub join_code: Option<String>,
-    /// `--relay-only`: as if that were on in the settings.
+    /// `--relay-only`: hide the address of this computer, whether hosting or joining: as if both
+    /// were switched on.
     pub relay_only: bool,
     /// `--online=<state>`: for looking at the interface: pretend that a game among friends is
     /// going like that (see [`View::pretend`]).

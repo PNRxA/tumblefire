@@ -8,12 +8,14 @@ use super::custom::{self, Custom};
 use super::hud::tier_dots;
 use super::icons::glyph;
 use super::kit::*;
+use super::online::Hide;
 use super::pages::{PageNode, page, window_with};
 use super::rules::*;
 use super::teams::{emblem, team_color, team_title};
 use super::{Action, Ctx, Shared, online};
 use crate::arena::picture::Picture;
 use crate::net::online::Role;
+use godot::builtin::Side;
 use godot::classes::control::MouseFilter;
 use godot::classes::{Button, Control};
 use godot::prelude::*;
@@ -1219,14 +1221,15 @@ fn footer(site: &Site, root: &Gd<Control>) {
     let c = ctx.clone();
     let r = rect(BODY.position.x, y, 200.0, h);
     let back = button(ctx, root, r, "BACK", GREY, move || c.act(Action::Back));
-    site.when(&back.upcast(), |s| !s.form.as_ref().is_some_and(Form::live));
+    site.when(&back.clone().upcast(), |s| !s.form.as_ref().is_some_and(Form::live));
     let c = ctx.clone();
     let go = move || {
         let live = c.shared.borrow().form.as_ref().is_some_and(Form::live);
         c.act(if live { Action::Back } else { Action::Start });
     };
     let c = ctx.clone();
-    button_with(ctx, root, rect(1236.0, 872.0, 596.0, 104.0), ORANGE, go, move |pen, size| {
+    let r = rect(1236.0, 872.0, 596.0, 104.0);
+    let start = button_with(ctx, root, r, ORANGE, go, move |pen, size| {
         let s = c.shared.borrow();
         let label = match s.form.as_ref().map(|f| f.purpose) {
             Some(Purpose::Create { .. }) => "OPEN THE ROOM",
@@ -1242,16 +1245,30 @@ fn footer(site: &Site, root: &Gd<Control>) {
     let c = ctx.clone();
     let note = sketch(ctx, root, rect(320.0, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();
+        let hidden = s.settings.hide_hosting;
         let style = body(24.0, rgb(PAPER)).left();
-        pen.text_fit(online::privacy(&s, true), v2(0.0, 6.0), 640.0, style);
+        pen.text_fit(
+            Hide::Hosting.privacy(&s),
+            v2(0.0, if hidden { 6.0 } else { 14.0 }),
+            460.0,
+            style,
+        );
         let quiet = body(20.0, rgb(PAPER_EDGE)).left();
-        pen.text("Relay only hides yours from them, but is slower.", v2(0.0, 32.0), quiet);
-        pen.text_fit(online::TRUST, v2(0.0, 56.0), 640.0, quiet);
-        pen.text("Relay only", v2(750.0, 32.0), body(24.0, rgb(PAPER)).right());
+        if hidden {
+            pen.text_fit(online::THEIRS, v2(0.0, 33.0), 460.0, quiet);
+        }
+        pen.text_fit(online::TRUST, v2(0.0, 58.0), 870.0, quiet);
     });
     site.when(&note, home);
-    let switch = online::relay_switch(ctx, root, rect(1090.0, y + 10.0, 104.0, 44.0));
-    site.when(&switch.upcast(), home);
+    let r = rect(814.0, y - 9.0, 386.0, 46.0);
+    let switch = online::hide_switch(ctx, root, r, Hide::Hosting);
+    site.when(&switch.clone().upcast(), home);
+    // Or the row above would be nearer. Godot looks behind whatever is not there.
+    for pair in [&back, &switch, &start].windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        left.clone().set_focus_neighbor(Side::RIGHT, &left.get_path_to(right));
+        right.clone().set_focus_neighbor(Side::LEFT, &right.get_path_to(left));
+    }
     let c = ctx.clone();
     sketch(ctx, root, rect(310.0, y, 1.0, 1.0), move |pen| {
         let s = c.shared.borrow();

@@ -14,7 +14,6 @@ use super::{Action, Ctx, Page, Shared, codex, data, howto, profile, range, wardr
 use super::{browser, lobby, online};
 use crate::app::{Remedy, Via};
 use crate::couch::{Device, SEATS};
-use crate::net::online::Role;
 use crate::settings::{normalize_code, normalize_server};
 use godot::classes::control::{FocusMode, MouseFilter};
 use godot::classes::{Control, LineEdit};
@@ -532,7 +531,7 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
     for r in [
         rect(206.0, 252.0, 744.0, 206.0),
         rect(206.0, 526.0, 744.0, 230.0),
-        rect(206.0, 824.0, 744.0, 118.0),
+        rect(206.0, 848.0, 744.0, 76.0),
     ] {
         sketch(ctx, &root, r, move |pen| pen.slip(Rect2::new(V2::ZERO, r.size)));
     }
@@ -566,13 +565,13 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
         first.get_or_insert(node);
     }
     heading(v2(x - 40.0, 498.0), "SCREEN");
-    heading(v2(x - 40.0, 796.0), "ONLINE");
+    heading(v2(x - 40.0, 808.0), "ONLINE");
     type Flag = fn(&mut crate::settings::Settings) -> &mut bool;
     let toggles: [(&'static str, f32, Flag); 4] = [
         ("Reduce screen effects", 614.0, |s| &mut s.calm),
         ("Fullscreen", 669.0, |s| &mut s.fullscreen),
         ("V-sync", 724.0, |s| &mut s.vsync),
-        ("Instant controls", 857.0, |s| &mut s.prediction),
+        ("Instant controls", 886.0, |s| &mut s.prediction),
     ];
     for (name, y, get) in toggles {
         label(ctx, &root, v2(x, y), name, text);
@@ -583,27 +582,6 @@ fn settings(ctx: &Ctx, root: &Gd<Control>) -> PageNode {
             c.act(Action::SettingsChanged);
         });
     }
-
-    label(ctx, &root, v2(x, 910.0), "Relay only", text);
-    online::relay_switch(ctx, &root, rect(field + 20.0, 888.0, 104.0, 44.0));
-    let c = ctx.clone();
-    sketch(ctx, &root, rect(field + 146.0, 910.0, 1.0, 1.0), move |pen| {
-        // Connections stay as they were made.
-        let hint = match c.shared.borrow().online.role {
-            Role::None => &[
-                "Hides your IP address from other players,",
-                "not from the Lilypad server. It is slower,",
-                "and leaves your router alone.",
-            ][..],
-            _ => &["from the next game on"],
-        };
-        // There is more room above.
-        let top = (hint.len() - 1) as f32 * -15.5;
-        for (i, line) in hint.iter().enumerate() {
-            let at = v2(0.0, top + 22.0 * i as f32);
-            pen.text_fit(line, at, 318.0, body(20.0, rgb(INK)).left());
-        }
-    });
 
     let x = 1000.0;
     heading(v2(x, 224.0), "SERVER");

@@ -166,7 +166,8 @@ impl INode2D for GameRoot {
         input::set_up();
         let mut settings =
             if args.automated() { Settings::default() } else { self.load_settings() };
-        settings.relay_only |= args.relay_only;
+        settings.hide_hosting |= args.relay_only;
+        settings.hide_joining |= args.relay_only;
         let mut me: Gd<Node> = self.to_gd().upcast();
         self.audio = Some(Audio::new(me.clone()));
         self.arena = Some(Arena::new(me.clone()));
@@ -596,7 +597,8 @@ impl GameRoot {
 
     /// Starts a game here that friends can join.
     fn host(&mut self, rules: Option<(RoomSettings, Vec<BotSpec>)>) {
-        if let Err(why) = self.online.open() {
+        let settings = self.ui().ctx.shared.borrow().settings.clone();
+        if let Err(why) = self.online.open(&settings) {
             let shared = self.ui().ctx.shared.clone();
             let new = || (RoomConfig::default().initial_settings(), vec![]);
             let (settings, bots) = rules.unwrap_or_else(new);
@@ -617,6 +619,8 @@ impl GameRoot {
         self.walk_out(None);
         self.plans.heading_for(&target);
         self.flow.start(target.clone());
+        let shared = self.ui().ctx.shared.clone();
+        self.flow.choose(&shared.borrow().settings);
         self.connect(target);
     }
 
@@ -635,12 +639,11 @@ impl GameRoot {
         };
         self.ui().ctx.shared.borrow_mut().target = description;
         self.ui().reset(Some(Page::Connecting));
-        let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
         let via = match &target {
             Target::Server { via, .. } => Some(via),
             _ => None,
         };
-        self.online.head_for(via, relay_only, self.flow.reconnecting);
+        self.online.head_for(via, self.flow.hides(), self.flow.reconnecting);
         let first = self.couch.first();
         self.couch.set_status(first, Status::Connecting);
         match via.map(|via| self.online.way(via)) {
@@ -684,12 +687,13 @@ impl GameRoot {
             }
         }
         let (pretended, via) = (self.args.online.clone(), self.flow.via().cloned());
+        let kept = self.flow.kept();
         let mut s = self.ui.as_ref().expect("created in ready").ctx.shared.borrow_mut();
         let view = pretended.as_ref().unwrap_or(self.online.view());
         if s.online != *view {
             s.online = view.clone();
         }
-        s.via = via;
+        (s.via, s.kept) = (via, kept);
     }
 
     /// Opens a connection for the first player; the others follow as soon as it is clear where to.
@@ -821,8 +825,7 @@ impl GameRoot {
             return;
         }
         let new = self.online.view().status == Hosting::Starting;
-        let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
-        self.online.announce(relay_only);
+        self.online.announce();
         if new && !self.args.host_online {
             self.ui().open(Page::Online);
         }
@@ -1247,10 +1250,7 @@ impl GameRoot {
                 self.ui().back();
                 self.ui().open(Page::Friend);
             }
-            Action::Announce => {
-                let relay_only = self.ui().ctx.shared.borrow().settings.relay_only;
-                self.online.announce(relay_only);
-            }
+            Action::Announce => self.online.announce(),
             Action::Door(open) => self.online.set_open(open),
             Action::NewCode => self.online.new_code(),
             Action::Setup(purpose) => self.open_lobby(purpose),

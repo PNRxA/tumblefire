@@ -70,6 +70,12 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   changes, and so may the code, so tickets for coming back are filed by the key that the host has
   proven to own (`Online::host`, `Flow::arrived`). `Online::way` turns a `Via` into an
   address as soon as there is one; until then, `GameRoot` waits with the page "Connecting".
+- Whether to hide one's address is two settings, one for hosting and one for joining, on the pages
+  where that begins. They are read once: a hosted game keeps the choice in `Online` for all its codes,
+  a joined one in the `Flow` for every way back (`Flow::choose`, `Flow::kept`). What is shown during a
+  game comes from the `View`, never from the settings. Where a choice is already made, the switch is
+  locked and says why (`Hide::state` in `ui/online.rs`). It only keeps our own address back: a host
+  still receives those of guests who do not hide.
 - Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
   If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,
   the game says so and returns to the menu.

@@ -29,11 +29,13 @@ CONTROLS             Keyboard and mouse        Gamepad
 PLAY
   Offline vs Bots needs nothing else.
   Online with friends: Host Online starts a game on your computer and shows a
-  code. The others choose Join with Code and type it. You can see each other's
-  IP address then, unless you switch on "Relay only" in the settings, which
-  also keeps the game from asking your router for an open port. Whoever runs
-  the Lilypad server behind the codes could in principle read or change the
-  game.
+  code. The others choose Join with Code and type it. The host and each guest
+  can see each other's IP address then. "Hide my IP address (slower)", on the
+  page where you host and on the one where you join, hides only your own: a
+  host who hides still gets the addresses of guests who do not. It also keeps
+  the game from asking your router for an open port. Whoever runs the Lilypad
+  server behind the codes sees all addresses, and could in principle read or
+  change the game.
   Online on a server: enter its address under Settings, then Quick Play,
   New Room (share the code it shows) or Room Code.
 

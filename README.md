@@ -122,17 +122,21 @@ connection after that gets back to their seat with the new one.
 Who can see what:
 
 - Computers connect directly where they can, so **you and your guests can see each other's internet
-  (IP) address**. *Relay only* in the settings hides yours from them, at the cost of speed. Where
-  there is no direct way, the game is relayed anyway, and says so next to the ping.
-- **Whoever runs the lilypad server sees everybody's address**, and who plays with whom. *Relay only*
-  does not change that.
+  (IP) address**, including those in the local network. This is so even if there is no direct way and
+  the game is relayed, which it says next to the ping.
+- *Hide my IP address (slower)* keeps **yours** from the others: all that you send takes a detour
+  through the lilypad server. There is one switch where you host and one where you join, each for
+  itself, and a game stays as it began. It does nothing for the addresses of the others: **a host who
+  hides still gets those of all guests who do not.**
+- **Whoever runs the lilypad server sees everybody's address**, and who plays with whom, hidden or
+  not.
 - All of it is encrypted on its way. Still, the lilypad server is what brings the computers together,
   so whoever runs it **could in principle read or change the game**. Play with a server you trust.
 - To connect directly, the game asks your router for an open port, whether you host or join (UPnP,
   NAT-PMP or PCP; many routers have this switched off, and it is not a must). It is a single UDP
   port that leads to nothing but the game, and only while a game with a code is running: it is given
-  back at the end, or, after a crash, by the router within two hours. *Relay only* leaves the router
-  alone.
+  back at the end, or, after a crash, by the router within two hours. While you hide your address,
+  the router is left alone.
 
 This needs a [lilypad server](https://github.com/PNRxA/lilypad), which knows the codes. If both
 buttons are grey, the build has none; [here](docs/development.md#games-between-friends) is how to

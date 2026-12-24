@@ -54,7 +54,7 @@ pub mod pad {
 
 const SPECIAL: i32 = 1 << 22;
 pub const ESCAPE: i32 = SPECIAL + 1;
-const TAB: i32 = SPECIAL + 2;
+pub const TAB: i32 = SPECIAL + 2;
 pub const BACKSPACE: i32 = SPECIAL + 4;
 pub const ENTER: i32 = SPECIAL + 5;
 pub const KP_ENTER: i32 = SPECIAL + 6;

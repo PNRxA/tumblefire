@@ -82,7 +82,7 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--couch=3` | that many players on this screen from the start, on pretended gamepads; bots with `--autoplay` |
 | `--host-online` | straight into a game that friends can join by code, with the rules of an offline game; the code is in the log if the run is scripted |
 | `--join-code=7K3M-QX9D` | straight into a friend's game |
-| `--relay-only` | as if that were on in the settings |
+| `--relay-only` | as if *Hide my IP address* were switched on, both for hosting and for joining |
 | `--online=<state>` | pretend that such a game is going like that, for working on the interface: `offline`, `ready`, `starting`, `online0` ... `online15` (so many guests), `closed`, `removed` (somebody was, by the host), `refused` (there is no new code), `renewing`, `retrying`, `failed`, `direct` or `relayed` |
 | `--name=...`, `--room=CODE` | player name; join a specific room |
 | `--autoplay` | let a bot play for you |

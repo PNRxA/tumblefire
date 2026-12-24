@@ -163,7 +163,7 @@ impl Press {
     /// |---|---|
     /// | `game_fire`, `pick_1`, `ui_accept` | a [`Deed`], by its first key; or an action of Godot |
     /// | `click@960x500`, `point@960x500` | mouse, on a 1920x1080 screen |
-    /// | `type@ABCD`, `enter`, `esc`, `del`, `backspace` | keys |
+    /// | `type@ABCD`, `enter`, `esc`, `del`, `backspace`, `tab` | keys |
     /// | `padN:a`, `b`, `x`, `y`, `lb`, `rt`, `back`, `start`, `up`, ... | buttons of a gamepad |
     /// | `padN:stick@80x-60`, `padN:move@100x0` | aiming and moving stick, in percent |
     /// | `join`, `padN:join`, `padN:leave` | the buttons for that |
@@ -277,6 +277,7 @@ fn raw(on_pad: bool, name: &str) -> Option<Source> {
         (false, "esc") => Key(controls::ESCAPE),
         (false, "del") => Key(controls::DELETE),
         (false, "backspace") => Key(controls::BACKSPACE),
+        (false, "tab") => Key(controls::TAB),
         _ => return None,
     })
 }

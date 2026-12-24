@@ -72,9 +72,12 @@ The lilypad server had better be 0.1.1 or newer. It works with 0.1.0 as well, bu
 tries out codes in great numbers can keep everybody else from joining meanwhile.
 
 `--lilypad-identity` names a file with a secret key. It is made if there is none, and as long as the
-server has it, its code stays the same. Keep a copy, show it to nobody (whoever has it can pose as
-your server), and never use it for two servers at once. Without the option the code is another one
-after every start.
+server has it, its code stays the same. Keep a copy, and show it to nobody: whoever has it can pose as
+your server. Without the option the code is another one after every start.
+
+**Every server needs a file of its own.** Two that run with the same file show the same code, and
+guests reach only one of them. This also happens with two containers that share a volume: give each a
+volume, or another name for the file.
 
 What to know about it:
 
@@ -88,7 +91,8 @@ What to know about it:
 - For the same reason, the limits on rooms, wrong room codes and maps start anew for somebody who
   enters the code again.
 - They connect directly to your server where possible, so they and the server learn each other's IP
-  addresses, including those in the local network. The lilypad server sees everybody's, and carries
+  addresses, including those in the local network. Whoever switches on *Hide my IP address (slower)*
+  when joining keeps theirs from the server. The lilypad server sees everybody's, and carries
   what cannot go directly. That is encrypted, but whoever runs the lilypad server could in principle
   still read or change the game, as it is what brings both sides together.
 
@@ -119,7 +123,7 @@ It has no web page, and needs a path only for [joining with a code](#joining-wit
 path `/data`, host path `/mnt/user/appdata/tumblefire-server`, together with `LILYPAD_SERVER`,
 `LILYPAD_IDENTITY` = `/data/lilypad.key`, and `--user 99:100` under **Extra Parameters** so that it
 may write there. In the template, all that is there but the address. The code is in the log of the
-container.
+container. A second container needs another path on the host.
 
 **To play**, everybody opens **Settings** in the game and types `ws://SERVER-IP:7777` into
 **Server**, with Unraid's address and the host port. `SERVER-IP` alone means the same for port 7777.

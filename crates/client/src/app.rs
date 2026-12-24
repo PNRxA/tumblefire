@@ -2,6 +2,7 @@
 //! happens next; `game_root` carries it out. Free of Godot types.
 
 use crate::net::Scenario;
+use crate::settings::Settings;
 use std::collections::BTreeMap;
 use tumblefire_core::protocol::{
     BotLevel, ErrorCode, MapDef, PlayerId, RejoinToken, RoomSelector, RoomSettings,
@@ -174,6 +175,10 @@ pub struct Flow {
     /// Whom nobody here wants to hear, with their names, and in which room of which server. That
     /// is over in the next one.
     muted: Option<(String, String, BTreeMap<PlayerId, String>)>,
+    /// Whether the friends in this game are not to see our address: see [`Flow::choose`].
+    hides: bool,
+    /// That was for a game we have been in, so it stays like that on every way back.
+    been_in: bool,
     /// Whether the current attempt is an automatic one.
     pub reconnecting: bool,
     /// Retrying would not help (or was refused).
@@ -194,17 +199,41 @@ impl Flow {
         !matches!(self.target, Some(Target::Server { .. }))
     }
 
-    /// The player wants to play. The caller opens the connection.
+    /// The player wants to play. The caller opens the connection, after [`Flow::choose`].
     pub fn start(&mut self, target: Target) {
+        let kept =
+            self.kept().filter(|_| matches!(target, Target::Server { via: Via::Code(_), .. }));
         self.leave();
         self.stage = Stage::Connecting;
         self.target = Some(target);
+        (self.hides, self.been_in) = (kept.unwrap_or_default(), kept.is_some());
+    }
+
+    /// Whether to keep our address from the friends whose game we have just set out for, if that is
+    /// still to be decided. It holds for as long as this is about the same game.
+    pub fn choose(&mut self, settings: &Settings) {
+        if !self.been_in {
+            self.hides = settings.hide_joining;
+        }
+    }
+    /// What that has come to.
+    pub fn hides(&self) -> bool {
+        self.hides
+    }
+    /// The same if we are about to type the new code of a game that we have been in: then there is
+    /// nothing to choose. Whoever goes back to the menu first is free to.
+    pub fn kept(&self) -> Option<bool> {
+        let typing = matches!(self.remedy, Remedy::EnterCode(_));
+        let friend = matches!(self.via(), Some(Via::Code(_)));
+        (typing && friend && self.been_in).then_some(self.hides)
     }
 
     /// The player wants to try the same thing again. Returns where to connect.
     pub fn retry(&mut self) -> Option<Target> {
         let (target, asked) = (self.target.clone()?, self.asked.take());
+        let chosen = (self.hides, self.been_in);
         self.start(target.clone());
+        (self.hides, self.been_in) = chosen;
         self.dropped = asked.is_some();
         self.asked = asked;
         Some(target)
@@ -221,6 +250,7 @@ impl Flow {
     pub fn joined(&mut self, slot: usize, code: &str, rejoin: RejoinToken) {
         self.stage = Stage::Playing;
         self.dropped = true;
+        self.been_in = true;
         self.remedy = Remedy::Retry;
         self.reconnecting = false;
         self.fatal = false;
@@ -917,6 +947,62 @@ mod tests {
         f.start(code("7K3M-QX9D"));
         f.wrong_code("There is no game with that code.");
         assert_eq!(f.reason, "There is no game with that code.");
+    }
+
+    /// However we get back there, and whatever has become of the setting in the meantime.
+    #[test]
+    fn a_game_keeps_the_choice_it_was_joined_with() {
+        let code = |c: &str| by(Via::Code(c.into()));
+        let wants =
+            |hide| Settings { hide_joining: hide, hide_hosting: !hide, ..Default::default() };
+        for hide in [true, false] {
+            let mut f = Flow::default();
+            f.start(code("7K3M-QX9D"));
+            f.choose(&wants(hide));
+            // Not in yet. It is still the same attempt.
+            assert_eq!(f.closed("no answer"), None);
+            assert_eq!((f.retry().is_some(), f.hides(), f.kept()), (true, hide, None));
+            f.joined(0, "ABCD", TOKEN);
+            // By itself, and by hand.
+            assert!(f.closed("lost").is_some());
+            assert_eq!(f.hides(), hide);
+            assert_eq!(f.closed("lost"), None);
+            f.retry();
+            f.choose(&wants(!hide));
+            assert_eq!(f.hides(), hide);
+            // With the new code, of which the first one has a mistake in it.
+            for typed in ["AAAA-BBBB", "AAAA-CCCC"] {
+                f.wrong_code("There is no game with that code.");
+                assert_eq!((f.closed(""), f.kept()), (None, Some(hide)));
+                f.start(code(typed));
+                f.choose(&wants(!hide));
+                assert_eq!((f.hides(), f.kept()), (hide, None));
+            }
+            f.joined(0, "ABCD", TOKEN);
+            assert!(f.closed("lost").is_some() && f.hides() == hide);
+
+            // By way of the menu, it is a decision like any other.
+            f.wrong_code("There is no game with that code.");
+            f.closed("");
+            f.leave();
+            assert_eq!(f.kept(), None);
+            f.start(code("AAAA-DDDD"));
+            f.choose(&wants(!hide));
+            assert_eq!(f.hides(), !hide);
+            // So it is if the code has never been right, or if they did not want us any more.
+            f.wrong_code("There is no game with that code.");
+            f.closed("");
+            assert_eq!(f.kept(), None);
+            f.start(code("7K3M-QX9D"));
+            f.choose(&wants(hide));
+            f.joined(0, "ABCD", TOKEN);
+            f.removed("The host removed you from the game.");
+            f.closed("");
+            assert_eq!(f.kept(), None);
+            f.start(code("AAAA-DDDD"));
+            f.choose(&wants(!hide));
+            assert_eq!(f.hides(), !hide);
+        }
     }
 
     #[test]

@@ -63,8 +63,10 @@ pub struct Settings {
     pub vsync: bool,
     /// Show the own blob ahead of the server's word; see `predict.rs`.
     pub prediction: bool,
-    /// Never connect directly to friends, who would see our address then; see `net::online`.
-    pub relay_only: bool,
+    /// Whether other players are not to see our address, when we host a game with a code and when
+    /// we join one. Taken into account when a game begins; see `net::online`.
+    pub hide_hosting: bool,
+    pub hide_joining: bool,
     /// Show cards in the codex that nobody has been offered yet.
     pub reveal_cards: bool,
     /// Whether people have been asked if they want to be shown how to play.
@@ -98,7 +100,8 @@ impl Default for Settings {
             fullscreen: false,
             vsync: true,
             prediction: true,
-            relay_only: false,
+            hide_hosting: false,
+            hide_joining: false,
             reveal_cards: false,
             welcomed: false,
             offline_setup: String::new(),
@@ -135,6 +138,8 @@ impl Settings {
     /// Anything missing or malformed keeps its default.
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
+        // Once, there was a single choice for both. It only counts where nothing newer is known.
+        let (mut relay_only, mut hosting, mut joining) = (None, None, None);
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -197,7 +202,9 @@ impl Settings {
                 "fullscreen" => flag(&mut s.fullscreen),
                 "vsync" => flag(&mut s.vsync),
                 "prediction" => flag(&mut s.prediction),
-                "relay_only" => flag(&mut s.relay_only),
+                "relay_only" => relay_only = value.parse().ok(),
+                "hide_ip_hosting" => hosting = value.parse().ok(),
+                "hide_ip_joining" => joining = value.parse().ok(),
                 "reveal_cards" => flag(&mut s.reveal_cards),
                 "welcomed" => flag(&mut s.welcomed),
                 "offline_setup" => s.offline_setup = string().unwrap_or_default(),
@@ -207,6 +214,8 @@ impl Settings {
             }
         }
         s.controls.read_all();
+        s.hide_hosting = hosting.or(relay_only).unwrap_or(s.hide_hosting);
+        s.hide_joining = joining.or(relay_only).unwrap_or(s.hide_joining);
         s
     }
 
@@ -221,12 +230,14 @@ impl Settings {
         }
         out += &format!("reveal_cards={}\nwelcomed={}\n", self.reveal_cards, self.welcomed);
         out += &format!(
-            "\n[network]\nserver=\"{}\"\nprediction={}\nrelay_only={}\n\n\
+            "\n[network]\nserver=\"{}\"\nprediction={}\n\
+             hide_ip_hosting={}\nhide_ip_joining={}\n\n\
              [audio]\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\n\n\
              [video]\nfullscreen={}\nvsync={}\nscreen_shake={:.2}\nreduce_effects={}\n\n",
             escape(&self.server),
             self.prediction,
-            self.relay_only,
+            self.hide_hosting,
+            self.hide_joining,
             self.master,
             self.music,
             self.sfx,
@@ -333,7 +344,7 @@ mod tests {
             fullscreen: true,
             vsync: false,
             prediction: false,
-            relay_only: true,
+            hide_joining: true,
             calm: true,
             offline_setup: "7x00ff".into(),
             ..Default::default()
@@ -346,6 +357,33 @@ mod tests {
         s.controls.swap_sticks = true;
         s.controls.bind(Kind::Keyboard, Deed::Fire, 1, Some(Source::Key(70)));
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn whoever_was_hidden_stays_hidden() {
+        let hides = |text: &str| {
+            let s = Settings::load(Some(text), 1).0;
+            (s.hide_hosting, s.hide_joining)
+        };
+        let old = |on| format!("[network]\nserver=\"ws://a\"\nprediction=true\nrelay_only={on}\n");
+        assert_eq!(hides(&old(true)), (true, true));
+        assert_eq!(hides(&old(false)), (false, false));
+        assert_eq!(hides(""), (false, false));
+        // Each for itself from then on, and what was once in the file does not come back.
+        let mut s = Settings::parse(&old(true));
+        for both in [(false, true), (true, false), (false, false), (true, true)] {
+            (s.hide_hosting, s.hide_joining) = both;
+            let text = s.to_text();
+            assert!(!text.contains("relay_only"));
+            assert_eq!(hides(&text), both);
+            // Not even if somebody has put the pieces of two files together.
+            for text in [format!("relay_only=true\n{text}"), format!("{text}\nrelay_only=true\n")] {
+                assert_eq!(hides(&text), both);
+            }
+        }
+        // Better too much than too little.
+        assert_eq!(hides("relay_only=true\nhide_ip_hosting=false"), (false, true));
+        assert_eq!(hides("relay_only=true\nhide_ip_hosting=fal"), (true, true));
     }
 
     #[test]
