@@ -30,8 +30,8 @@ clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 # Hosting over the internet by code, see docs/server.md. Both are one repository, so change both
 # commits together.
-lilypad = { git = "https://github.com/PNRxA/lilypad", rev = "be4ecf196f2b780535e3db9b5c4e51215dd209d3" }
-lilypad-server = { git = "https://github.com/PNRxA/lilypad", rev = "be4ecf196f2b780535e3db9b5c4e51215dd209d3" }
+lilypad = { git = "https://github.com/PNRxA/lilypad", rev = "cd98af81960bb9aa5da7bc7264d9fe97253bd765" }
+lilypad-server = { git = "https://github.com/PNRxA/lilypad", rev = "cd98af81960bb9aa5da7bc7264d9fe97253bd765" }
 
 [profile.dev]
 opt-level = 1

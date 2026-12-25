@@ -82,6 +82,15 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   still choose to see the address of a guest who does not hide, so the only sure way for a guest is
   their own switch. If the lilypad server is too old for this, there is no code
   (`Status::CannotHide`), and only the host can decide to be seen instead (`Online::stop_hiding`).
+- Two versions of Lilypad need not go together even if ours speak the same protocol: since 0.2.0 it
+  does not let older guests join. They hear that from the lilypad server (`version_words`).
+- A guest has another address after each time that the code is entered (`PeerTable::guest_ip`), so a
+  limit per address stops nobody. In a hosted game there is nothing to guess: whoever has the code
+  gets into its only room. On a dedicated server there are the codes of private rooms, for which all
+  guests share an allowance (`Visitors::guesses`).
+- A code that leads nowhere is final (`Way::Wrong`), also if the host has changed it only a moment
+  ago. Coming back by itself after a hiccup never asks for the code again, but uses the connection
+  that Lilypad still has, so it cannot run into that.
 - Nothing here blocks a frame: `Online` is polled, and gives the interface a `View` of plain values.
   If the library stays silent for 40 seconds, it counts as broken. If the server's thread ends,
   the game says so and returns to the menu.

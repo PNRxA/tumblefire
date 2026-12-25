@@ -110,7 +110,8 @@ fn words(e: &Error) -> String {
 fn version_words(host: &str) -> &'static str {
     let theirs = match host.parse::<u16>() {
         Ok(version) => Some(version.cmp(&PROTOCOL_VERSION)),
-        // What a lilypad server says for a host who hides everybody, to games that cannot.
+        // What a lilypad server says to games that are too old for the host's, though both speak the
+        // same protocol: those before 0.4.0 cannot join any since then.
         Err(_) => host.starts_with("newer").then_some(Ordering::Greater),
     };
     match theirs {
@@ -1266,6 +1267,42 @@ mod tests {
         for unknown in ["", "1.2", &PROTOCOL_VERSION.to_string(), &"9".repeat(5000)] {
             assert_eq!(host(unknown), OTHER_VERSION);
         }
+    }
+
+    /// Our versions are the same, but not those of Lilypad.
+    #[test]
+    fn older_games_cannot_join_but_we_can_join_theirs() {
+        let codes = Codes::start();
+        let older = lilypad_old::Lilypad::new(lilypad_old::Config {
+            server: codes.address.to_string().parse().unwrap(),
+            game: "tumblefire".into(),
+            version: PROTOCOL_VERSION.to_string(),
+        });
+        let older = older.unwrap();
+        for hide in [false, true] {
+            let (online, _host, via) = hosted(&codes, hide);
+            let Via::Code(code) = &via else { unreachable!() };
+            let guest = older.join(code, Default::default()).unwrap();
+            let mut end = None;
+            until("the refusal", || {
+                if let lilypad_old::JoinStatus::Ended(why) = guest.status() {
+                    end = Some(why);
+                }
+                end.is_some()
+            });
+            let Some(lilypad_old::Error::VersionMismatch { host }) = end else { panic!("{end:?}") };
+            // Since 0.3.0 the game says it like this. Before, it only quotes the version.
+            assert!(version_words(&host).contains("Update yours"), "{host}");
+            assert!(host.contains("update yours"), "{host}");
+            assert!(online.view().guests.is_empty());
+        }
+
+        let home = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let host = older.host(home.local_addr().unwrap(), Default::default());
+        until("a code", || host.code().is_some());
+        let via = Via::Code(host.code().unwrap().to_string());
+        let theirs = on_the_way(&codes, &via);
+        assert!(!theirs.view().hidden);
     }
 
     #[test]

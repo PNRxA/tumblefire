@@ -30,13 +30,16 @@ async fn in_time<T>(what: &str, future: impl Future<Output = T>) -> T {
 /// It needs a port that is free for both TCP and UDP.
 async fn lilypad_server() -> Server {
     for _ in 0..20 {
-        let address = "127.0.0.1:0".parse().unwrap();
-        let key = SecretKey::from_bytes(&[5; 32]);
-        if let Ok(server) = Server::start(lilypad_server::Config::new(address, key)).await {
+        if let Ok(server) = lilypad_server_at("127.0.0.1:0", 5).await {
             return server;
         }
     }
     panic!("no port is free");
+}
+
+async fn lilypad_server_at(address: &str, key: u8) -> anyhow::Result<Server> {
+    let key = SecretKey::from_bytes(&[key; 32]);
+    Server::start(lilypad_server::Config::new(address.parse().unwrap(), key)).await
 }
 
 /// What the game of one person does, whether they host or join.
@@ -256,6 +259,37 @@ async fn the_port_works_without_lilypad() {
         assert!(program.child.try_wait().unwrap().is_none());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Its address has both keys, as it should be before that happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lilypad_server_comes_back_with_another_key() {
+    let server = lilypad_server().await;
+    let place = server.local_addr().to_string();
+    let next = SecretKey::from_bytes(&[6; 32]).public();
+    let next = lilypad::wire::show_pin(next.as_bytes());
+    let address = format!("{},{next}", server.address("127.0.0.1"));
+    let mut program = Program::start(&[], Some(&address)).await;
+    let before = program.said("people can join with the code ").await;
+    let mut local = join(&program.url, "Local").await;
+    server.shut_down().await;
+    let again = async {
+        loop {
+            match lilypad_server_at(&place, 6).await {
+                Ok(server) => return server,
+                // The port may take a moment.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    };
+    let server = in_time("the port", again).await;
+    // Here nobody has written down whose it was, so it is another one, and the log has to say so.
+    let after = program.said("people can join with the code ").await;
+    assert_ne!(before, after);
+    let (_lily, _joining, url) = enter(&server, &after).await;
+    let guest = join(&url, "Guest").await;
+    assert_eq!(guest.welcome.room.code, local.welcome.room.code);
+    sync(&mut local, |_| false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

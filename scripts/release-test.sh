@@ -535,9 +535,12 @@ expect "no answer from GitHub" "failed" image-tags v0.2.0
 key=abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrsq
 expect "an address" "" lilypad "example.com:5459/$key"
 expect "with IPv6" "" lilypad "[2001:db8::1]:5459/$key"
+other=${key//a/b}
+expect "with two keys" "" lilypad "example.com:5459/$key,$other"
 for bad in "" " " example.com example.com:5459 example.com:5459/ "$key" "/$key" "example.com:/$key" \
   "example.com:5459/${key%?}" "example.com:5459/${key}q" "example.com:5459/${key%q}b" \
-  "https://example.com:5459/$key" "example.com:5459/$key " ; do
+  "https://example.com:5459/$key" "example.com:5459/$key " "example.com:5459/$key," \
+  "example.com:5459/$key, $other" "example.com:5459/$key,$other,$key,$other,$key" ; do
   refuses "the address \"$bad\"" "missing or incomplete" lilypad "$bad"
 done
 # If the client in this checkout does not use the address, no library is expected to have it.

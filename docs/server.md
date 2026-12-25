@@ -15,7 +15,9 @@ docker build -t tumblefire-server . && docker run --rm -p 7777:7777 tumblefire-s
 
 Then open the port in the firewall (and forward it, behind a home router), and tell everybody to
 enter `ws://<your address>:7777` as the server in the game's settings. Clients and server should
-be of the same version; a server turns away clients with a different protocol.
+be of the same version. By address, others work as well if they speak the same protocol, as 0.2.0 to
+0.4.0 do; a server turns away the rest. With a code, the game must not be older than that:
+[see below](#versions).
 
 The same image is on two registries, with a tag per version (`0.2.0`) and `latest` for the newest
 that is not a prerelease:
@@ -68,20 +70,35 @@ the same rooms as those who connect to the port, which goes on working as before
 server cannot be reached, the log says so and the server keeps trying; meanwhile, and also if the
 address is wrong, only the code does not work.
 
-The lilypad server had better be 0.1.1 or newer. It works with 0.1.0 as well, but there somebody who
-tries out codes in great numbers can keep everybody else from joining meanwhile. If people also host
-games of their own with it, take 0.1.5 or newer: whoever hides their IP address while hosting gets no
-code from an older one.
+The lilypad server had better be 0.2.0 or newer. Older ones work as well, but do not tell players that
+their game is too old, and set no limit to how often somebody can enter a right code (see below). If
+people also host games of their own with it, it has to be 0.1.5 at least: whoever hides their IP
+address while hosting gets no code from an older one.
 
 `--lilypad-identity` names a file with a secret key. It is made if there is none, and as long as the
 server has it, its code stays the same. Keep a copy, and show it to nobody: whoever has it can pose as
 your server. Without the option the code is another one after every start.
 
+If the lilypad server gets another key, its address changes. One that has both keys,
+`lily.example.net:5459/KEY,NEWKEY`, works before and after. The code may be another one then, unless
+your server has been online with that lilypad server since that was updated to 0.2.0. The log says
+which it is.
+
 **Every server needs a file of its own.** Two that run with the same file show the same code, and
 guests reach only one of them. This also happens with two containers that share a volume: give each a
 volume, or another name for the file.
 
-What to know about it:
+### Versions
+
+Players whose game is older than 0.4.0 cannot join a server from 0.4.0 on **with a code**. They are
+told to update. By address they can, and newer games can join older servers either way, down to 0.2.0.
+So update in this order:
+
+1. the lilypad server,
+2. the players' games,
+3. then this server.
+
+### What to know about it
 
 - The code is for everybody you give it to, and cannot be changed without a new file.
 - People who come with it count as one address per computer for all [limits](#limits), never as
@@ -91,7 +108,11 @@ What to know about it:
   room can come back to it as usual. But the code also lets in somebody who came by the port and was
   removed; see [what a removal does](#removing-people).
 - For the same reason, the limits on rooms, wrong room codes and maps start anew for somebody who
-  enters the code again.
+  enters the code again. So that nobody finds private rooms by trying, there is one more on wrong room
+  codes, for all who come with the code together: 60, and then 12 per minute. When it is used up,
+  everybody still has a single wrong one every ten minutes. So nobody can keep out those who know
+  their room's code. The price is that entering the server's code again still gives another try.
+  The lilypad server limits that, from 0.2.0 on: 30 times, and then once every two seconds per address.
 - They connect directly to your server where possible, so they and the server learn each other's IP
   addresses, including those in the local network. Whoever switches on *Hide my IP address (slower)*
   when joining keeps theirs from the server, and may still see the server's. That is the only way
@@ -143,8 +164,9 @@ container. A second container needs another path on the host.
   `wss://play.example.com`.
 
 **Updates**: *Check for Updates* on the Docker page follows the `latest` tag, so it offers each new
-release, but no prereleases. Updating ends running matches. Players need the matching version of the
-game; to stay on one, put its tag into the repository, such as `:0.2.0`.
+release, but no prereleases. Updating ends running matches. Players should update first, and have to
+if they join [with a code](#versions); to stay on one version, put its tag into the repository, such as
+`:0.2.0`.
 
 ## Limits
 
@@ -154,7 +176,8 @@ To keep one person from using up everything, each address can
   with four players each. As many again may be in the middle of connecting; beyond that, the one
   that has said nothing for longest makes way for the next.
 - open about 6 rooms per minute, after the first 12.
-- try about 12 wrong room codes per minute.
+- try about 12 wrong room codes per minute. (For those who come with a code, there is
+  [one more limit](#what-to-know-about-it).)
 - bring about 12 new custom maps per minute, after the first 48. Each has to be tried out, which
   happens for one map per address at a time, and for two on the whole server.
 

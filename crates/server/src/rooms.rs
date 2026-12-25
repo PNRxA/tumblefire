@@ -230,7 +230,7 @@ impl Rooms {
                 },
                 RoomSelector::Code(code) => {
                     let code = code.trim().to_ascii_uppercase();
-                    if !self.visitors.may_try_code(peer) {
+                    if !self.visitors.may_try_code(peer, guest) {
                         return Err((
                             ErrorCode::RoomNotFound,
                             "too many wrong codes, wait a minute",
@@ -240,7 +240,7 @@ impl Rooms {
                     match room {
                         Some(room) => room,
                         None => {
-                            self.visitors.wrong_code(peer);
+                            self.visitors.wrong_code(peer, guest);
                             sleep(WRONG_CODE_DELAY).await;
                             return Err(NO_SUCH_ROOM);
                         }

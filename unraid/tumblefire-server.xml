@@ -16,7 +16,7 @@
   <Support>https://github.com/PNRxA/tumblefire/issues</Support>
   <Project>https://github.com/PNRxA/tumblefire</Project>
   <ReadMe>https://github.com/PNRxA/tumblefire/blob/main/docs/server.md</ReadMe>
-  <Overview>Dedicated server for Tumblefire, a multiplayer arena shooter. Players enter ws://YOUR-SERVER-IP:7777 as the server in the game's settings. The server and the game should be of the same version. It has no web page, and keeps nothing but the key for joining with a code, if you use that: everything is configured with the settings below.</Overview>
+  <Overview>Dedicated server for Tumblefire, a multiplayer arena shooter. Players enter ws://YOUR-SERVER-IP:7777 as the server in the game's settings. The server and the game should be of the same version; if people join with a code, the game must not be older than the server. It has no web page, and keeps nothing but the key for joining with a code, if you use that: everything is configured with the settings below.</Overview>
   <Category>GameServers:</Category>
   <WebUI/>
   <ExtraParams>--user 99:100</ExtraParams>

@@ -121,7 +121,8 @@ godot --path godot -- --join-code=7K3M-QX9D
 ```
 
 `cargo test -p tumblefire-client online::` does the same without a picture, and starts all it needs,
-also a lilypad server from before 0.1.5, which cannot hide anybody.
+also a lilypad server from before 0.1.5, which cannot hide anybody, and a guest from before 0.2.0, who
+is not let in.
 
 ## Looks
 

@@ -108,6 +108,33 @@ async fn guests_cannot_guess_room_codes() {
     HeadlessClient::join(&ben, "Ben", code).await.unwrap();
 }
 
+/// Whoever enters the code again is somebody else, but gets no further with that.
+#[tokio::test(start_paused = true)]
+async fn guests_cannot_guess_room_codes_by_turns() {
+    let settings = ServerConfig { bot_fill: 0, ..Default::default() };
+    let turns: [String; 7] = std::array::from_fn(|i| format!("2001:db8:{}::1", i + 1));
+    let (own, urls, _) = start(settings, turns.each_ref().map(String::as_str)).await;
+    let host = HeadlessClient::join(&own, "Host", PRIVATE).await.unwrap();
+    let code = RoomSelector::Code(host.welcome.room.code.clone());
+    let nowhere = || hello("Ana", RoomSelector::Code("AAAA".into()));
+    let mut guesses = tokio::task::JoinSet::new();
+    for url in urls[..5].iter().flat_map(|url| [url; 12]).cloned() {
+        guesses.spawn(async move { why(HeadlessClient::enter(url, nowhere()).await) });
+    }
+    for refused in guesses.join_all().await {
+        assert!(refused.contains("no room with that code"), "{refused}");
+    }
+    // From now on, everybody has a single guess.
+    let refused = why(HeadlessClient::enter(&urls[5], nowhere()).await);
+    assert!(refused.contains("no room with that code"), "{refused}");
+    let refused = why(HeadlessClient::join(&urls[5], "Ana", code.clone()).await);
+    assert!(refused.contains("too many wrong codes"), "{refused}");
+    // That is enough for those who know the code, wherever they come from.
+    for url in [&urls[6], &urls[6], &own] {
+        HeadlessClient::join(url, "Ben", code.clone()).await.unwrap();
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn all_entrances_share_the_places() {
     let settings = ServerConfig { max_connections: 3, bot_fill: 0, ..Default::default() };

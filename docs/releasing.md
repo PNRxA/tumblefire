@@ -31,6 +31,9 @@ same tags once that is [set up](#docker-hub).
 - **What gets released** is `main` as it was when you pressed the button.
 - **Protocol**: if it changed since the last release, `PROTOCOL_VERSION` must have changed too, or
   old clients will talk nonsense to new servers.
+- **Lilypad**: its version decides as well who can join whom [with a code](server.md#versions), even if
+  the protocol is the same. If a new one shuts out older games, say so in the notes of the release:
+  first the lilypad server, then players, and dedicated servers with a code last.
 - **Several releases** can be on their way at once, even if one still waits for its Mac. Trials and
   pushes to `main` do not disturb them.
 - **Once, after the first release**: [make the container package public](#public-images).
@@ -161,6 +164,8 @@ downloads. To use another server, set the variable `LILYPAD_SERVER` to its compl
 
 with a key of 52 letters and digits, which is the server's *public* key. None of this is secret. If
 the address is incomplete, the builds stop before they compile anything, and nothing is published.
+There can be up to four keys with commas in between, and the server may have any of them: that is for
+giving it another one some day. Games before 0.4.0 do not understand that, but have their own address.
 
 - Only new downloads get a new address, so keep an old server running for as long as old versions of
   the game should be able to play online.

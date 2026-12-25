@@ -37,6 +37,8 @@ PLAY
   their router for an open port either. Whoever runs the Lilypad server behind
   the codes sees all addresses in any case, and could in principle read or
   change the game.
+  A guest's game must not be older than the host's: versions before 0.4.0 can
+  not join hosts from 0.4.0 on. It is easiest if everybody has the newest.
   Online on a server: enter its address under Settings, then Quick Play,
   New Room (share the code it shows) or Room Code.
 
@@ -44,6 +46,8 @@ HOST A SERVER
   Not needed for games with friends. Download tumblefire-server for your system
   from the page above and run it. It listens on port 7777 (TCP), which has to be
   reachable for the others. They enter ws://<your address>:7777 as the server.
+  If they join it with a code, they have to update the game before you update
+  the server.
   Everything else, such as Docker and wss://, is in docs/server.md on the page
   above.
 

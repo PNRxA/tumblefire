@@ -464,11 +464,12 @@ lilypad() {
   local address="$1" library source whole
   source="$(dirname "$0")/../crates/client/src"
   shift
-  whole='^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[1-9][0-9]{0,4})?/[A-Za-z2-7]{51}[AaQq]$'
+  whole='^([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[1-9][0-9]{0,4})?/[A-Za-z2-7]{51}[AaQq](,[A-Za-z2-7]{51}[AaQq]){0,3}$'
   if [[ ! "$address" =~ $whole ]]; then
     refuse "The address of the Lilypad server is missing or incomplete" \
       "Nothing was published, as online play would not work. LILYPAD_SERVER must be" \
-      "\`<host>:<port>/<key>\`, with a key of 52 letters and digits. Correct or delete the" \
+      "\`<host>:<port>/<key>\`, with a key of 52 letters and digits, or up to four with commas" \
+      "in between. Correct or delete the" \
       "[variable](${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/settings/variables/actions), then" \
       "start a new run. Without the variable, the address in \`release.yml\` counts."
   fi

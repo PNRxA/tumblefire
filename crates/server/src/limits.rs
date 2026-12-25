@@ -153,6 +153,8 @@ struct Visitor {
     rooms: Bucket,
     /// Codes that no room has.
     misses: Bucket,
+    /// The same for guests while [`Visitors::guesses`] is used up.
+    last_guess: Bucket,
     /// New custom maps, each of which takes a trial run of up to a second or two.
     maps: Bucket,
     /// For one trial run at a time.
@@ -161,7 +163,7 @@ struct Visitor {
 
 impl Visitor {
     fn forgettable(&mut self, now: Instant) -> bool {
-        let buckets = [&mut self.rooms, &mut self.misses, &mut self.maps];
+        let buckets = [&mut self.rooms, &mut self.misses, &mut self.last_guess, &mut self.maps];
         self.connections == 0
             && Arc::strong_count(&self.trial) == 1
             && buckets.into_iter().all(|b| b.full(now))
@@ -170,8 +172,21 @@ impl Visitor {
 
 /// Keeps one address from taking everything. Those that say nothing about who somebody is (see
 /// [`identify`]) are not limited.
-#[derive(Clone, Default)]
-pub struct Visitors(Arc<Mutex<HashMap<IpAddr, Visitor>>>);
+#[derive(Clone)]
+pub struct Visitors {
+    known: Arc<Mutex<HashMap<IpAddr, Visitor>>>,
+    /// Codes that no room has, for all guests together: whoever enters the code of the server again
+    /// has another address, and with it an allowance as good as new. When this is used up, each still
+    /// has one guess, so that nobody who gets it right at once is ever kept out.
+    guesses: Arc<Mutex<Bucket>>,
+}
+
+impl Default for Visitors {
+    fn default() -> Self {
+        let guesses = Arc::new(Mutex::new(Bucket::new(0.2, 60.0)));
+        Self { known: Default::default(), guesses }
+    }
+}
 
 /// Counts as a connection for as long as it lives.
 pub struct Visit {
@@ -182,7 +197,7 @@ pub struct Visit {
 impl Visitors {
     fn with<T>(&self, ip: IpAddr, f: impl FnOnce(&mut Visitor, Instant) -> T) -> T {
         let now = Instant::now();
-        let mut all = self.0.lock().unwrap();
+        let mut all = self.known.lock().unwrap();
         if all.len() >= CLEANUP && !all.contains_key(&ip) {
             all.retain(|_, v| !v.forgettable(now));
         }
@@ -190,6 +205,7 @@ impl Visitors {
             connections: 0,
             rooms: Bucket::new(0.1, 12.0),
             misses: Bucket::new(0.2, 12.0),
+            last_guess: Bucket::new(1.0 / 600.0, 1.0),
             maps: Bucket::new(0.2, 48.0),
             trial: Arc::new(Semaphore::new(1)),
         });
@@ -210,14 +226,24 @@ impl Visitors {
         ip.is_none_or(|ip| self.with(ip, |v, now| v.rooms.take(now)))
     }
 
-    pub fn may_try_code(&self, ip: Option<IpAddr>) -> bool {
-        ip.is_none_or(|ip| self.with(ip, |v, now| v.misses.has(now)))
+    /// Whether to say if there is a room with that code. `guest`: see [`crate::Entrance::guests`].
+    pub fn may_try_code(&self, ip: Option<IpAddr>, guest: bool) -> bool {
+        let may = |v: &mut Visitor, now| {
+            let calm = !guest || self.guesses.lock().unwrap().has(now) || v.last_guess.has(now);
+            calm && v.misses.has(now)
+        };
+        ip.is_none_or(|ip| self.with(ip, may))
     }
 
-    pub fn wrong_code(&self, ip: Option<IpAddr>) {
-        if let Some(ip) = ip {
-            self.with(ip, |v, now| v.misses.take(now));
-        }
+    pub fn wrong_code(&self, ip: Option<IpAddr>, guest: bool) {
+        let Some(ip) = ip else { return };
+        self.with(ip, |v, now| {
+            v.misses.take(now);
+            if guest {
+                v.last_guess.take(now);
+                self.guesses.lock().unwrap().take(now);
+            }
+        });
     }
 
     pub fn may_bring_maps(&self, ip: Option<IpAddr>, count: usize) -> bool {
@@ -403,6 +429,36 @@ mod tests {
         assert!(visitors.turn(None).await.is_none());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn guests_share_an_allowance_for_guesses() {
+        let visitors = Visitors::default();
+        let ip = |i: usize| Some(IpAddr::from([9, 9, (i / 256) as u8, i as u8]));
+        let guess = |i, guest| {
+            let may = visitors.may_try_code(ip(i), guest);
+            if may {
+                visitors.wrong_code(ip(i), guest);
+            }
+            may
+        };
+        // Somebody who comes back as somebody else whenever they are refused.
+        let count = |who: std::ops::Range<usize>| {
+            who.map(|i| (0..20).filter(|_| guess(i, true)).count()).collect::<Vec<_>>()
+        };
+        assert_eq!(count(0..7), [12, 12, 12, 12, 12, 1, 1]);
+        // More people than are remembered for no reason, and they do not get another turn soon.
+        assert!(count(7..CLEANUP * 2).iter().all(|n| *n == 1));
+        assert!(count(5..CLEANUP * 2).iter().all(|n| *n == 0));
+        // Nobody else is kept out: right codes cost nothing.
+        assert!((0..100).all(|_| visitors.may_try_code(ip(9999), true)));
+        assert!(!visitors.may_try_code(ip(9), true));
+        // Nor does it concern those who have an address of their own.
+        assert_eq!((0..20).filter(|_| guess(8888, false)).count(), 12);
+        tokio::time::advance(Duration::from_secs(16)).await;
+        assert_eq!(count(5..8), [3, 0, 0]);
+        tokio::time::advance(Duration::from_secs(601)).await;
+        assert_eq!(count(5..11), [12, 12, 12, 12, 12, 1]);
+    }
+
     #[test]
     fn goodbyes_have_their_limits() {
         let goodbyes = Goodbyes::default();
@@ -426,9 +482,9 @@ mod tests {
         let visit = visitors.enter(ip(0), 1).unwrap();
         assert!(visitors.enter(ip(0), 1).is_none());
         for i in 1..CLEANUP * 3 {
-            assert!(visitors.may_try_code(Some(ip(i))));
+            assert!(visitors.may_try_code(Some(ip(i)), i % 2 == 0));
         }
-        assert!(visitors.0.lock().unwrap().len() <= CLEANUP);
+        assert!(visitors.known.lock().unwrap().len() <= CLEANUP);
         drop(visit);
         assert!(visitors.enter(ip(0), 1).is_some());
     }

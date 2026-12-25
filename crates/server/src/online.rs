@@ -49,12 +49,14 @@ impl Online {
 
     /// Writes to the log what becomes of it.
     pub async fn report(&self) -> Infallible {
-        let mut last = HostStatus::Starting;
+        let mut last = (HostStatus::Starting, None);
         loop {
-            let status = self.hosting.status();
-            if status != last {
-                self.log(&status);
-                last = status;
+            // The code as well: if the lilypad server comes back with another key, there may be
+            // another one before we have noticed that it was away.
+            let now = (self.hosting.status(), self.hosting.code());
+            if now != last {
+                self.log(&now.0);
+                last = now;
             }
             sleep(Duration::from_millis(500)).await;
         }

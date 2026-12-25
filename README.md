@@ -113,8 +113,12 @@ If a gamepad runs out of battery, its player has 20 seconds to reconnect it or t
 `7K3M-QX9D`. Friends choose **Join with Code** and type it; lower case, spaces and dashes do not
 matter. The code is on the pause menu, too, where you see who has come, and can stop letting people
 in: those who are there can stay, and return if they lose the connection. The game lasts as long as
-you are in it, and the next one has a new code. Everybody needs the same version; if yours does not
-fit, the game says who has to update.
+you are in it, and the next one has a new code.
+
+It is easiest if everybody has the newest version of the game. What it takes is that a guest's is not
+older than the host's: **games before 0.4.0 cannot join a host with 0.4.0 or later**. The other way
+round works, with hosts from 0.2.0 on. If two versions do not go together, the game says who has to
+update.
 
 You can also remove somebody there. That closes the door, as they still have the code: **New Code**
 makes that one useless and opens the door again. Whoever is there stays, and whoever loses the
@@ -128,8 +132,7 @@ Who can see what:
 - With *Hide my IP address (slower)*, everything takes a detour through the lilypad server. There is
   one switch where you host and one where you join, each for itself, and a game stays as it began:
   - **If the host hides, everybody is hidden**: neither the host nor the guests see anybody's address,
-    whatever the guests have chosen. Friends need a game that knows about this; an older one is not let
-    in, and says that it has to be updated. (A host whose own game is that old hides only themselves.)
+    whatever the guests have chosen. (A host whose own game is older than 0.3.0 hides only themselves.)
   - **A guest who hides** keeps their own address from the host, and may still see the host's.
   - A host with a modified game could still choose to see the addresses of guests who do not hide
     themselves, so **the only sure way for a guest is their own switch**.
@@ -147,9 +150,10 @@ This needs a [lilypad server](https://github.com/PNRxA/lilypad), which knows the
 buttons are grey, the build has none; [here](docs/development.md#games-between-friends) is how to
 set it. Everything else works without it.
 
-A host can only hide with a lilypad server from 0.1.5 on. With an older one there is no code then, and
-the page where it would be says why: either the server is updated, or the host switches hiding off
-there. That never happens by itself.
+The lilypad server should be 0.2.0 or newer: with an older one, a friend whose game is too old only
+hears that the host could not be reached. And a host can only hide with 0.1.5 or newer. Otherwise there
+is no code then, and the page where it would be says why: either the server is updated, or the host
+switches hiding off there. That never happens by itself.
 
 ### On a server
 
