@@ -540,8 +540,8 @@ mod tests {
         assert!(ws.read().is_err());
     }
 
-    #[test]
-    fn talks_over_tls_and_checks_certificates() {
+    /// For a server at `localhost`, and for clients who trust it.
+    fn certified() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         let issued = rcgen::generate_simple_self_signed(["localhost".to_string()]).unwrap();
         let cert = issued.cert.der().clone();
         let key = rustls::pki_types::PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
@@ -552,7 +552,14 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![cert.clone()], key.into())
             .unwrap();
-        let config = Arc::new(config);
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        (Arc::new(config), tls_config(roots))
+    }
+
+    #[test]
+    fn talks_over_tls_and_checks_certificates() {
+        let (config, trusting) = certified();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("wss://localhost:{}", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
@@ -568,12 +575,40 @@ mod tests {
         let reason = failure(&url);
         assert!(reason.contains("no secure connection"), "{reason}");
 
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(cert).unwrap();
-        let mut remote = Remote::connect_with(url, hello(), tls_config(roots));
+        let mut remote = Remote::connect_with(url, hello(), trusting);
         assert!(matches!(wait(&mut remote), NetEvent::Message(ServerMsg::Error { .. })));
         assert!(matches!(wait(&mut remote), NetEvent::Latency(_)));
         drop(remote);
         server.join().unwrap();
+    }
+
+    /// The server asks for a lot of answers, and is gone before it could have got the second one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_secure_server_may_go_away() {
+        use io::Write;
+        const TEST: &str = "net::remote::tests::a_secure_server_may_go_away";
+        stay::hangups::as_in_godot(TEST, || {
+            let (config, trusting) = certified();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("wss://localhost:{}", listener.local_addr().unwrap().port());
+            let mut remote = Remote::connect_with(url, hello(), trusting);
+            let tcp = listener.accept().unwrap().0;
+            let tls = rustls::ServerConnection::new(config).unwrap();
+            let mut ws = tungstenite::accept(rustls::StreamOwned::new(tls, tcp))
+                .map_err(|_| "handshake")
+                .unwrap();
+            ws.read().unwrap();
+            let rustls::StreamOwned { conn, sock } = ws.get_mut();
+            // Pings without content, which fit into one packet, as far as TLS is concerned.
+            conn.writer().write_all(&[0x89, 0].repeat(8000)).unwrap();
+            let mut last = vec![];
+            conn.write_tls(&mut last).unwrap();
+            sock.write_all(&last).unwrap();
+            sock.shutdown(std::net::Shutdown::Write).unwrap();
+            drop(ws);
+            let NetEvent::Closed(reason) = wait(&mut remote) else { panic!("still there") };
+            assert!(reason.contains("the other side hung up"), "{reason}");
+        });
     }
 }

@@ -103,6 +103,9 @@ ordinary server, and prediction, couches, custom maps and reconnecting need noth
   Godot unloads the library in the meantime, so `net/stay.rs` keeps it loaded until the process ends.
   That also covers the threads of the hosted game, of connections by address and of the list of
   rooms, whether or not Lilypad is in use.
+- On Linux, whoever writes to a connection that is gone gets the signal SIGPIPE, which would end the
+  game without a word, as Godot does not ignore it. Lilypad blocks it in its threads, and
+  `stay::survive_hangups` in ours. A new thread or runtime that writes to a connection needs that, too.
 - The code is shown only to the host, and not while they merely watch. Guests see how they are
   connected instead. The code of the room itself means nothing here and is never shown.
 

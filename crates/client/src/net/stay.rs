@@ -8,6 +8,8 @@
 //!
 //! This is for as soon as there are such threads, and not from the start, as the editor could not
 //! load a changed library any more.
+//!
+//! Threads that write to a connection also need [`survive_hangups`]. Those of [`spawn`] have it.
 
 use std::ffi::c_void;
 use std::thread::{self, JoinHandle};
@@ -23,7 +25,29 @@ pub fn spawn(work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
     if !stay_loaded() && !cfg!(test) {
         godot::global::godot_warn!("the library may be unloaded too early");
     }
-    thread::spawn(work)
+    thread::spawn(|| {
+        survive_hangups();
+        work();
+    })
+}
+
+/// Has this thread get an error when it writes to a connection that is gone, and nothing worse.
+///
+/// On Linux it gets SIGPIPE as well, unless each write asks not to, which those of TLS do not. That
+/// ends the whole game without a word. Programs in Rust ignore the signal from the start, but Godot
+/// does not. So this blocks it here, and leaves alone what the rest of the game does with it.
+/// Threads started from here inherit that, and so would programs, also with
+/// [`std::process::Command`], so do not start any from here. On macOS our sockets never raise it,
+/// and Windows has no such thing.
+pub fn survive_hangups() {
+    #[cfg(unix)]
+    // SAFETY: `sigemptyset` initializes `signals` before anything else uses it.
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        libc::sigaddset(&mut signals, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+    }
 }
 
 /// Keeps the library that this address belongs to.
@@ -56,9 +80,52 @@ fn pin(address: *const c_void) -> bool {
     unsafe { GetModuleHandleExW(PIN | FROM_ADDRESS, address, &mut module) != 0 }
 }
 
+/// For trying what a hangup does to the game. Only on Linux, see [`survive_hangups`].
+#[cfg(all(test, target_os = "linux"))]
+pub mod hangups {
+    use std::io::{ErrorKind, IoSlice, Write};
+    use std::os::unix::net::UnixStream;
+
+    /// Does this in a program of its own that treats SIGPIPE as Godot does, because `cargo test`
+    /// ignores it. `test` is the full name of the test that calls this.
+    pub fn as_in_godot(test: &str, work: impl FnOnce()) {
+        const INSIDE: &str = "TUMBLEFIRE_TEST_HANGUPS";
+        // SAFETY: this sets no handler.
+        let default = || unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        if std::env::var_os(INSIDE).is_some() {
+            default();
+            work();
+            assert_eq!(default(), libc::SIG_DFL, "it is not ours to change for everybody");
+            return;
+        }
+        let mut program = std::process::Command::new(std::env::current_exe().unwrap());
+        program.args(["--exact", "--nocapture", test]).env(INSIDE, "1");
+        let output = program.output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}: {said}", output.status);
+        assert!(said.contains("1 passed"), "no such test: {said}");
+    }
+
+    /// Writes to somebody who is gone, the way TLS does it.
+    pub fn write_in_vain() {
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        let error = ours.write_vectored(&[IoSlice::new(b"any"), IoSlice::new(b"body")]);
+        assert_eq!(error.unwrap_err().kind(), ErrorKind::BrokenPipe);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn threads_survive_hangups() {
+        hangups::as_in_godot("net::stay::tests::threads_survive_hangups", || {
+            spawn(hangups::write_in_vain).join().unwrap();
+        });
+    }
 
     #[test]
     fn a_library_can_be_kept() {
