@@ -77,11 +77,12 @@ case "$1 $2" in
     fi
     store "$(id_of "$3")" "${files[@]}" ;;
   "release create")
-    tag="$3" target="" notes="" prerelease=false files=(); shift 3
+    tag="$3" target="" prerelease=false files=(); shift 3
+    : > notes
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --target) target="$2"; shift ;;
-        --notes) notes="$2"; shift ;;
+        --notes-file) [[ "$2" == - ]] && cat > notes; shift ;;
         --title) shift ;;
         --prerelease) prerelease=true ;;
         --*) ;;
@@ -91,9 +92,9 @@ case "$1 $2" in
     done
     if [[ "$trouble" == nothing-made ]]; then exit 1; fi
     if [[ "$trouble" != only-tag ]]; then
-      change releases.json --arg tag "$tag" --arg notes "$notes" --argjson prerelease "$prerelease" \
+      change releases.json --arg tag "$tag" --rawfile notes notes --argjson prerelease "$prerelease" \
         --argjson draft "$([[ "$trouble" == only-draft ]] && echo true || echo false)" \
-        '. + [{id: 500, tag_name: $tag, $draft, $prerelease, body: "\($notes)\n## What is new",
+        '. + [{id: 500, tag_name: $tag, $draft, $prerelease, body: "\($notes)\n\n## What is new",
           author: {login: "github-actions[bot]"}}]'
       store 500 "${files[@]}"
     fi
@@ -163,6 +164,16 @@ changes() {
   "$release" "$@" > /dev/null 2>&1 || echo "failed" >> "$work/calls"
   same "$what" "$expected" "$(cat "$work/calls")"
 }
+# <what> <words that the summary must have> <command>...
+explains() {
+  local what="$1" words="$2"
+  shift 2
+  : > "$GITHUB_STEP_SUMMARY"
+  "$release" "$@" > /dev/null 2>&1 || same "$what" "success" "failed"
+  if ! grep -qF -- "$words" "$GITHUB_STEP_SUMMARY"; then
+    same "$what" "a summary with $words" "$(cat "$GITHUB_STEP_SUMMARY")"
+  fi
+}
 planned() { printf '%s\n' "publish=$1" "version=$2" "tag=v$2"; }
 
 here=1234567890123456789012345678901234567890
@@ -170,6 +181,8 @@ elsewhere=9999999999999999999999999999999999999999
 bot="github-actions[bot]"
 main=refs/heads/main
 click=(plan workflow_dispatch "$main" "$here" true)
+workflow="$(dirname "$release")/../.github/workflows/release.yml"
+cd "$work" # Away from the notes of real releases.
 
 # ---------------------------------------------------------------- what a run is for
 
@@ -224,7 +237,6 @@ refuses "no answer about tags" "did not say which tags" "${click[@]}" 0.2.0
 
 # ---------------------------------------------------------------- making the release
 
-cd "$work"
 sums() { (cd "$work" && sha256sum "$@"); }
 published() { cat "$work/assets/$1/SHA256SUMS.txt"; }
 mkdir first mac
@@ -237,7 +249,7 @@ annotation=5555555555555555555555555555555555555555
 
 attach() { printf 'release upload v0.2.0 %s --clobber\n' SHA256SUMS.txt "linux windows"; }
 create() { # <tag> <options in between>
-  echo "release create $1 --target $here --notes <!-- made by run 77 -->" \
+  echo "release create $1 --target $here --notes-file -" \
     "--generate-notes --title Tumblefire $1${2:+ $2} $names"
 }
 old=(publish v0.2.0 "$here" "${files[@]}")
@@ -310,6 +322,114 @@ for what in nothing-made only-draft only-tag; do
     "$(jq -r '.[] | "\(.tag_name) \(.draft)"' "$work/releases.json")"
 done
 
+# ---------------------------------------------------------------- its notes
+
+mkdir release-notes
+body() { jq -r '.[-1].body' releases.json; }
+by_us="<!-- made by run 77 -->"
+theirs=$'\n\n\n## What is new'
+push=(plan push refs/tags/v0.2.0 "$here" "" "")
+by_tag="release create v0.2.0 --verify-tag --notes-file - --generate-notes --title Tumblefire v0.2.0 $names"
+# <what> <what comes of them>, for the notes in INPUT_NOTES or the file.
+makes() {
+  given
+  : > "$GITHUB_STEP_SUMMARY"
+  expect "$1: planned" "$(planned true 0.2.0)" "${click[@]}" 0.2.0
+  same "$1: shown" "$2" "$(sed '1,/^---$/d' "$GITHUB_STEP_SUMMARY" | tail -n +2)"
+  changes "$1: one click" "$(create v0.2.0)" "${new[@]}"
+  same "$1: the notes" "$by_us"$'\n\n'"$2$theirs" "$(body)"
+  changes "$1: the same again" "release upload v0.2.0 linux windows --clobber" "${new[@]}"
+  same "$1: the notes, still" "$by_us"$'\n\n'"$2$theirs" "$(body)"
+  given "tag v0.2.0 $here"
+  changes "$1: a pushed tag" "$by_tag" "${old[@]}"
+  same "$1: the notes of a pushed tag" "$2$theirs" "$(body)"
+}
+# <what> <words of the explanation>, likewise.
+unusable() {
+  given
+  refuses "$1" "$2" "${click[@]}" 0.2.0
+  refuses "$1, for a pushed tag" "$2" "${push[@]}"
+  expect "$1: a trial goes on" "$trial" plan workflow_dispatch "$main" "$here" false 0.2.0
+  explains "$1: but says so" "$2" plan workflow_dispatch "$main" "$here" false 0.2.0
+  changes "$1: to its end" "" publish --dry-run --new v0.0.0-test.g1234567 "$here" "${files[@]}"
+}
+
+given
+explains "no notes" "only GitHub's own list" "${click[@]}" 0.2.0
+changes "no notes" "$(create v0.2.0)" "${new[@]}"
+same "only the comment" "$by_us$theirs" "$(body)"
+echo "From the file, {version} and {version}" > release-notes/0.2.0.md
+echo "Of another" > release-notes/0.2.0-rc.1.md
+given
+explains "a file" "\`release-notes/0.2.0.md\`, followed by" "${click[@]}" 0.2.0
+explains "a file, with a v" "From the file, 0.2.0 and 0.2.0" "${click[@]}" v0.2.0
+explains "a file, for a pushed tag" "From the file, 0.2.0 and 0.2.0" "${push[@]}"
+explains "a file, for a trial" "From the file, 0.2.0 and 0.2.0" \
+  plan workflow_dispatch refs/heads/other "$here" false v0.2.0
+explains "a trial without a version" "only GitHub's own list" plan push refs/heads/release-test "$here" "" ""
+explains "a trial with another version" "only GitHub's own list" \
+  plan workflow_dispatch "$main" "$here" false ../release-notes/0.2.0
+makes "a file" "From the file, 0.2.0 and 0.2.0"
+for blank in "" " " $' \t\r\n\n'; do
+  INPUT_NOTES="$blank" makes "blanks typed in" "From the file, 0.2.0 and 0.2.0"
+done
+given
+INPUT_NOTES="Typed in for {version}" explains "both" "what was typed in, followed by" "${click[@]}" 0.2.0
+INPUT_NOTES="Typed in for {version}" makes "both" "Typed in for 0.2.0"
+
+# Whoever has written notes keeps them.
+given "release v0.2.0 someone 5" "tag v0.2.0 $here"
+before="$(cat releases.json)"
+explains "a release made on GitHub" "keeps its title and notes" "${push[@]}"
+changes "a release made on GitHub" "$(attach)" "${old[@]}"
+same "it keeps its notes" "$before" "$(cat releases.json)"
+
+# shellcheck disable=SC2016 # Nothing of this must be run.
+awkward=('It'"'"'s "new" `touch oops` $(touch oops) ${HOME} \n %s & \1 ${{ github.token }}' \
+  "--draft" "-" "@linux" "linux" "🎉 Grüße" $'one\n\n  two' $'EOF\npublish=false\n::error::no\n```')
+for text in "${awkward[@]}"; do
+  INPUT_NOTES="$text" makes "typed in: $text" "$text"
+  printf '%s\n' "$text" > release-notes/0.2.0.md
+  makes "in the file: $text" "$text"
+done
+same "nothing was run" "" "$(ls oops 2> /dev/null)"
+INPUT_NOTES=$'one\r\n\r\ntwo\r\n' makes "from Windows" $'one\n\ntwo'
+printf 'one\r\n\r\ntwo\r\n' > release-notes/0.2.0.md
+makes "a file from Windows" $'one\n\ntwo'
+same "notes are not in the log" "" \
+  "$(INPUT_NOTES="::error::no" "$release" "${click[@]}" 0.3.0 2>&1 | grep "::")"
+
+for text in "$by_us" $'News\n<!-- made by run 76 -->' $'News\r\n<!-- made\r by run 5 -->' \
+  "<!-- made by run {version} -->" $'News\n\n**Full Changelog**: https://example.com'; do
+  INPUT_NOTES="$text" unusable "typed in: $text" "Leave out both"
+  printf '%s\n' "$text" > release-notes/0.2.0.md
+  refuses "in the file: $text" "about \`release-notes/0.2.0.md\`" "${click[@]}" 0.2.0
+done
+letters() { head -c "$1" /dev/zero | tr '\0' x; }
+letters 120001 > release-notes/0.2.0.md
+refuses "too long" "GitHub takes 125,000" "${click[@]}" 0.2.0
+INPUT_NOTES="$(letters 120001)" unusable "too long" "GitHub takes 125,000"
+# Characters, not bytes: this is more than fits into an argument.
+letters 119000 | sed 's/x/🎉/g' > release-notes/0.2.0.md
+given
+expect "long, but not too long" "$(planned true 0.2.0)" "${click[@]}" 0.2.0
+changes "long" "$(create v0.2.0)" "${new[@]}"
+same "all of it is there" "$(cat release-notes/0.2.0.md)" "$(body | sed -n 3p)"
+rm -r release-notes
+
+# Those in this repository.
+given
+cd "$(dirname "$release")/.."
+for file in release-notes/[!R]*; do
+  explains "$file" "\`$file\`, followed by" "${click[@]}" "$(basename "$file" .md)"
+done
+cd "$work"
+for job in plan publish; do
+  # shellcheck disable=SC2016 # As it is in the file.
+  same "the job $job gets what was typed in" 1 "$(sed -n "/^  $job:/,/^  [a-z-]*:$/p" "$workflow" |
+    grep -c 'INPUT_NOTES: ${{ inputs.notes }}$')"
+done
+
 # ---------------------------------------------------------------- the Mac, some time later
 
 mac=(mac/SHA256SUMS.txt mac/mac-game mac/mac-server)
@@ -375,7 +495,6 @@ expect "it is not public" $'release=1\npublic=false' release-id v0.2.0
 jq '.[0].draft = false' releases.json > new.json
 mv new.json releases.json
 expect "until somebody publishes it" $'release=1\npublic=true' release-id v0.2.0
-workflow="$(dirname "$release")/../.github/workflows/release.yml"
 same "and the image waits for that" 1 "$(sed -n '/^  publish-image:/,/^    steps:/p' "$workflow" |
   grep -c "^    if: .* || needs.publish.outputs.public == 'true'$")"
 given "draft v0.2.0" "release v0.2.0"

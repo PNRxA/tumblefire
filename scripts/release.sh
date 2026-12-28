@@ -6,6 +6,7 @@
 #         publish=  true, or false for a trial. The rest of the workflow goes by this alone.
 #         version=  what to build
 #         tag=      v<version>
+#       Also shows the notes that a new release would get, and refuses those that cannot be used.
 #   scripts/release.sh vacant <tag> <commit> [<begun?>]
 #       Fail if the tag or its release exists, unless this same run has made them, at this commit. A
 #       tag does not say who made it: one without a release only passes if <begun?> is true, which
@@ -42,7 +43,9 @@
 #   scripts/release.sh lilypad <address> [<client library>...]
 #       Fail unless this is the whole address of a Lilypad server, and the libraries have it inside.
 # All but those for Docker Hub need GH_REPO=owner/name, most of them `gh`, and what has to know its own
-# run also GITHUB_RUN_ID. Explanations go to the run's summary page, or to stderr.
+# run also GITHUB_RUN_ID. `plan` and `publish` take the notes that were typed in from INPUT_NOTES, and
+# those of a file from release-notes/ in the current directory. Explanations go to the run's summary
+# page, or to stderr.
 set -euo pipefail
 
 say() { printf '%s\n' "$@" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" >&2; }
@@ -82,6 +85,58 @@ tags_like() {
   gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$1" --jq '.[] | [.ref, .object.sha] | @tsv'
 }
 
+# Where the notes for a release of <version> come from: `input`, `file`, or `generated` by GitHub alone.
+notes_from() { # <version>
+  if [[ "${INPUT_NOTES:-}" =~ [^[:space:]] ]]; then
+    echo input
+  elif grep -qs '[^[:space:]]' "release-notes/$1.md"; then
+    echo file
+  else
+    echo generated
+  fi
+}
+# Those that are ours, or nothing. They are only ever data, and always the same for the same run.
+notes() { # <version>
+  case "$(notes_from "$1")" in
+    input) printf '%s\n' "$INPUT_NOTES" ;;
+    file) cat "release-notes/$1.md" ;;
+  esac | tr -d '\r' | sed "s/{version}/$1/g"
+}
+# Says what is wrong with them, if anything.
+objection() { # <notes>
+  local length
+  length="$(jq -Rs length <<< "$1")"
+  if [[ "$length" -gt 120000 ]]; then
+    echo "They have $length characters. GitHub takes 125,000, and 5,000 are kept for what it adds itself."
+  elif LC_ALL=C grep -Eq '<!-- *made by run|^\*\*Full Changelog\*\*' <<< "$1"; then
+    # The first would confuse `releases`, the second be there twice.
+    echo "They have a line \`<!-- made by run ... -->\` or \`**Full Changelog**\`. Leave out both, as they" \
+      "are added to every release."
+  fi
+}
+show-notes() { # <version> <publish?>
+  local text wrong from
+  text="$(notes "$1")"
+  wrong="$(objection "$text")"
+  case "$(notes_from "$1")" in
+    input) from="what was typed in" ;;
+    file) from="\`release-notes/$1.md\`" ;;
+    generated)
+      say "" "Notes for a new release: only GitHub's own list of changes. None were typed in, and there is" \
+        "nothing in \`release-notes/$1.md\`."
+      return
+      ;;
+  esac
+  if [[ -n "$wrong" && "$2" == true ]]; then
+    refuse "The notes cannot be used" "This is about $from. $wrong" "" \
+      "Nothing was built. Correct them and start again; after pushing a tag, delete that first."
+  fi
+  say "" "Notes for a new release: $from, followed by GitHub's own list of changes."
+  if [[ -n "$wrong" ]]; then say "" "**A release would be refused because of them.** $wrong"; return; fi
+  # Not to the log, where GitHub takes some lines for commands. Last, as they may leave something open.
+  printf '%s\n' "" "---" "" "$text" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
 plan() {
   local event="$1" ref="$2" commit="$3" asked="${4:-}" typed="${5:-}" name version release
   if [[ "$event" == workflow_dispatch && "$asked" == true ]]; then
@@ -93,6 +148,11 @@ plan() {
     say "Trial build $version. Nothing will be published."
     if [[ -n "$typed" ]]; then
       say "" "A version was typed in, but **publish** was not ticked. To release it, start again with both."
+    fi
+    if "$(dirname "$0")/version.sh" --valid "${typed#v}"; then
+      show-notes "${typed#v}" false
+    else
+      show-notes "$version" false
     fi
     printf '%s\n' publish=false "version=$version" "tag=v$version"
     return
@@ -109,10 +169,11 @@ plan() {
   release="$(releases | of_tag "$name")"
   if [[ -n "$release" ]]; then
     say "Building $version. The downloads will be attached to the existing release" \
-      "[$name]($(page "$name")), usually within 25 minutes."
+      "[$name]($(page "$name")), usually within 25 minutes. It keeps its title and notes."
   else
     say "Building $version. There is no release for this tag yet; one will be created at" \
       "$(page "$name")."
+    show-notes "$version" true
   fi
   printf '%s\n' publish=true "version=$version" "tag=$name"
 }
@@ -139,6 +200,7 @@ plan-new() {
   vacant "v$version" "$commit"
   say "Building $version from \`main\` at ${commit:0:7}. If everything succeeds, it will be released as" \
     "[v$version]($(page "v$version")), usually within 25 minutes."
+  show-notes "$version" true
   printf '%s\n' publish=true "version=$version" "tag=v$version"
 }
 
@@ -251,7 +313,7 @@ report() { # <dry?> <tag> <file>...
 }
 
 publish() {
-  local run=() dry="" new="" tag commit all ids id release draft immutable author options
+  local run=() dry="" new="" tag commit all ids id release draft immutable author options body="" text
   if [[ "$1" == --dry-run ]]; then dry=1 run=(echo "would run:"); shift; fi
   if [[ "$1" == --new ]]; then new=1; shift; fi
   tag="$1" commit="$2"; shift 2
@@ -266,7 +328,8 @@ publish() {
       "${run[@]}" gh api --method DELETE "repos/$GH_REPO/releases/$id"
       all="$(awk -F'\t' -v id="$id" '$6 != id' <<< "$all")"
     done
-    options=(--target "$commit" --notes "$(made_by "$GITHUB_RUN_ID")")
+    options=(--target "$commit")
+    body="$(made_by "$GITHUB_RUN_ID")" # First, as `releases` takes the first one.
   else
     if [[ -z "$dry" ]]; then still_here "$tag" "$commit"; fi
     all="$(releases)"
@@ -275,6 +338,10 @@ publish() {
   release="$(of_tag "$tag" <<< "$all")"
 
   if [[ -z "$release" ]]; then
+    text="$(notes "${tag#v}")"
+    if [[ -n "$text" ]]; then body+="${body:+$'\n\n'}$text"; fi
+    # From stdin, as they may be too long for an argument. GitHub puts its own after them.
+    if [[ -n "$body" ]]; then options+=(--notes-file -); fi
     options+=(--generate-notes --title "Tumblefire $tag")
     if [[ "$tag" == *-* ]]; then
       options+=(--prerelease)
@@ -282,7 +349,7 @@ publish() {
       options+=(--latest=false)
     fi
     # It stays a draft until all files are there.
-    "${run[@]}" gh release create "$tag" "${options[@]}" "$@"
+    "${run[@]}" gh release create "$tag" "${options[@]}" "$@" <<< "$body"
   else
     IFS=$'\t' read -r draft _ immutable author _ id _ <<< "$release"
     if [[ "$immutable" == true ]]; then refuse-immutable "$tag"; fi

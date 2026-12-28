@@ -8,6 +8,8 @@
 3. Tick **Publish it as a release, if everything succeeds**.
 4. Type the **version**: three numbers, such as `0.2.0`. It must be a new one, and nothing in the
    repository has to change for it.
+   For [notes](#the-notes) of your own, either have a file for them on `main` before, or type them in
+   below. Without them, GitHub makes a list of changes.
 5. Press the green **Run workflow**, and wait 20 to 25 minutes. Reload the page to see the run.
 
 That is all. The run builds the game, tests it, and only then publishes it. If anything goes wrong,
@@ -18,10 +20,10 @@ appears with everything for Linux and Windows, and the downloads for the Mac are
 they are ready. That can take minutes or hours, or it can fail; see [below](#if-the-mac-is-missing).
 
 Afterwards there is a [release](https://github.com/PNRxA/tumblefire/releases) `v0.2.0` with the game
-for Linux, Windows and macOS, the server for the same three, and `SHA256SUMS.txt`. Its notes list
-what has changed; edit them as you like, also while the Mac is still missing. The server's container
-image is at `ghcr.io/pnrxa/tumblefire-server`, as `0.2.0` and `latest`, and on Docker Hub under the
-same tags once that is [set up](#docker-hub).
+for Linux, Windows and macOS, the server for the same three, and `SHA256SUMS.txt`. You can still edit
+its notes, also while the Mac is missing. The server's container image is at
+`ghcr.io/pnrxa/tumblefire-server`, as `0.2.0` and `latest`, and on Docker Hub under the same tags once
+that is [set up](#docker-hub).
 
 - **Which number?** The highest one so far is on top of the
   [list of releases](https://github.com/PNRxA/tumblefire/releases). Raise the last number for
@@ -38,13 +40,29 @@ same tags once that is [set up](#docker-hub).
   pushes to `main` do not disturb them.
 - **Once, after the first release**: [make the container package public](#public-images).
 
+### The notes
+
+A release that the workflow creates gets the first of these that is there, and GitHub's own list of
+changes after it:
+
+1. what was typed in as **Release notes**. The form has a single line. For more, use a file, or:
+   `gh workflow run release.yml --ref main -f publish=true -f version=0.6.0 -f notes="$(cat notes.md)"`
+2. the file `release-notes/0.6.0.md` in the commit that is released, named after the version. There is
+   a [template](../release-notes/README.md).
+
+`{version}` in them becomes the version. The summary of the job `plan` shows the notes as they will
+look, before anything is built, and refuses what GitHub would not take. A
+[trial](#trying-it-without-releasing) shows them too, if you type in the version.
+
+A release that is there already keeps its notes, whatever happens to the file.
+
 ### If it fails
 
 The run is red then, and its page says why.
 
-- **It stopped within a minute**: the version is missing, not a version, or taken, or you were not on
-  `main`. Start again with the right ones. If GitHub did not answer: **Re-run jobs > Re-run failed
-  jobs**.
+- **It stopped within a minute**: the version is missing, not a version, or taken, the notes cannot be
+  used, or you were not on `main`. Start again with the right ones. If GitHub did not answer:
+  **Re-run jobs > Re-run failed jobs**.
 - **The release is there, only the Mac is missing**: see [below](#if-the-mac-is-missing).
 - **It stopped later, by bad luck**: say, a download failed. Press **Re-run jobs > Re-run failed
   jobs**; if it is still running because of the Mac, **Cancel workflow** comes first. Whatever
@@ -84,7 +102,7 @@ downloaded it still has it.
 
 ## By hand
 
-### With your own title and notes
+### With your own title
 
 1. On GitHub: [**Releases**](https://github.com/PNRxA/tumblefire/releases) > **Draft a new
    release**.
@@ -108,8 +126,8 @@ downloaded it still has it.
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-This builds the same, and creates the release when Linux and Windows are ready, with generated notes.
-Tags with a `-` become prereleases.
+This builds the same, and creates the release when Linux and Windows are ready. Its notes come from the
+[file](#the-notes) in that commit, if there is one. Tags with a `-` become prereleases.
 
 If you have saved a draft for that tag, it gets the files and stays a draft, so that you can look at
 them first. The container image is not published then, as `latest` would be ahead of the release. After
@@ -130,9 +148,9 @@ does not help: that is a trial.
 
 **Run workflow** without the tick is a trial, on any branch or tag; so is a push to the branch
 `release-test`. It does the same up to the point of publishing, with a version like
-`0.0.0-test.g1a2b3c4`; one that you type in is ignored. The archives are at the bottom of the run's
-page, for signed-in GitHub users, the `publish` job prints what it would have done, and the last one
-checks the settings for Docker Hub.
+`0.0.0-test.g1a2b3c4`; one that you type in only decides which [notes](#the-notes) are shown. The
+archives are at the bottom of the run's page, for signed-in GitHub users, the `publish` job prints what
+it would have done, and the last one checks the settings for Docker Hub.
 
 A trial waits for the Mac no more than a release does. If the Mac fails, the run is red, and everything
 else is there. A new trial of the same branch cancels the one before.
@@ -228,8 +246,8 @@ Each release checks whether strangers can pull its images, and its summary says 
 The release workflow
 
 1. decides whether this is a release, and of what version: the one typed in, or that of the tag
-   (`scripts/release.sh plan`). It refuses what cannot be released. The version is only written into
-   its own checkout (`scripts/version.sh`),
+   (`scripts/release.sh plan`), and shows its notes. It refuses what cannot be released. The
+   version is only written into its own checkout (`scripts/version.sh`),
 2. builds the client library and the server natively for Linux x86_64, Windows x86_64 and macOS
    (arm64 and x86_64 in one file),
 3. exports the Godot project on Linux machines, one for Linux and Windows and one for macOS, and packs
