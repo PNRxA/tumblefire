@@ -95,7 +95,8 @@ They follow a `--`, unless a script passes them on: `./tumblefire.x86_64 -- --lo
 | `--brand=<directory>` | save the pictures for the icons and the splash; `scripts/brand.sh` does the rest |
 | `--quit-after=<s>` | quit after this long |
 
-With `TUMBLEFIRE_LOG_AUDIO=1` in the environment, the client logs every sound it plays.
+With `TUMBLEFIRE_LOG_AUDIO=1` in the environment, the client logs every sound it plays, and which
+music and ambience it changes to.
 
 `scripts/screenshot.sh out.png [client options]` takes a screenshot on a virtual display (needs
 `xvfb`).
@@ -133,5 +134,11 @@ something new its looks: [style.md](style.md).
 
 The finished files are committed; you need nothing to play or build with them. To change or add
 some, edit `tools/audio/manifest.json` and run `python3 tools/audio/generate.py`, which needs
-ffmpeg and an [ElevenLabs](https://elevenlabs.io) API key in `ELEVENLABS_API_KEY`. Details:
+ffmpeg and an [ElevenLabs](https://elevenlabs.io) API key in `ELEVENLABS_API_KEY`. Then run
+`scripts/build.sh`, so that Godot imports them, and commit the `.import` files as well. Details:
 [tools/audio/README.md](../tools/audio/README.md), also on which music plays when.
+
+Which effect plays when is in `crates/client/src/cues.rs`, also which ambience belongs to which theme. Tests
+check that whatever the code plays is in the manifest, and that nothing in there is left over. A sound
+may serve for something else at another pitch, unless that would mislead: no two things that a player
+answers differently should sound the same, least of all a warning.

@@ -20,9 +20,15 @@ Rough cost: SFX 10 credits/s, music 30 credits/s.
 
 Per sound: `id`, `type` (sfx/music), `text` or `plan` (music composition chunks), `duration`, `variants` (files
 shipped), `takes` (raw candidates), `pick` (which takes ship, default the first ones), `loop`, `stereo`, `post`
-(overrides `defaults`: `filters` = ffmpeg chain, `onset_db`/`tail_db` = trim thresholds, `peak_db`, `loud_db`, `lufs`),
+(overrides `defaults`: `filters` = ffmpeg chain, `onset_db`/`tail_db` = trim thresholds, `max_s` = length at most,
+`fade_ms`, `peak_db`, `loud_db`, `lufs`, `quality` = that of Vorbis, 5 unless given),
 `source` (reuse another sound's takes), `runtime` (copied to the runtime manifest).
-Music loops are cut on the bpm grid: `loop_from_bar`, `loop_bars`.
+Music loops are cut on the bpm grid: `loop_from_bar`, `loop_bars`. Other loops come seamless from the API and are not
+cut; `filters` run over them twice, and the second round is kept, so that the filters have settled at the seam. The
+sanity table says `click-at-seam` if a loop jumps where it wraps around.
+
+`amb_*` is what each theme of the maps sounds like, about 15 dB below the music: 16 to 18 s without melodies,
+understandable voices, or anything like a cue. `amb_lava` comes on top where there is lava.
 
 A new loop needs music around it: four bars before the loop start (`loop_from_bar: 4`), because the end is blended into
 what precedes the start, and a last chunk of four bars after its end, because some takes stop early. Compare the takes'
