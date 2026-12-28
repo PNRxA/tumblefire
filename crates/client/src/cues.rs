@@ -31,6 +31,37 @@ pub struct Cues {
     barrel: Option<(Vec2, f64)>,
     /// When the bomb last ticked.
     tick: Option<f64>,
+    /// The round the music was last chosen for.
+    round: Option<u16>,
+}
+
+/// What the music depends on.
+#[derive(Clone, Copy, Debug)]
+struct Stakes {
+    phase: Phase,
+    /// See [`View::match_point`].
+    match_point: bool,
+    /// The arena is closing in, and there still is somebody to fight.
+    sudden_death: bool,
+    /// We have not seen this round before.
+    new_round: bool,
+}
+
+/// Which music there should be, given what is on. It changes at most once during a round, and
+/// never back: not when whoever could have won the match leaves, nor for the moment between the end
+/// of a round and the cards.
+fn music(now: Stakes, on: Music) -> Music {
+    let pick = |showdown| if showdown { Music::Showdown } else { Music::Battle };
+    match now.phase {
+        Phase::Warmup => pick(now.match_point),
+        Phase::Countdown => pick(now.match_point || on == Music::Showdown),
+        Phase::Playing => {
+            pick(on == Music::Showdown || now.sudden_death || (now.new_round && now.match_point))
+        }
+        Phase::RoundEnd => pick(on == Music::Showdown),
+        Phase::CardPick => Music::CardPick,
+        Phase::MatchEnd => Music::Victory,
+    }
 }
 
 /// What there is to hear about where somebody is.
@@ -110,13 +141,29 @@ impl Cues {
         }
         self.watch(audio, view, frame);
 
-        audio.set_music(match view.phase.phase {
-            Phase::Warmup | Phase::Countdown | Phase::Playing | Phase::RoundEnd => Music::Battle,
-            Phase::CardPick => Music::CardPick,
-            Phase::MatchEnd => Music::Victory,
-        });
+        if let Some(track) = self.next_music(view, frame, audio.music()) {
+            audio.set_music(track);
+        }
         let lava = view.map.def.hazards.iter().any(|h| h.kind == HazardKind::Lava);
         audio.set_ambience(true, lava);
+    }
+
+    /// `None` for somebody who has just come in, and does not know yet whether the arena closes in.
+    fn next_music(&mut self, view: &View, frame: &Frame, on: Music) -> Option<Music> {
+        if frame.tick == 0.0 {
+            return None;
+        }
+        let PhaseInfo { phase, round, .. } = view.phase;
+        let alive = frame.players.iter().filter(|p| p.state.alive());
+        let sides: BTreeSet<Side> =
+            alive.filter_map(|p| Some(view.roster.get(&p.state.id)?.side())).collect();
+        let stakes = Stakes {
+            phase,
+            match_point: view.match_point(),
+            sudden_death: frame.closing > 0.0 && sides.len() > 1,
+            new_round: self.round.replace(round) != Some(round),
+        };
+        Some(music(stakes, on))
     }
 
     /// Somebody is dead, or starts anew. What they were in the middle of does not end with a sound.
@@ -540,6 +587,7 @@ impl Cues {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tumblefire_core::room::{Room, RoomConfig, Timing};
 
     #[test]
     fn guns_sound_like_what_they_fire() {
@@ -548,6 +596,167 @@ mod tests {
         assert_eq!(gun(BulletFlags::POISON, 6, 0.4), "gun_shotgun");
         assert_eq!(gun(BulletFlags::EXPLOSIVE | BulletFlags::HEAVY, 6, 0.4), "gun_launcher");
         assert_eq!(gun(BulletFlags::ICE, 1, 0.3), "gun_energy");
+    }
+
+    #[test]
+    fn music_follows_the_stakes() {
+        use Music::{Battle, CardPick, Menu, Showdown, Victory};
+        let calm = Stakes {
+            phase: Phase::Playing,
+            match_point: false,
+            sudden_death: false,
+            new_round: false,
+        };
+        let point = Stakes { match_point: true, ..calm };
+        let sudden = Stakes { sudden_death: true, ..calm };
+        let begins = |s: Stakes| Stakes { phase: Phase::Countdown, new_round: true, ..s };
+        let ends = |s: Stakes| Stakes { phase: Phase::RoundEnd, ..s };
+        for (now, on, expect) in [
+            (begins(calm), CardPick, Battle),
+            (begins(point), CardPick, Showdown),
+            (begins(calm), Victory, Battle),
+            (calm, Battle, Battle),
+            // Somebody came back with their points, or the host has changed the goal: next time.
+            (point, Battle, Battle),
+            // Whoever could have won has left.
+            (calm, Showdown, Showdown),
+            (Stakes { phase: Phase::Countdown, ..calm }, Showdown, Showdown),
+            (sudden, Battle, Showdown),
+            (sudden, Showdown, Showdown),
+            // The end is a bad moment for a change.
+            (ends(calm), Battle, Battle),
+            (ends(point), Battle, Battle),
+            (ends(sudden), Battle, Battle),
+            (ends(calm), Showdown, Showdown),
+            // Dropping in
+            (Stakes { new_round: true, ..calm }, Menu, Battle),
+            (Stakes { new_round: true, ..point }, Menu, Showdown),
+            (Stakes { new_round: true, ..sudden }, Menu, Showdown),
+            (ends(point), Menu, Battle),
+            // Lost the connection for a round.
+            (Stakes { new_round: true, ..point }, Battle, Showdown),
+            (Stakes { phase: Phase::CardPick, ..point }, Showdown, CardPick),
+            (Stakes { phase: Phase::MatchEnd, ..point }, Showdown, Victory),
+            (Stakes { phase: Phase::Warmup, ..calm }, Showdown, Battle),
+            // Waiting for somebody to come back
+            (Stakes { phase: Phase::Warmup, ..point }, CardPick, Showdown),
+        ] {
+            assert_eq!(music(now, on), expect, "{now:?} after {on:?}");
+        }
+    }
+
+    /// Somebody in a room, who hears music.
+    struct Listener {
+        id: PlayerId,
+        view: View,
+        cues: Cues,
+        on: Music,
+        /// What was on in each round, by when it began.
+        heard: BTreeMap<u32, Vec<Music>>,
+    }
+
+    impl Listener {
+        fn new(room: &mut Room, name: &str) -> Self {
+            let id = room.join(name, PlayerLook::default()).unwrap();
+            let view = View::new(room.welcome_for(id));
+            room.drain_outbox(id);
+            Self { id, view, cues: Cues::default(), on: Music::Menu, heard: BTreeMap::new() }
+        }
+        fn listen(&mut self, room: &mut Room) {
+            for message in room.drain_outbox(self.id) {
+                if let ServerMsg::Events(batch) = message {
+                    self.view.push_events(batch);
+                }
+            }
+            if room.snapshot_due() {
+                self.view.push_snapshot(room.snapshot_for(self.id));
+            }
+            self.view.advance(tumblefire_core::DT as f64, Some(room.sim().tick() as f64));
+            let frame = self.view.frame();
+            let Some(on) = self.cues.next_music(&self.view, &frame, self.on) else { return };
+            self.on = on;
+            let fight = matches!(self.on, Music::Battle | Music::Showdown);
+            assert_eq!(fight, !matches!(self.view.phase.phase, Phase::CardPick | Phase::MatchEnd));
+            if matches!(self.view.phase.phase, Phase::Playing | Phase::RoundEnd) {
+                let heard = self.heard.entry(self.view.map.started).or_default();
+                if heard.last() != Some(&self.on) {
+                    heard.push(self.on);
+                }
+            }
+        }
+    }
+
+    /// Bots play matches in all modes; somebody listens from the start, somebody watches, and
+    /// people drop in at odd times.
+    #[test]
+    fn everybody_hears_when_it_gets_serious() {
+        // Rounds that began with a match point, that had a sudden death, and with neither.
+        let (mut points, mut deaths, mut others) = (0, 0, 0);
+        for (mode, teams, patience) in [
+            (Mode::LastStanding, 0, 4.0),
+            (Mode::LastStanding, 2, 40.0),
+            (Mode::HotPotato, 0, 3.0),
+            (Mode::Stock, 2, 4.0),
+            (Mode::KingOfTheHill, 3, 4.0),
+        ] {
+            let timing = Timing {
+                sudden_death_after: patience,
+                closing: 4.0,
+                card_pick: 2.0,
+                bot_pick: (0.1, 0.5),
+                ..Default::default()
+            };
+            let mut room = Room::new(RoomConfig {
+                bot_fill: 5,
+                points_to_win: 2,
+                hill_seconds: 5,
+                mode,
+                teams,
+                timing,
+                ..Default::default()
+            });
+            let mut all = vec![Listener::new(&mut room, "Ada"), Listener::new(&mut room, "Bob")];
+            room.handle_msg(all[1].id, ClientMsg::SetSpectating(true));
+            let (mut point, mut sudden) = (BTreeSet::new(), BTreeSet::new());
+            let mut started = 0;
+            for tick in 1..150 * TICK_RATE {
+                room.tick();
+                for event in room.last_events() {
+                    match event {
+                        GameEvent::MapChanged(map) => started = map.started,
+                        GameEvent::SuddenDeath => {
+                            sudden.insert(started);
+                        }
+                        _ => {}
+                    }
+                }
+                if room.phase().phase == Phase::Countdown && room.match_nearly_over() {
+                    point.insert(room.sim().map().started);
+                }
+                if tick % (17 * TICK_RATE) == 0 {
+                    let last = all.len() - 1;
+                    if last > 1 {
+                        room.leave(all.remove(last).id);
+                    }
+                    all.push(Listener::new(&mut room, "Eve"));
+                }
+                all.iter_mut().for_each(|l| l.listen(&mut room));
+            }
+            for (began, heard) in all.iter().flat_map(|l| &l.heard) {
+                let (point, sudden) = (point.contains(began), sudden.contains(began));
+                let ok: &[&[Music]] = match (point, sudden) {
+                    (true, _) => &[&[Music::Showdown]],
+                    // Or it is over right away.
+                    (false, true) => &[&[Music::Battle, Music::Showdown], &[Music::Battle]],
+                    (false, false) => &[&[Music::Battle]],
+                };
+                assert!(ok.contains(&&heard[..]), "{mode:?} {teams}: {heard:?}, {point} {sudden}");
+                points += point as u32;
+                deaths += (heard.len() > 1) as u32;
+                others += (!point && !sudden) as u32;
+            }
+        }
+        assert!(points > 9 && deaths > 9 && others > 9, "{points} {deaths} {others}");
     }
 
     #[test]

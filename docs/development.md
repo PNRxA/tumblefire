@@ -134,4 +134,4 @@ something new its looks: [style.md](style.md).
 The finished files are committed; you need nothing to play or build with them. To change or add
 some, edit `tools/audio/manifest.json` and run `python3 tools/audio/generate.py`, which needs
 ffmpeg and an [ElevenLabs](https://elevenlabs.io) API key in `ELEVENLABS_API_KEY`. Details:
-[tools/audio/README.md](../tools/audio/README.md).
+[tools/audio/README.md](../tools/audio/README.md), also on which music plays when.

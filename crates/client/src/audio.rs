@@ -11,6 +11,7 @@ use godot::classes::{
 use godot::global::linear_to_db;
 use godot::prelude::*;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use tumblefire_core::Vec2;
 
 const MANIFEST: &str = "res://assets/audio/audio_manifest.json";
@@ -20,6 +21,15 @@ const CENTRED_VOICES: usize = 12;
 /// The same sound again within this time is dropped, since it would only be louder.
 const REPEAT_SECONDS: f64 = 0.03;
 const CROSSFADE_SECONDS: f32 = 0.9;
+/// The loops for ordinary rounds; see [`Shuffle`].
+const BATTLES: [&str; 6] = [
+    "music_battle_1",
+    "music_battle_2",
+    "music_battle_3",
+    "music_battle_4",
+    "music_battle_5",
+    "music_battle_6",
+];
 /// Set this environment variable to have everything that is played printed.
 const LOG_VARIABLE: &str = "TUMBLEFIRE_LOG_AUDIO";
 
@@ -48,8 +58,10 @@ impl Bus {
 pub enum Music {
     None,
     Menu,
-    /// Alternates between the battle loops each time it starts.
+    /// Another of the battle loops each time it starts.
     Battle,
+    /// When everything is at stake: match point, and sudden death.
+    Showdown,
     CardPick,
     /// A jingle, followed by the card pick loop.
     Victory,
@@ -81,11 +93,20 @@ pub struct Audio {
     music: Music,
     /// The second one is fading out.
     decks: [Deck; 2],
-    battles: u32,
+    battles: Shuffle,
     ambience: [Deck; 2],
     time: f64,
     seed: u32,
     log: bool,
+}
+
+/// Goes through all battle loops in random order before any of them comes again, and never plays
+/// one twice in a row.
+#[derive(Default)]
+struct Shuffle {
+    /// Still to come this time round, the next one at the end.
+    left: Vec<&'static str>,
+    last: &'static str,
 }
 
 /// A looping track with a fader.
@@ -127,10 +148,10 @@ impl Audio {
             ids,
             music: Music::None,
             decks,
-            battles: 0,
+            battles: Shuffle::default(),
             ambience,
             time: 1.0,
-            seed: 0x5eed,
+            seed: RandomState::new().hash_one(0) as u32,
             log: std::env::var_os(LOG_VARIABLE).is_some(),
         }
     }
@@ -197,6 +218,11 @@ impl Audio {
         }
     }
 
+    /// What is on, or fading in.
+    pub fn music(&self) -> Music {
+        self.music
+    }
+
     /// Crossfades to a track; does nothing if it is already on.
     pub fn set_music(&mut self, track: Music) {
         if self.music == track {
@@ -209,10 +235,8 @@ impl Audio {
         let id = match track {
             Music::None => "",
             Music::Menu => "music_menu",
-            Music::Battle => {
-                self.battles += 1;
-                if self.battles % 2 == 1 { "music_battle_1" } else { "music_battle_2" }
-            }
+            Music::Battle => self.battles.next(|| random(&mut self.seed)),
+            Music::Showdown => "music_showdown",
             Music::CardPick => "music_card_pick",
             Music::Victory => "music_victory",
         };
@@ -298,8 +322,30 @@ impl Audio {
 
     /// 0..1
     fn random(&mut self) -> f32 {
-        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (self.seed >> 8) as f32 / (1u32 << 24) as f32
+        random(&mut self.seed)
+    }
+}
+
+/// 0..1
+fn random(seed: &mut u32) -> f32 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (*seed >> 8) as f32 / (1u32 << 24) as f32
+}
+
+impl Shuffle {
+    /// `random` returns 0..1.
+    fn next(&mut self, mut random: impl FnMut() -> f32) -> &'static str {
+        if self.left.is_empty() {
+            self.left.extend(BATTLES);
+            for i in (1..BATTLES.len()).rev() {
+                self.left.swap(i, (random() * (i + 1) as f32) as usize);
+            }
+            if self.left.last() == Some(&self.last) {
+                self.left.swap(0, BATTLES.len() - 1);
+            }
+        }
+        self.last = self.left.pop().unwrap_or(BATTLES[0]);
+        self.last
     }
 }
 
@@ -442,5 +488,33 @@ mod tests {
         assert_eq!(choose(&pool, |p| *p, 1, 2), 1);
         let full = pool.map(|(_, s)| (true, s));
         assert_eq!(choose(&full, |p| *p, 7, 2), 3);
+    }
+
+    #[test]
+    fn battle_loops_take_turns_in_random_order() {
+        let mut openers = std::collections::BTreeSet::new();
+        for start in 0..200u32 {
+            let (mut shuffle, mut seed) = (Shuffle::default(), start.wrapping_mul(0x9e37_79b9));
+            let played: Vec<_> = (0..60).map(|_| shuffle.next(|| random(&mut seed))).collect();
+            assert!(played.windows(2).all(|w| w[0] != w[1]), "{played:?}");
+            for round in played.chunks(BATTLES.len()) {
+                let mut round = round.to_vec();
+                round.sort();
+                assert_eq!(round, BATTLES);
+            }
+            assert!(played.chunks(6).any(|c| c != &played[..6]), "always the same order");
+            openers.insert(played[0]);
+        }
+        assert_eq!(openers.len(), BATTLES.len());
+    }
+
+    #[test]
+    fn there_is_a_file_for_all_music() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../godot/assets/audio");
+        let manifest = std::fs::read_to_string(format!("{folder}/audio_manifest.json")).unwrap();
+        for id in BATTLES.iter().chain(&["music_showdown"]) {
+            assert!(manifest.contains(&format!("\"{id}\": {{")), "{id} is not in the manifest");
+            assert!(std::path::Path::new(&format!("{folder}/music/{id}.ogg")).exists(), "{id}");
+        }
     }
 }

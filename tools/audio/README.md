@@ -24,6 +24,25 @@ shipped), `takes` (raw candidates), `pick` (which takes ship, default the first 
 `source` (reuse another sound's takes), `runtime` (copied to the runtime manifest).
 Music loops are cut on the bpm grid: `loop_from_bar`, `loop_bars`.
 
+A new loop needs music around it: four bars before the loop start (`loop_from_bar: 4`), because the end is blended into
+what precedes the start, and a last chunk of four bars after its end, because some takes stop early. Compare the takes'
+seams, tempo and spectrograms before setting `pick`. Prompts name no artists, bands, songs or labels.
+
+## Music
+
+| id | when | style |
+|---|---|---|
+| `music_menu` | menus | synth funk, 112 bpm |
+| `music_battle_1` ... `_4` | rounds | synth funk, 128, 144, 120 and 136 bpm |
+| `music_battle_5`, `_6` | rounds | synth funk with machine beats and scrap metal, 126 and 116 bpm |
+| `music_showdown` | rounds in which somebody can win the match, and from sudden death on | the same, but frantic, 160 bpm |
+| `music_card_pick` | choosing cards | downtempo, 96 bpm |
+| `music_victory` | after the match, once | jingle |
+
+The battle loops come in random order, each once before any comes again. Every client chooses for itself: which kind of
+music in `crates/client/src/cues.rs` (`music`), which battle loop in `audio.rs` (`Shuffle`). One more battle loop has to
+be added to `BATTLES` there. All music is loaded at the start, still compressed: about 1.6 MB of memory and 4 ms per loop.
+
 ## Runtime manifest (`res://assets/audio/audio_manifest.json`)
 
 ```json

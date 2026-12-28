@@ -195,6 +195,14 @@ impl View {
         self.locals.contains(&id)
     }
 
+    /// Whether somebody, or a team, can win the match with this round, or the next one while it
+    /// has not begun. Not in a match of a single round, where it would be so all the time.
+    pub fn match_point(&self) -> bool {
+        let goal = self.room.points_to_win;
+        let close = |r: &RosterEntry| !r.spectator && r.score.saturating_add(1) >= goal;
+        self.phase.round > 0 && goal > 1 && self.roster.values().any(close)
+    }
+
     /// The moment being shown, in ticks.
     pub fn shown_tick(&self) -> f64 {
         self.render_tick
