@@ -80,17 +80,17 @@ def ffmpeg(*args, stdin=None):
     return p
 
 
-def decode(path, channels, filters=None):
-    """Any file -> interleaved float32 samples at 44.1 kHz."""
+def decode(path, channels, filters=None, times=1):
+    """Any file, `times` in a row -> interleaved float32 samples at 44.1 kHz."""
     af = ["-af", filters] if filters else []
-    p = ffmpeg("-i", path, *af, "-f", "f32le", "-ac", channels, "-ar", RATE, "-")
+    p = ffmpeg("-stream_loop", times - 1, "-i", path, *af, "-f", "f32le", "-ac", channels, "-ar", RATE, "-")
     return array.array("f", p.stdout)
 
 
-def encode(samples, channels, path, meta=()):
+def encode(samples, channels, path, quality):
     path.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg("-f", "f32le", "-ar", RATE, "-ac", channels, "-i", "-", "-map_metadata", "-1", "-fflags", "+bitexact",
-           "-flags:a", "+bitexact", "-c:a", "libvorbis", "-q:a", "5", path, stdin=samples.tobytes())
+           "-flags:a", "+bitexact", "-c:a", "libvorbis", "-q:a", quality, path, stdin=samples.tobytes())
 
 
 def db(x):
@@ -161,10 +161,22 @@ def cut_loop(a, ch, start, length, xfade_ms=30):
     return out
 
 
+def seam(a, ch):
+    """How far a loop jumps where it wraps around, compared with the largest steps it makes anyway."""
+    steps = sorted(abs(a[i] - a[i - ch]) for i in range(ch, len(a), 7))
+    jump = max(abs(a[c] - a[len(a) - ch + c]) for c in range(ch))
+    return jump / max(steps[int(len(steps) * 0.999)], 1e-6)
+
+
 def process(snd, take, dest, post):
     stereo = snd["type"] == "music" or snd.get("stereo", False)
     ch = 2 if stereo else 1
-    a = decode(raw_path(snd, take), ch, post.get("filters"))
+    if snd.get("loop") and "filters" in post:
+        # Filters need a moment to settle, which would be heard at the seam: keep the second round.
+        a = decode(raw_path(snd, take), ch, post["filters"], 2)
+        a = a[len(a) // ch // 2 * ch:]
+    else:
+        a = decode(raw_path(snd, take), ch, post.get("filters"))
     if snd.get("loop"):
         if "loop_from_bar" in snd:      # generated music sits exactly on the bpm grid; SFX loops come seamless from the API
             bar = 240 / snd["bpm"]
@@ -185,7 +197,7 @@ def process(snd, take, dest, post):
             m = knee + (ceil - knee) * math.tanh((m - knee) / (ceil - knee))
             x = math.copysign(m, x)
         a[i] = x
-    encode(a, ch, dest)
+    encode(a, ch, dest, post.get("quality", 5))
 
 
 # ---------------------------------------------------------------- driver
@@ -210,7 +222,7 @@ def measure(path, ch):
     a = decode(path, ch)
     p = peak(a)
     lead = next((i for i, x in enumerate(a) if abs(x) > p * 0.05), 0) / ch / RATE
-    return len(a) / ch / RATE, db(p), db(loudest_rms(a, ch)), lead * 1000
+    return len(a) / ch / RATE, db(p), db(loudest_rms(a, ch)), lead * 1000, seam(a, ch)
 
 
 def write_runtime(man):
@@ -241,7 +253,7 @@ def check(man, only):
         for f in outputs(snd):
             if not f.exists():
                 print(f"{f.name:32} MISSING"); bad += 1; continue
-            d, p, l, lead = measure(f, 2 if snd['type'] == 'music' or snd.get('stereo') else 1)
+            d, p, l, lead, jump = measure(f, 2 if snd['type'] == 'music' or snd.get('stereo') else 1)
             flags = []
             want = snd.get("duration", 0)
             if d < 0.04: flags.append("very-short")
@@ -249,6 +261,7 @@ def check(man, only):
             if p < -14 or l < -34: flags.append("quiet")
             if p > -0.3: flags.append("hot")
             if not snd.get("loop") and lead > 25: flags.append("slow-onset")
+            if snd.get("loop") and jump > 1.5: flags.append("click-at-seam")
             bad += bool(flags)
             print(f"{f.name:32}{d:8.2f}{p:8.1f}{l:8.1f}{lead:9.1f}  {' '.join(flags)}")
     print(f"{bad} flagged")

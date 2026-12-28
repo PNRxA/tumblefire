@@ -82,7 +82,10 @@ pub struct Audio {
     /// The second one is fading out.
     decks: [Deck; 2],
     battles: u32,
+    /// What the place sounds like, by manifest id; empty for silence. The second one is fading out.
+    place: &'static str,
     ambience: [Deck; 2],
+    lava: Deck,
     time: f64,
     seed: u32,
     log: bool,
@@ -110,6 +113,7 @@ impl Audio {
         let mut deck = |bus| Deck { player: centred(bus), volume_db: 0.0, level: 0.0, target: 0.0 };
         let decks = [deck("Music"), deck("Music")];
         let ambience = [deck("Sfx"), deck("Sfx")];
+        let lava = deck("Sfx");
         let flat = (0..CENTRED_VOICES).map(|_| (centred("Ui"), Slot::default())).collect();
         let placed = (0..PLACED_VOICES).map(|_| {
             let mut p = AudioStreamPlayer2D::new_alloc();
@@ -128,7 +132,9 @@ impl Audio {
             music: Music::None,
             decks,
             battles: 0,
+            place: "",
             ambience,
+            lava,
             time: 1.0,
             seed: 0x5eed,
             log: std::env::var_os(LOG_VARIABLE).is_some(),
@@ -204,7 +210,7 @@ impl Audio {
         }
         self.music = track;
         if matches!(track, Music::None | Music::Menu) {
-            self.set_ambience(false, false);
+            self.set_ambience("", false);
         }
         let id = match track {
             Music::None => "",
@@ -234,18 +240,28 @@ impl Audio {
         }
     }
 
-    /// Background noise of the arena.
-    pub fn set_ambience(&mut self, arena: bool, lava: bool) {
-        for (deck, (on, id)) in
-            self.ambience.iter_mut().zip([(arena, "amb_arena"), (lava, "amb_lava")])
-        {
-            if on && deck.target == 0.0 {
-                if let Some(sound) = self.ids.get(id).map(|&i| &self.sounds[i]) {
-                    deck.start(sound);
-                }
-            } else if !on {
-                deck.target = 0.0;
+    /// Background noise of the arena: crossfades to that of another place (a manifest id, or empty
+    /// for none), with that of lava on top if there is some. Does nothing if both are already on.
+    pub fn set_ambience(&mut self, place: &'static str, lava: bool) {
+        if self.place != place {
+            self.log("ambience", place);
+            self.place = place;
+            self.ambience.swap(0, 1);
+            self.ambience[1].target = 0.0;
+            // If the map changes twice in no time, the one before last does not get to fade out.
+            self.ambience[0].player.stop();
+            (self.ambience[0].level, self.ambience[0].target) = (0.0, 0.0);
+            if let Some(sound) = self.ids.get(place).map(|&i| &self.sounds[i]) {
+                self.ambience[0].start(sound);
             }
+        }
+        if lava && self.lava.target == 0.0 {
+            if let Some(sound) = self.ids.get("amb_lava").map(|&i| &self.sounds[i]) {
+                self.log("ambience", "amb_lava");
+                self.lava.start(sound);
+            }
+        } else if !lava {
+            self.lava.target = 0.0;
         }
     }
 
@@ -265,10 +281,11 @@ impl Audio {
     /// a moment later; ending the process before that makes Godot complain about leaks.
     pub fn shut_down(&mut self) {
         self.ids.clear();
-        let decks = self.decks.iter_mut().chain(&mut self.ambience).map(|d| {
-            (d.level, d.target) = (0.0, 0.0);
-            &mut d.player
-        });
+        let decks =
+            self.decks.iter_mut().chain(&mut self.ambience).chain([&mut self.lava]).map(|d| {
+                (d.level, d.target) = (0.0, 0.0);
+                &mut d.player
+            });
         let centred = self.centred.iter_mut().map(|(p, _)| p);
         for player in decks.chain(centred) {
             player.stop();
@@ -284,7 +301,7 @@ impl Audio {
     pub fn update(&mut self, dt: f64) {
         self.time += dt;
         let dt = dt as f32;
-        for deck in self.decks.iter_mut().chain(&mut self.ambience) {
+        for deck in self.decks.iter_mut().chain(&mut self.ambience).chain([&mut self.lava]) {
             deck.update(dt);
         }
         // The jingle does not loop.
@@ -427,6 +444,8 @@ fn load_manifest() -> (Vec<Sound>, HashMap<String, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn pool_prefers_free_players_and_limits_repeats() {
@@ -442,5 +461,101 @@ mod tests {
         assert_eq!(choose(&pool, |p| *p, 1, 2), 1);
         let full = pool.map(|(_, s)| (true, s));
         assert_eq!(choose(&full, |p| *p, 7, 2), 3);
+    }
+
+    /// The entries of the runtime manifest by id. It has one per line.
+    fn manifest() -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(godot(MANIFEST)).expect("part of the project");
+        let entry = |l: &str| {
+            let (id, rest) = l.strip_prefix("    \"")?.split_once("\": ")?;
+            Some((id.to_string(), rest.to_string()))
+        };
+        text.lines().filter_map(entry).collect()
+    }
+
+    fn godot(path: &str) -> PathBuf {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../godot");
+        project.join(path.strip_prefix("res://").expect("a path in the project"))
+    }
+
+    /// The code of this crate, by file.
+    fn sources() -> Vec<(String, String)> {
+        let mut todo = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut out = vec![];
+        while let Some(path) = todo.pop() {
+            if path.is_dir() {
+                todo.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+            } else {
+                let text = std::fs::read_to_string(&path).unwrap();
+                out.push((path.file_name().unwrap().to_string_lossy().into_owned(), text));
+            }
+        }
+        out
+    }
+
+    /// Whatever is in quotes and looks like the id of a sound: `two_words` or more.
+    fn ids_in(line: &str) -> impl Iterator<Item = &str> {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        let id = move |s: &&str| s.contains('_') && s.chars().all(plain);
+        line.split('"').skip(1).step_by(2).filter(id)
+    }
+
+    #[test]
+    fn every_file_in_the_manifest_exists() {
+        let manifest = manifest();
+        assert!(manifest.len() > 100);
+        for (id, entry) in &manifest {
+            let files: Vec<_> = entry.split('"').filter(|s| s.starts_with("res://")).collect();
+            assert!(!files.is_empty(), "{id} has no files");
+            for file in files {
+                assert!(godot(file).is_file(), "{id}: {file} is missing");
+                assert!(godot(&format!("{file}.import")).is_file(), "{file} was never imported");
+            }
+        }
+    }
+
+    #[test]
+    fn every_theme_has_an_ambience_of_its_own() {
+        let manifest = manifest();
+        let mut seen = BTreeSet::new();
+        for theme in crate::editor::palette::themes() {
+            let id = crate::cues::ambience(theme);
+            assert!(seen.insert(id), "{theme:?} sounds like another one");
+            let entry = manifest.get(id).unwrap_or_else(|| panic!("{theme:?} wants {id}"));
+            assert!(entry.contains("\"loop\": true"), "{id} would end");
+        }
+        assert!(seen.len() >= 13);
+    }
+
+    #[test]
+    fn every_sound_in_the_code_is_in_the_manifest() {
+        let manifest = manifest();
+        let mut found = 0;
+        for (file, text) in sources() {
+            for line in text.lines() {
+                let ours = match file.as_str() {
+                    // Nothing but sounds in there.
+                    "cues.rs" => true,
+                    _ => ["play_ui(", "sound", "Sound", "bare_button("]
+                        .iter()
+                        .any(|s| line.contains(s)),
+                };
+                for id in ids_in(line).filter(|_| ours) {
+                    assert!(manifest.contains_key(id), "{file} wants {id}: {line}");
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 100, "found only {found}");
+    }
+
+    #[test]
+    fn nothing_in_the_manifest_is_for_nobody() {
+        let sources = sources();
+        // The music has a fanfare of its own.
+        for id in manifest().keys().filter(|id| *id != "match_victory") {
+            let quoted = format!("\"{id}\"");
+            assert!(sources.iter().any(|s| s.1.contains(&quoted)), "nobody plays {id}");
+        }
     }
 }

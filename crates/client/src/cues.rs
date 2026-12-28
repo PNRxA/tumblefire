@@ -11,6 +11,8 @@ use tumblefire_core::{TICK_RATE, Vec2};
 
 /// Other players' guns and footsteps, relative to one's own.
 const OTHERS: f32 = 0.72;
+/// Guns with less time than this between two shots, in seconds, are quieter.
+const RAPID: f32 = 0.19;
 
 #[derive(Default)]
 pub struct Cues {
@@ -43,7 +45,28 @@ struct Around {
     cannon: bool,
 }
 
-/// The gun sound for a shot, by what it fires and how fast.
+/// What it sounds like in such a place, by manifest id.
+pub fn ambience(theme: Theme) -> &'static str {
+    match theme {
+        // Wind in the mountains
+        Theme::Dusk => "amb_arena",
+        Theme::Foundry => "amb_foundry",
+        Theme::Glacier => "amb_glacier",
+        Theme::Meadow => "amb_meadow",
+        Theme::Neon => "amb_neon",
+        Theme::Desert => "amb_desert",
+        Theme::Lagoon => "amb_lagoon",
+        Theme::Orbit => "amb_orbit",
+        Theme::Cloudtop => "amb_cloudtop",
+        Theme::Carnival => "amb_carnival",
+        Theme::Candy => "amb_candy",
+        Theme::Fungus => "amb_fungus",
+        Theme::Playroom => "amb_playroom",
+    }
+}
+
+/// The gun sound for a shot, by what it fires and how fast. What a hit does to people matters more
+/// than how the bullet flies; the worst comes first.
 fn gun(kind: BulletFlags, pellets: u8, interval: f32) -> &'static str {
     if kind.intersects(BulletFlags::EXPLOSIVE | BulletFlags::STICKY) {
         "gun_launcher"
@@ -51,15 +74,17 @@ fn gun(kind: BulletFlags, pellets: u8, interval: f32) -> &'static str {
         "gun_shotgun"
     } else if kind.contains(BulletFlags::HEAVY) {
         "gun_heavy"
-    } else if kind.intersects(
-        BulletFlags::HOMING
-            | BulletFlags::ICE
-            | BulletFlags::LEECH
-            | BulletFlags::PIERCING
-            | BulletFlags::SHOCK,
-    ) {
+    } else if kind.intersects(BulletFlags::SHOCK | BulletFlags::ARCING) {
+        "gun_shock"
+    } else if kind.contains(BulletFlags::ICE) {
+        "gun_ice"
+    } else if kind.contains(BulletFlags::FIRE) {
+        "gun_fire"
+    } else if kind.contains(BulletFlags::POISON) {
+        "gun_poison"
+    } else if kind.intersects(BulletFlags::HOMING | BulletFlags::LEECH | BulletFlags::PIERCING) {
         "gun_energy"
-    } else if interval < 0.19 {
+    } else if interval < RAPID {
         "gun_rapid"
     } else {
         "gun_pea"
@@ -78,18 +103,14 @@ fn material_sounds(m: Material) -> [(&'static str, f32, f32); 3] {
         Material::Stone => {
             [("bullet_hit_wood", 1.0, 0.75), ("wood_impact", 1.1, 0.6), ("crate_break", 1.0, 0.7)]
         }
-        Material::Glass => [
-            ("bullet_hit_metal", 0.8, 1.6),
-            ("metal_impact", 0.6, 1.7),
-            ("bullet_hit_metal", 1.6, 1.9),
-        ],
-        Material::Ice => [
-            ("bullet_hit_metal", 0.8, 1.35),
-            ("wood_impact", 0.9, 1.4),
-            ("status_freeze", 1.2, 1.2),
-        ],
+        Material::Glass => {
+            [("bullet_hit_metal", 0.8, 1.6), ("metal_impact", 0.6, 1.7), ("glass_break", 1.0, 1.0)]
+        }
+        Material::Ice => {
+            [("bullet_hit_metal", 0.8, 1.35), ("wood_impact", 0.9, 1.4), ("glass_break", 0.9, 0.75)]
+        }
         Material::Rubber => {
-            [("bullet_bounce", 1.2, 0.7), ("blob_land", 1.2, 0.8), ("blob_death", 0.6, 1.3)]
+            [("bullet_bounce", 1.2, 0.7), ("blob_land", 1.2, 0.8), ("decoy_up", 0.9, 1.2)]
         }
     }
 }
@@ -116,7 +137,7 @@ impl Cues {
             Phase::MatchEnd => Music::Victory,
         });
         let lava = view.map.def.hazards.iter().any(|h| h.kind == HazardKind::Lava);
-        audio.set_ambience(true, lava);
+        audio.set_ambience(ambience(view.map.def.theme), lava);
     }
 
     /// Somebody is dead, or starts anew. What they were in the middle of does not end with a sound.
@@ -281,7 +302,10 @@ impl Cues {
                 let stats =
                     view.roster.get(&id).map(|r| Stats::for_player(&r.cards, view.setup.mutators));
                 let interval = stats.map_or(1.0, |s| s.fire_interval);
-                audio.play_with(gun(kind, pellets, interval), Some(pos.get()), own(id), 1.0);
+                let sound = gun(kind, pellets, interval);
+                let special = ["gun_shock", "gun_ice", "gun_fire", "gun_poison"].contains(&sound);
+                let gain = if special && interval < RAPID { 0.65 } else { 1.0 };
+                audio.play_with(sound, Some(pos.get()), gain * own(id), 1.0);
             }
             &GameEvent::Jumped { id, pos, kind } => {
                 let (sound, pitch) = match kind {
@@ -313,12 +337,15 @@ impl Cues {
                 let (sound, gain, pitch, every) = match kind {
                     DamageKind::Lava => ("lava_burn", 1.0, 1.0, 0.35),
                     DamageKind::Saw => ("saw_hit", 1.0, 1.0, 0.25),
-                    DamageKind::Spikes => ("saw_hit", 0.7, 1.35, 0.3),
-                    DamageKind::Ram => ("bullet_hit_blob", 1.2, 0.55, 0.1),
-                    DamageKind::Crush => ("bullet_hit_blob", 1.2, 0.7, 0.1),
+                    DamageKind::Spikes => ("spikes_hit", 1.0, 1.0, 0.3),
+                    DamageKind::Ram => ("blob_ram", 1.0, 1.0, 0.1),
+                    DamageKind::Crush => ("blob_crush", 1.0, 1.0, 0.1),
                     DamageKind::Fire => ("status_burn", 0.5, 1.2, 0.8),
                     DamageKind::Poison => ("status_poison", 0.5, 1.1, 0.8),
-                    DamageKind::SuddenDeath => ("lava_burn", 0.8, 0.8, 0.4),
+                    // In the end it is everybody at once.
+                    DamageKind::SuddenDeath => {
+                        ("sudden_burn", if view.is_local(id) { 1.0 } else { 0.5 }, 1.0, 0.5)
+                    }
                     DamageKind::Laser => ("laser_hit", 1.0, 1.0, 0.25),
                     // These already make a noise of their own.
                     DamageKind::Bullet
@@ -378,7 +405,8 @@ impl Cues {
                         | Theme::Playroom => ("bullet_hit_wood", 0.6, 1.0),
                         Theme::Candy | Theme::Fungus => ("bullet_hit_wood", 0.6, 0.75),
                     },
-                    HitTarget::Bullet(_) => ("bullet_deflect", 0.6, 1.0),
+                    // A moon or a decoy was in the way. Nothing comes back.
+                    HitTarget::Bullet(_) => ("brick_hit", 1.0, 1.2),
                 };
                 audio.play_with(sound, Some(pos.get()), gain, pitch);
             }
@@ -408,9 +436,6 @@ impl Cues {
                 }
                 let (sound, gain, pitch) = material_sounds(def.material)[2];
                 audio.play_with(sound, Some(at), gain, pitch);
-                if def.material == Material::Glass {
-                    audio.play_with("crate_break", Some(at), 0.7, 1.8);
-                }
             }
             &GameEvent::PropImpact { id, pos, speed } if speed >= 4 => {
                 let Some(def) = view.prop_defs.get(&id) else { return };
@@ -418,17 +443,15 @@ impl Cues {
                 let hard = (speed as f32 / 14.0).min(1.2);
                 audio.play_with(sound, Some(pos.get()), gain * hard, pitch * (1.1 - 0.15 * hard));
             }
-            &GameEvent::ShieldHit { pos, broken, .. } => {
-                let pitch = if broken { 0.65 } else { 1.2 };
-                audio.play_with("bullet_deflect", Some(pos.get()), 0.9, pitch);
+            &GameEvent::ShieldHit { id, pos, broken } => {
+                if broken {
+                    audio.play("shield_break", Some(pos.get()));
+                } else if self.now("shield_hit", id, 0.08) {
+                    audio.play("shield_hit", Some(pos.get()));
+                }
             }
-            &GameEvent::Revived { pos, .. } => {
-                audio.play("blob_spawn", Some(pos.get()));
-                audio.play_with("status_heal", Some(pos.get()), 1.4, 0.8);
-            }
-            GameEvent::PropSpawned { def, .. } => {
-                audio.play_with("blob_spawn", Some(def.pos), 0.4, 0.8);
-            }
+            &GameEvent::Revived { pos, .. } => audio.play("revive", Some(pos.get())),
+            GameEvent::PropSpawned { def, .. } => audio.play("prop_drop", Some(def.pos)),
             &GameEvent::BouncePadUsed { pad, .. } => {
                 let at = view.map.def.bounce_pads.get(pad as usize).map(|p| p.pos);
                 audio.play("bounce_pad", at);
@@ -483,36 +506,36 @@ impl Cues {
             &GameEvent::Slipped { pos, .. } => audio.play("soap_slip", Some(pos.get())),
             // ---- cards
             GameEvent::GadgetPlaced(g) => {
-                let (sound, gain, pitch) = match g.kind {
-                    GadgetKind::Mine => ("reload_done", 0.8, 0.8),
-                    GadgetKind::Decoy => ("emote_pop", 1.0, 0.7),
-                    GadgetKind::Well => ("pulse", 0.9, 0.5),
-                    GadgetKind::Molasses => ("blob_death", 0.6, 0.6),
+                let sound = match g.kind {
+                    // It arms itself while that plays.
+                    GadgetKind::Mine => "mine_set",
+                    GadgetKind::Decoy => "decoy_up",
+                    GadgetKind::Well => "well_open",
+                    GadgetKind::Molasses => "molasses_splat",
                 };
-                audio.play_with(sound, Some(g.pos.get()), gain, pitch);
+                audio.play(sound, Some(g.pos.get()));
             }
-            &GameEvent::Swapped { from_a, from_b, .. } => {
-                for at in [from_a, from_b] {
-                    audio.play_with("blob_spawn", Some(at.get()), 0.9, 1.5);
-                }
+            &GameEvent::Swapped { from_a, b, from_b, .. } => {
+                // Both at once would only be louder.
+                let at = if view.is_local(b) { from_b } else { from_a };
+                audio.play("swap", Some(at.get()));
             }
             &GameEvent::Yanked { to, .. } => {
                 audio.play("rope_zip", Some(to.get()));
             }
             &GameEvent::PropPrimed { id, .. } => {
                 let prop = frame.props.iter().find(|p| p.state.id == id).map(|p| p.pos);
-                audio.play_with("status_burn", prop, 1.2, 1.5);
+                audio.play("fuse_lit", prop);
             }
 
             // ---- modes
             &GameEvent::BombPassed { from, to, .. } => {
-                let sound = if from.is_some() { "bullet_deflect" } else { "status_burn" };
-                audio.play_with(sound, place(to), 1.3, if from.is_some() { 0.7 } else { 1.2 });
-                audio.play_with("emote_pop", place(to), own(to), 0.6);
+                let sound = if from.is_some() { "bomb_pass" } else { "fuse_lit" };
+                audio.play_with(sound, place(to), own(to), 1.0);
             }
             GameEvent::HillTaken { by: Some(side), .. } => {
                 let ours = view.roster.values().any(|r| r.side() == *side && view.is_local(r.id));
-                audio.play_with("pulse_ready", None, 0.9, if ours { 1.15 } else { 0.65 });
+                audio.play(if ours { "hill_ours" } else { "hill_theirs" }, None);
             }
             // ---- match
             GameEvent::PhaseChanged(p) => match p.phase {
@@ -522,15 +545,13 @@ impl Cues {
                     let close = view.roster.values().any(|r| r.score + 1 == goal);
                     if close && goal > 1 {
                         // Somebody may win the match with this round.
-                        audio.play_with("laser_warn", None, 1.5, 0.8);
+                        audio.play("match_point", None);
                     }
                 }
                 Phase::Playing => audio.play("countdown_go", None),
                 _ => {}
             },
-            GameEvent::SuddenDeath => {
-                audio.play_with("explosion_big", None, 0.7, 0.6);
-            }
+            GameEvent::SuddenDeath => audio.play("sudden_death", None),
 
             _ => {}
         }
@@ -547,7 +568,14 @@ mod tests {
         assert_eq!(gun(BulletFlags::empty(), 1, 0.1), "gun_rapid");
         assert_eq!(gun(BulletFlags::POISON, 6, 0.4), "gun_shotgun");
         assert_eq!(gun(BulletFlags::EXPLOSIVE | BulletFlags::HEAVY, 6, 0.4), "gun_launcher");
-        assert_eq!(gun(BulletFlags::ICE, 1, 0.3), "gun_energy");
+        assert_eq!(gun(BulletFlags::HOMING, 1, 0.3), "gun_energy");
+        // Whatever else it does, one hears what a hit will do to one.
+        assert_eq!(gun(BulletFlags::ICE | BulletFlags::HOMING, 1, 0.3), "gun_ice");
+        assert_eq!(gun(BulletFlags::FIRE | BulletFlags::POISON, 1, 0.1), "gun_fire");
+        assert_eq!(gun(BulletFlags::POISON | BulletFlags::BOUNCY, 1, 0.1), "gun_poison");
+        for kind in [BulletFlags::SHOCK, BulletFlags::ARCING | BulletFlags::ICE] {
+            assert_eq!(gun(kind, 1, 0.3), "gun_shock");
+        }
     }
 
     #[test]

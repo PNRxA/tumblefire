@@ -62,8 +62,9 @@ them show the focus of a gamepad by themselves; for something of your own, draw 
 The key must contain everything that the picture depends on. Round what changes a little all the
 time, or it is painted anew with every frame.
 
-**A theme** needs its scenery (`arena/backdrop.rs`), its `palette` (`arena/theme.rs`) and its
-`site` (`style/colors.rs`). The shader keeps only how bright the scenery is and prints that with
+**A theme** needs its scenery (`arena/backdrop.rs`), its `palette` (`arena/theme.rs`), its `site`
+(`style/colors.rs`) and what it sounds like (`ambience` in `cues.rs`; a quiet loop without melodies,
+words or anything that could be taken for a warning). The shader keeps only how bright the scenery is and prints that with
 the paper and the ink of the site. So paint large, clear shapes in few tones, the sky lightest;
 warm bright spots get the second ink (`lamp`). The scenery is redrawn ten times a second: slow
 things look printed, quick ones would stutter.
